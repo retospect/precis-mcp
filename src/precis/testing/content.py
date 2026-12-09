@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from importlib.resources import files
 from typing import Any
 
@@ -171,6 +171,34 @@ def seed_expired_tagging(
     ).fetchone()
     if row is None:
         raise ValueError("Apply the named tag before setting its expiry")
+
+
+def seed_age(
+    connection: psycopg.Connection[Any],
+    *,
+    record: int,
+    by: timedelta,
+    namespace: str | None = None,
+) -> None:
+    """Move a record's creation time, or its tagging in ``namespace``, back by ``by``.
+
+    One test transaction stamps every write with nearly the same time; this
+    models a write made long before the next one.
+    """
+    if namespace is None:
+        row = connection.execute(
+            "UPDATE core.record SET created_at = created_at - %s WHERE id = %s "
+            "RETURNING id",
+            (by, record),
+        ).fetchone()
+    else:
+        row = connection.execute(
+            "UPDATE core.tagging SET created_at = created_at - %s "
+            "WHERE record = %s AND namespace = %s RETURNING record",
+            (by, record, namespace),
+        ).fetchone()
+    if row is None:
+        raise ValueError("Create the record (and its tagging) before ageing it")
 
 
 def seed_vector(connection: psycopg.Connection[Any], record: Record, text: str) -> None:

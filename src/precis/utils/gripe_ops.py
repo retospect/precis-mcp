@@ -110,10 +110,33 @@ def unpark_gripe(store: Any, gid: int, text: str) -> bool:
     return True
 
 
+#: The statuses a verify failure sends back from (``precis.cli.gripe``'s
+#: ``VERIFY_STATUSES``, repeated here because utils sits below cli).
+VERIFY_COHORT: tuple[str, ...] = ("auto_verify", "verify", "user_verify")
+
+
 def verify_back(store: Any, text: str, ids: list[int]) -> str:
     """Send each ``ids`` gripe back to ``STATUS:triaged`` with comment
     ``text`` — the verify-failure path (a red release gate, gr519676).
-    Returns the gripe handles moved, or '' when every put refused."""
+    Returns the gripe handles moved, or '' when every put refused.
+
+    On core only a gripe still in the verify cohort moves, checked under
+    its lock: a gripe closed or bounced since it was listed is left alone,
+    and a repeat call adds no second comment."""
+    from precis.todocore import read as todocore_read
+
+    if todocore_read.on_core("gripe"):
+        from precis.todocore import verify as core_verify
+
+        moved: list[str] = []
+        for gid in ids:
+            with store.pool.connection() as conn:
+                outcome = core_verify.move(
+                    conn, gid, text, "triaged", only_from=VERIFY_COHORT
+                )
+            if outcome == "moved":
+                moved.append(f"gr{gid}")
+        return "triaged " + " ".join(moved) if moved else ""
     from precis.dispatch import Hub
     from precis.errors import PrecisError
     from precis.handlers.gripe import GripeHandler

@@ -34,7 +34,8 @@ import argparse
 import json
 import re
 import sys
-from datetime import datetime
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -205,6 +206,11 @@ def run(args: argparse.Namespace) -> None:
         store = Store.connect(resolve_dsn(args.database_url, cfg=load_config()))
         bind_process_store(store)
         try:
+            try:
+                require_layout(store)
+            except OldLayoutFrozen as error:
+                print(str(error), file=sys.stderr)
+                sys.exit(2)
             ids = [int(i) for i in args.ids.replace(" ", "").split(",") if i]
             if getattr(args, "fix_open", False):
                 if not ids:
@@ -255,6 +261,11 @@ def run(args: argparse.Namespace) -> None:
         store = Store.connect(resolve_dsn(args.database_url, cfg=load_config()))
         bind_process_store(store)
         try:
+            try:
+                require_layout(store)
+            except OldLayoutFrozen as error:
+                print(str(error), file=sys.stderr)
+                sys.exit(2)
             print(note_gripes(store, args.note, ids))
         finally:
             store.close()
@@ -357,17 +368,28 @@ def note_gripes(store: Any, text: str, ids: list[int]) -> str:
     (empty groups omitted). A soft-deleted or unknown id is "not found";
     a refused comment is reported under "failed", never raised.
     """
-    from precis.dispatch import Hub
-    from precis.errors import PrecisError
-    from precis.handlers.gripe import GripeHandler
-
-    handler = GripeHandler(hub=Hub(store=store))
     groups: dict[str, list[str]] = {
         "commented": [],
         "already had it:": [],
         "not found:": [],
         "failed:": [],
     }
+    if _on_core():
+        from precis.todocore import verify as core_verify
+
+        for gid in ids:
+            with store.pool.connection() as conn:
+                outcome = core_verify.note_once(conn, gid, text)
+            label = "commented" if outcome == "commented" else f"{outcome}:"
+            groups[label].append(f"gr{gid}")
+        return " · ".join(
+            f"{label} {' '.join(items)}" for label, items in groups.items() if items
+        )
+    from precis.dispatch import Hub
+    from precis.errors import PrecisError
+    from precis.handlers.gripe import GripeHandler
+
+    handler = GripeHandler(hub=Hub(store=store))
     for gid in ids:
         if store.get_ref(kind="gripe", id=gid) is None:
             groups["not found:"].append(f"gr{gid}")
@@ -393,7 +415,19 @@ def note_gripes(store: Any, text: str, ids: list[int]) -> str:
 
 #: The sha a verify gripe waits on: ``resolved: <sha>`` (scripts/ship's
 #: land note, a builder's close) or ``fix-sha: <sha>`` (the triage worker).
-_VERIFY_SHA_RE = re.compile(r"^\s*(?:resolved|fix-sha):\s*([0-9a-f]{7,40})\b")
+#: Case-insensitive: ``Resolved: D0D0D0D`` names a sha too, and skipping it
+#: would let an older sha stand in for it. Callers lower-case the match.
+_VERIFY_SHA_RE = re.compile(
+    r"^\s*(?:resolved|fix-sha):\s*([0-9a-f]{7,40})\b", re.IGNORECASE
+)
+
+#: A sha comment counts on core only if it is not older than the gripe's
+#: move into its current STATUS, less this allowance. Core stamps a record
+#: and a tagging with their statement times, so a writer that comments and
+#: then retags (land_slice, which comments on every move) stamps the
+#: comment milliseconds before the move; a few seconds covers that and a
+#: slow statement, and stays shorter than any reopen-and-retag.
+SHA_MOVE_ALLOWANCE = timedelta(seconds=5)
 
 #: The verify cohort (gr543584): ``auto_verify`` is checked by the
 #: deploy-time validator, ``user_verify`` waits on a human check;
@@ -405,8 +439,63 @@ NEEDS_SPEC_STATUS = "needs_spec"
 VERIFY_STATUSES: tuple[str, ...] = (*AUTO_VERIFY_STATUSES, USER_VERIFY_STATUS)
 
 
+def _on_core() -> bool:
+    """Whether gripes live on core content (the runtime's kind switch)."""
+    from precis.todocore import read as todocore_read
+
+    return todocore_read.on_core("gripe")
+
+
+class OldLayoutFrozen(RuntimeError):
+    """The database was copied to the new layout but gripes are read from
+    the old tables (``PRECIS_CORE_KINDS`` lacks ``gripe``): those tables are
+    frozen, so a verify pass would read stale rows and fail on its writes."""
+
+
+def require_layout(store: Any) -> None:
+    """Refuse the old gripe tables on a copied database (the kind gate's
+    rule, :func:`precis.content.is_copied`)."""
+    if _on_core():
+        return
+    from precis.content import is_copied
+
+    if is_copied(store):
+        raise OldLayoutFrozen(
+            "gripe verify: this database was copied to the new layout but "
+            "PRECIS_CORE_KINDS does not include gripe; set it to include "
+            "gripe (and todo for the user-verify ask) and run again"
+        )
+
+
+def core_verify_sha(content: Any, gid: int) -> str | None:
+    """The verify sha of a core gripe, read on ``content`` (under the
+    caller's lock when it holds one): the newest ``resolved:``/``fix-sha:``
+    comment not older than the gripe's move into its current STATUS (less
+    :data:`SHA_MOVE_ALLOWANCE`). A gripe reopened and moved back to verify
+    without a new sha comment has none, so its old sha cannot close it."""
+    from precis.todocore import verify as core_verify
+
+    moved = core_verify.status_set_at(content, gid)
+    since = None if moved is None else moved - SHA_MOVE_ALLOWANCE
+    for created, text in reversed(core_verify.comment_rows(content, gid)):
+        if since is not None and created < since:
+            return None
+        if m := _VERIFY_SHA_RE.match(text):
+            return m.group(1).lower()
+    return None
+
+
 def verify_sha(store: Any, gid: int) -> str | None:
-    """The sha in the newest comment of ``gid`` that names one, else None."""
+    """The sha in the newest comment of ``gid`` that names one, else None.
+
+    On core only a comment written since the gripe's move into its current
+    STATUS counts (:func:`core_verify_sha`).
+    """
+    if _on_core():
+        from precis.todocore import read as todocore_read
+
+        with store.pool.connection() as conn:
+            return core_verify_sha(todocore_read.reader(conn), gid)
     comments = sorted(
         (
             c
@@ -418,12 +507,18 @@ def verify_sha(store: Any, gid: int) -> str | None:
     )
     for c in comments:
         if m := _VERIFY_SHA_RE.match(c.text):
-            return m.group(1)
+            return m.group(1).lower()
     return None
 
 
 def _status_list(store: Any, statuses: tuple[str, ...]) -> list[tuple[int, str]]:
     """Live gripe ``(id, status)`` rows for any of ``statuses``."""
+    if _on_core():
+        from precis.todocore import read as todocore_read
+        from precis.todocore import verify as core_verify
+
+        with store.pool.connection() as conn:
+            return core_verify.status_rows(todocore_read.reader(conn), statuses)
     with store.pool.connection() as conn:
         rows = conn.execute(
             "SELECT r.ref_id, t.value FROM refs r "
@@ -477,6 +572,9 @@ def hold_set(store: Any, ids: list[int]) -> set[int]:
     """Which of ``ids`` carry ``hold:no-autoclose`` (gr547015)."""
     if not ids:
         return set()
+    if _on_core():
+        names = _core_tag_names(store, ids)
+        return {g for g, tags in names.items() if HOLD_NO_AUTOCLOSE_TAG in tags}
     with store.pool.connection() as conn:
         rows = conn.execute(
             "SELECT rt.ref_id FROM ref_tags rt "
@@ -485,6 +583,15 @@ def hold_set(store: Any, ids: list[int]) -> set[int]:
             (list(ids), HOLD_NO_AUTOCLOSE_TAG),
         ).fetchall()
     return {int(r[0]) for r in rows}
+
+
+def _core_tag_names(store: Any, ids: list[int]) -> dict[int, list[str]]:
+    """``{gid: tag names}`` of the live gripes among ``ids`` on core."""
+    from precis.todocore import read as todocore_read
+    from precis.todocore import verify as core_verify
+
+    with store.pool.connection() as conn:
+        return core_verify.tag_names(todocore_read.reader(conn), ids)
 
 
 #: The live-when prefix: a gripe tagged ``live-when:<service>`` stays out
@@ -498,6 +605,13 @@ def live_when_map(store: Any, ids: list[int]) -> dict[int, str]:
     ``{gid: service}`` with the prefix stripped."""
     if not ids:
         return {}
+    if _on_core():
+        return {
+            g: t.removeprefix(LIVE_WHEN_PREFIX)
+            for g, tags in _core_tag_names(store, ids).items()
+            for t in tags
+            if t.startswith(LIVE_WHEN_PREFIX)
+        }
     with store.pool.connection() as conn:
         rows = conn.execute(
             "SELECT rt.ref_id, t.value FROM ref_tags rt "
@@ -535,6 +649,10 @@ def check_map(store: Any, ids: list[int]) -> dict[int, str | None]:
     in :func:`precis.workers.gripe_autoclose.check_lined_ids`."""
     if not ids:
         return {}
+    if _on_core():
+        # The autoclose pass reads the old tables only; on core it owns
+        # no close, so every check-lined gripe closes on its sha here.
+        return {}
     # Lazy: cli sits above workers in the import order; the predicate
     # module loads at call time (--verify-list / verify_done only).
     from precis.workers.gripe_autoclose import check_lined_ids
@@ -555,6 +673,7 @@ def verify_done(
     ids: list[int],
     *,
     statuses: tuple[str, ...] = AUTO_VERIFY_STATUSES,
+    live: Callable[[str], bool] | None = None,
 ) -> str:
     """Close each ``ids`` gripe still at one of ``statuses``: comment
     ``text`` (``{sha}`` → its own verify sha) then STATUS:done, through
@@ -568,12 +687,20 @@ def verify_done(
     autoclose-owned or dark ``live-when:<service>`` gripe is refused the
     same way — the holds live here, at the shared close boundary, so a
     stale caller's id list cannot override them.
+
+    With ``live`` (the validator's prod-head test), a core gripe is closed
+    only if the sha re-read under its lock still passes it; otherwise it
+    is reported ``sha not live``.
     """
     from precis.dispatch import Hub
     from precis.errors import PrecisError
     from precis.handlers.gripe import GripeHandler
 
-    handler = GripeHandler(hub=Hub(store=store))
+    require_layout(store)
+    core = _on_core()
+    # The old handler writes the old tables: core closes go through
+    # todocore.verify.move instead.
+    handler = None if core else GripeHandler(hub=Hub(store=store))
     wanted = {f"STATUS:{s}" for s in statuses}
     # A ``hold:no-autoclose`` gripe is never closed by this verb
     # (gr547015) — a stale caller's id list cannot override the hold.
@@ -592,6 +719,7 @@ def verify_done(
         "autoclose-owned:": [],
         "held (service dark):": [],
         "not verify:": [],
+        "sha not live:": [],
         "not found:": [],
         "failed:": [],
     }
@@ -605,13 +733,40 @@ def verify_done(
         if gid in dark:
             groups["held (service dark):"].append(f"gr{gid}@{dark[gid]}")
             continue
+        if core:
+            from precis.todocore import verify as core_verify
+
+            def close_text(content: Any, gid: int = gid) -> str | None:
+                # Re-read under the lock: a land that appended a newer
+                # sha since the list was read must not close on the old.
+                sha = core_verify_sha(content, gid)
+                if live is not None and (sha is None or not live(sha)):
+                    return None
+                return text.replace("{sha}", sha or "?")
+
+            with store.pool.connection() as conn:
+                outcome = core_verify.move(
+                    conn, gid, close_text, "done", only_from=statuses
+                )
+            label = {
+                "moved": "done",
+                "not found": "not found:",
+                "refused": "sha not live:",
+            }.get(outcome, "not verify:")
+            groups[label].append(f"gr{gid}")
+            continue
         if store.get_ref(kind="gripe", id=gid) is None:
             groups["not found:"].append(f"gr{gid}")
             continue
         if not {str(t) for t in store.tags_for(gid)} & wanted:
             groups["not verify:"].append(f"gr{gid}")
             continue
-        sha = verify_sha(store, gid) or "?"
+        found_sha = verify_sha(store, gid)
+        if live is not None and (found_sha is None or not live(found_sha)):
+            groups["sha not live:"].append(f"gr{gid}")
+            continue
+        sha = found_sha or "?"
+        assert handler is not None
         try:
             handler.put(id=gid, text=text.replace("{sha}", sha), tags=["STATUS:done"])
         except PrecisError as e:
@@ -702,6 +857,8 @@ def user_verify_sync(store: Any, *, head: str | None = None) -> str:
     Returns one summary line; writes never raise past the caller's own
     error handling (a single bad gripe skips to the report line).
     """
+    if _on_core():
+        return _user_verify_sync_core(store, head=head)
     from precis.errors import PrecisError
     from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
     from precis.todo.guards import check_ask_meta
@@ -738,6 +895,11 @@ def user_verify_sync(store: Any, *, head: str | None = None) -> str:
                 parts.append(
                     f"answered td{tid}: closed " + " ".join(f"gr{g}" for g in covered)
                 )
+            # Applied once: a retired ask cannot close a gripe that comes
+            # back to user_verify later.
+            with store.tx() as conn:
+                store.stamp_ref_meta(tid, {"verify_applied": True}, conn=conn)
+                store.retire_ref(tid, conn=conn)
             continue
         if status in TERMINAL_TODO_STATUSES:
             # Answered-no (won't-do/auto-timeout): not an answer and not a
@@ -822,6 +984,159 @@ def user_verify_sync(store: Any, *, head: str | None = None) -> str:
         )
     parts.append(f"ask td{int(ref.id)} minted ({len(ids)})")
     return " · ".join(parts)
+
+
+def _uv_ask(ids: list[int], head9: str) -> tuple[str, str, dict[str, Any]]:
+    """The user-verify ask's ``(title, body, meta.ask)`` for the cohort."""
+    from precis.todo.guards import check_ask_meta
+
+    title = f"gripe validate: {len(ids)} user_verify gripe(s) to check after deploy"
+    body_lines = [
+        "Deploy-time validation parked these gripes at `STATUS:user_verify` —",
+        "a human has to check each fix in prod. Answer + close this todo",
+        "when checked; the still-`user_verify` gripes close `done` on the",
+        "next validate pass. Retag a failed one `STATUS:triaged` first.",
+        "",
+    ]
+    body_lines += [f"- gr{g}" for g in ids]
+    ask = {
+        "kind": "ruling",
+        "options": list(_UV_ASK_OPTIONS),
+        "blocks": "nothing",
+        "context": f"{len(ids)} user_verify after deploy {head9 or '(no prod head)'}"[
+            :600
+        ],
+    }
+    check_ask_meta({"ask": ask})
+    return title, "\n".join(body_lines) + "\n", ask
+
+
+def _user_verify_sync_core(store: Any, *, head: str | None) -> str:
+    """:func:`user_verify_sync` on core gripes and todos, same two halves."""
+    from precis.todo import TERMINAL_TODO_STATUSES
+    from precis.todocore import read as todocore_read
+    from precis.todocore import status as todocore_status
+    from precis.todocore import verify as core_verify
+    from precis.todocore import write as todocore_write
+
+    if not todocore_read.on_core("todo"):
+        # The ask is a todo: its old tables are frozen beside core gripes.
+        return "user_verify ask skipped: gripes are on core, todos are not"
+    open_ids = {gid for gid, _st in _status_list(store, (USER_VERIFY_STATUS,))}
+    parts: list[str] = []
+    with store.pool.connection() as conn:
+        content = todocore_read.reader(conn)
+        digests: list[tuple[int, dict[str, Any], str, datetime | None]] = []
+        for row in core_verify.todos_with(content, "digest", _UV_DIGEST_META):
+            status = todocore_status.status(row) or ""
+            notes = core_verify.comment_rows(content, row.id, "todo_comment")
+            answered_at: datetime | None = None
+            if status == "done":
+                answered_at = core_verify.status_set_at(content, row.id)
+            elif notes and notes[-1][1].lstrip().lower().startswith("answer:"):
+                answered_at = notes[-1][0]
+            digests.append((row.id, todocore_read.meta(row), status, answered_at))
+    live_td: tuple[int, dict[str, Any]] | None = None
+    for tid, meta, status, answered_at in digests:
+        if answered_at is not None:
+            # An answer covers the gripe states it saw: a gripe that came
+            # back to user_verify after it waits for a new ask. The ask is
+            # retired once applied, so it never closes anything again.
+            closed: list[int] = []
+            for gid in [g for g in _uv_covered(meta) if g in open_ids]:
+
+                def close_text(
+                    content: Any,
+                    gid: int = gid,
+                    at: datetime = answered_at,
+                    tid: int = tid,
+                ) -> str | None:
+                    moved = core_verify.status_set_at(content, gid)
+                    if moved is not None and moved > at:
+                        return None
+                    sha = core_verify_sha(content, gid) or "user check"
+                    return (
+                        f"resolved: {sha} — user-verified after deploy "
+                        f"(td{tid} answered)"
+                    )
+
+                with store.pool.connection() as conn:
+                    outcome = core_verify.move(
+                        conn,
+                        gid,
+                        close_text,
+                        "done",
+                        only_from=(USER_VERIFY_STATUS,),
+                    )
+                if outcome == "moved":
+                    open_ids.discard(gid)
+                    closed.append(gid)
+            _uv_retire_core(store, tid, {"verify_applied": True})
+            parts.append(
+                f"answered td{tid}: closed "
+                + (" ".join(f"gr{g}" for g in closed) or "none")
+                + ", ask retired"
+            )
+            continue
+        if status in TERMINAL_TODO_STATUSES:
+            continue
+        if live_td is None:
+            live_td = (tid, meta)
+        else:
+            _uv_retire_core(store, tid, {"superseded_by": live_td[0]})
+    ids = sorted(open_ids)
+    head9 = (head or "")[:9]
+    title, body, ask = _uv_ask(ids, head9)
+    if not ids:
+        if live_td is not None:
+            _uv_retire_core(store, live_td[0], {"superseded_by": "empty cohort"})
+            parts.append(f"ask td{live_td[0]} retired (no user_verify gripes left)")
+        return " · ".join(parts) if parts else "no user_verify gripes"
+    if live_td is not None:
+        tid, meta = live_td
+        if _uv_covered(meta) == ids and (meta.get("verify_head") or "") == head9:
+            parts.append(f"ask td{tid} current")
+            return " · ".join(parts)
+        with store.pool.connection() as conn, conn.transaction():
+            content = todocore_read.reader(conn)
+            content.lock([tid], wait=True)
+            content.edit(tid, title=title, text=body)
+            todocore_write.stamp(
+                content,
+                tid,
+                {"ask": ask, "verify_gripes": ids, "verify_head": head9},
+            )
+            content.tag(tid, add=["ask-user"])
+        parts.append(f"ask td{tid} refreshed ({len(ids)})")
+        return " · ".join(parts)
+    meta = {
+        "digest": _UV_DIGEST_META,
+        "ask": ask,
+        "verify_gripes": ids,
+        "verify_head": head9,
+    }
+    with store.pool.connection() as conn, conn.transaction():
+        new_id = todocore_write.mint_ask(
+            todocore_read.reader(conn),
+            title=title,
+            text=body,
+            parent_id=None,
+            meta=meta,
+            tags=["STATUS:open", "ask-user"],
+        )
+    parts.append(f"ask td{new_id} minted ({len(ids)})")
+    return " · ".join(parts)
+
+
+def _uv_retire_core(store: Any, tid: int, stamps: dict[str, Any]) -> None:
+    """Stamp why on a core ask todo and retire it."""
+    from precis.todocore import read as todocore_read
+    from precis.todocore import write as todocore_write
+
+    with store.pool.connection() as conn, conn.transaction():
+        content = todocore_read.reader(conn)
+        todocore_write.stamp(content, tid, stamps)
+        content.retire(tid)
 
 
 def shorten_titles(

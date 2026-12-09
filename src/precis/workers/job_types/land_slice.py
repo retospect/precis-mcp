@@ -2265,6 +2265,8 @@ def _resolve_gripe(
     """The one ``resolved:`` writer (td659522 step 4): ``resolved: <sha9>
     (main, release pending) — <detail>`` as the gripe's newest comment,
     unless the newest already is one naming the sha, then ``STATUS:<status>``.
+    On core a gripe that moves gets the comment even then, so the comment
+    is never older than the move the verifier measures from.
     A settled gripe (:data:`_GRIPE_SETTLED`) keeps its status and, unless
     ``settled_comment`` (land_notify's shape), gets no comment either.
     Returns what it did: ``resolved comment``, ``STATUS:<status>`` or
@@ -2282,10 +2284,15 @@ def _resolve_gripe(
                     content, gripe_id, _GRIPE_COMMENT_KIND
                 )
                 newest = str(pieces[-1].text or "") if pieces else ""
-                if not (
+                named = (
                     newest.lstrip().lower().startswith("resolved:")
                     and sha[:9] in newest
-                ):
+                )
+                # A move into the verify cohort always gets its own comment:
+                # the verifier counts only a sha written at or after the
+                # gripe's latest move (precis.cli.gripe.core_verify_sha), so
+                # an older comment naming the same sha would read as none.
+                if not settled or not named:
                     todocore_write.append_comment(
                         content,
                         gripe_id,

@@ -29,6 +29,13 @@ Per cohort (:func:`precis.cli.gripe.verify_list`):
 - ``needs_spec`` (gr543698): listed for the report; the spec-naming
   check needs git, so ``scripts/gripe-validate`` owns the close.
 
+With gripes on core (``PRECIS_CORE_KINDS``), every read and write above
+goes to core content through :mod:`precis.todocore.verify`; the
+user-verify ask needs todos on core too, and is skipped with a report
+line when only gripes are. A core close runs no referrer cascade, and
+check-lined gripes close on their sha (the autoclose pass reads the old
+tables only).
+
 ``params.dry_run`` lists without writing. Idempotent and
 non-interactive, so the minter's recurring todo is the whole schedule::
 
@@ -237,16 +244,30 @@ def _held_noted(
     from precis.cli.gripe import _VERIFY_SHA_RE
 
     prior_sha: str | None = None
-    for comment in sorted(store.chunks.list_chunks_for_ref(gid), key=lambda c: c.ord):
-        if comment.chunk_kind != "gripe_comment":
-            continue
-        if fix := _VERIFY_SHA_RE.match(comment.text):
-            prior_sha = fix.group(1)
-        if note := note_re.fullmatch(comment.text.strip()):
+    for text in _comment_texts(store, gid):
+        if fix := _VERIFY_SHA_RE.match(text):
+            prior_sha = fix.group(1).lower()
+        if note := note_re.fullmatch(text.strip()):
             noted_sha = note.group(1) or prior_sha
             if noted_sha is None or _prefix_match(noted_sha, sha):
                 return True
     return False
+
+
+def _comment_texts(store: Any, gid: int) -> list[str]:
+    """The gripe's comment texts, oldest first, from core or the old tables."""
+    from precis.todocore import read as todocore_read
+
+    if todocore_read.on_core("gripe"):
+        from precis.todocore import verify as core_verify
+
+        with store.pool.connection() as conn:
+            return core_verify.comment_texts(todocore_read.reader(conn), gid)
+    return [
+        str(c.text)
+        for c in sorted(store.chunks.list_chunks_for_ref(gid), key=lambda c: c.ord)
+        if c.chunk_kind == "gripe_comment"
+    ]
 
 
 def _verify_failed(store: Any, ids: list[int], row: dict[str, Any], head: str) -> str:
@@ -264,12 +285,14 @@ def run_pass(store: Any, *, dry_run: bool = False) -> ValidateResult:
         dark_map,
         hold_set,
         note_gripes,
+        require_layout,
         spec_list,
         user_verify_sync,
         verify_done,
         verify_list,
     )
 
+    require_layout(store)
     res = ValidateResult(dry_run=dry_run)
     rec = read_prod_head(store)
     rows = verify_list(store)
@@ -344,6 +367,7 @@ def run_pass(store: Any, *, dry_run: bool = False) -> ValidateResult:
             store,
             _CLOSE_TEXT.replace("{where}", where),
             [g for g, _ in batch],
+            live=lambda sha: sha_live(rec, sha),
         )
         res.closed = (res.closed + "\n" if res.closed else "") + line
     if len(res.live) > MAX_IDS:
@@ -355,9 +379,26 @@ def run_pass(store: Any, *, dry_run: bool = False) -> ValidateResult:
 
 def _has_live_ask(store: Any) -> bool:
     """Whether a live user-verify digest todo exists (retire check)."""
-    from precis.cli.gripe import _uv_digest_rows
+    from precis.cli.gripe import _UV_DIGEST_META, _uv_digest_rows
     from precis.todo import TERMINAL_TODO_STATUSES
+    from precis.todocore import read as todocore_read
 
+    # The same decision user_verify_sync takes: with gripes on core the
+    # ask lives on core todos or nowhere (it is skipped while todos are
+    # still on the old tables, which are frozen beside core gripes).
+    if todocore_read.on_core("gripe"):
+        if not todocore_read.on_core("todo"):
+            return False
+        from precis.todocore import status as todocore_status
+        from precis.todocore import verify as core_verify
+
+        with store.pool.connection() as conn:
+            found = core_verify.todos_with(
+                todocore_read.reader(conn), "digest", _UV_DIGEST_META
+            )
+        return any(
+            todocore_status.status(row) not in TERMINAL_TODO_STATUSES for row in found
+        )
     with store.pool.connection() as conn:
         rows = _uv_digest_rows(conn)
     return any(status not in TERMINAL_TODO_STATUSES for _id, _m, status in rows)
@@ -367,8 +408,14 @@ def _dispatch(ctx: Any, spec: JobTypeSpec) -> None:
     """``job_inproc`` plugin dispatcher: one pass, summary on the job."""
     del spec
     params = dict(ctx.meta.get("params") or {})
+    from precis.cli.gripe import OldLayoutFrozen
+
     try:
         res = run_pass(ctx.store, dry_run=bool(params.get("dry_run")))
+    except OldLayoutFrozen as exc:
+        log.warning("gripe_validate: %s", exc)
+        ctx.record_failure(f"gripe_validate: {exc}")
+        return
     except Exception as exc:  # a failed pass must not wedge the lane
         log.warning("gripe_validate: pass raised (%s)", type(exc).__name__)
         ctx.record_failure(f"gripe_validate: pass raised: {type(exc).__name__}")
