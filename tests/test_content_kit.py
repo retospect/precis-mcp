@@ -17,8 +17,11 @@ from precis.content import registry
 from precis.store import Store
 from precis.testing.content import (
     OLD_TABLES,
+    RecordingConnection,
     assert_no_old_tables,
     old_tables_named,
+    recording_content,
+    seed_memory,
     served_copied,
 )
 
@@ -185,3 +188,16 @@ def test_a_clean_boot_and_read_leave_no_statement_on_an_old_table(
         assert recording.statements[: len(booted)] == booted
         assert len(recording.statements) > len(booted)
         assert_no_old_tables(recording.statements)
+
+
+@pytest.mark.db
+def test_recording_content_works_and_the_recorder_sees_its_statements(
+    content_db: psycopg.Connection[Any],
+) -> None:
+    recording = RecordingConnection(content_db)
+    content = recording_content(recording)
+    assert recording.statements == []
+    record = seed_memory(content, title="kit", text="one recorded write")
+    assert record.id
+    assert recording.statements, "the recorder saw nothing of the write"
+    assert_no_old_tables(recording.statements)

@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 from importlib.resources import files
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from unittest.mock import Mock
 
 import psycopg
@@ -48,6 +48,8 @@ from precis.testing import db
 from precis.utils.db import with_tcp_keepalive
 
 if TYPE_CHECKING:
+    from mcp_dispatch_pg.content._types import Embed
+
     from precis.content.handler import ContentHandler
     from precis.dispatch import Hub
     from precis.runtime import PrecisRuntime
@@ -695,6 +697,30 @@ class RecordingConnection:
         the test's one transaction, which the fixture rolls back: a commit
         would make the test's rows and renamed tables permanent.
         """
+
+
+def recording_content(
+    recording: RecordingConnection,
+    actor: str = ACTOR,
+    *,
+    viewer: str | None = None,
+    groups: Sequence[int] | None = None,
+    embed: Embed | None = None,
+) -> Content:
+    """A ``Content`` whose every statement the recorder sees.
+
+    The one place a kind test turns the recorder into a connection: no test
+    file carries its own ``type: ignore`` for it.
+    """
+    return Content(
+        # Sound: the recorder forwards every attribute (__getattr__) and both
+        # SQL entry points to the real connection; only its type differs.
+        cast("psycopg.Connection[Any]", recording),
+        actor=actor,
+        viewer=viewer,
+        groups=groups,
+        embed=embed,
+    )
 
 
 def assert_no_old_tables(statements: Sequence[str]) -> None:
