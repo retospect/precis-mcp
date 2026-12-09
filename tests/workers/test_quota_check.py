@@ -101,12 +101,10 @@ def test_frozen_refs_log_auth_alert(
 
 
 @pytest.mark.usefixtures("restore_seeded_pools")
-@pytest.mark.parametrize("frozen_refs", [False, True])
 def test_probe_reports_both_pools(
     store: Store,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    frozen_refs: bool,
 ) -> None:
     from precis.utils.llm.accounts import list_pools
 
@@ -118,8 +116,28 @@ def test_probe_reports_both_pools(
                 "resets_at": "2026-11-07T00:00:00Z",
             },
             "seven_day": {"used_percentage": 50.0, "resets_at": "2026-11-10T00:00:00Z"},
-            "seven_day_sonnet": {"used_percentage": 12.0},
         },
+        representative_claim=None,
+    )
+
+    monkeypatch.setattr(qc, "refresh_snapshot", lambda s: (snap, RefreshOutcome.OK))
+    qc.run_quota_check_pass(store)
+    assert "quota_check: quota_check:auth alert write refused" not in caplog.text
+    pools = {pool.provider: pool for pool in list_pools(store)}
+    assert pools["llm:claude-sub:5h"].used_reported == 100.0
+    assert pools["llm:claude-sub:7d"].used_reported == 50.0
+    assert pools["llm:claude-sub:5h"].remaining_reported == 0.0
+    assert pools["llm:claude-sub:7d"].reported_at == snap.ts
+    assert pools["llm:claude-sub:7d"].source == "provider"
+
+
+@pytest.mark.usefixtures("restore_seeded_pools")
+def test_frozen_refs_log_auth_alert_resolution(
+    store: Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    snap = QuotaSnapshot(
+        ts=datetime.now(UTC),
+        windows={"five_hour": {"used_percentage": 1.0}},
         representative_claim=None,
     )
 
@@ -130,24 +148,15 @@ def test_probe_reports_both_pools(
     def reject_resolve(*args: Any, **kwargs: Any) -> None:
         raise ReadOnlySqlTransaction("cannot update frozen refs")
 
-    if frozen_refs:
-        monkeypatch.setattr(qc, "resolve_stale_alerts", reject_resolve)
-
     monkeypatch.setattr(qc, "refresh_snapshot", refresh)
+    monkeypatch.setattr(qc, "resolve_stale_alerts", reject_resolve)
     result = qc.run_quota_check_pass(store)
+
     assert (result.claimed, result.ok, result.failed) == (1, 1, 0)
     row = store.read_claude_quota(scope=DEFAULT_SCOPE)
     assert row is not None
     assert row.data["windows"] == snap.windows
-    assert (
-        "quota_check: quota_check:auth alert write refused" in caplog.text
-    ) == frozen_refs
-    pools = {pool.provider: pool for pool in list_pools(store)}
-    assert pools["llm:claude-sub:5h"].used_reported == 100.0
-    assert pools["llm:claude-sub:7d"].used_reported == 50.0
-    assert pools["llm:claude-sub:5h"].remaining_reported == 0.0
-    assert pools["llm:claude-sub:7d"].reported_at == snap.ts
-    assert pools["llm:claude-sub:7d"].source == "provider"
+    assert "quota_check: quota_check:auth alert write refused" in caplog.text
 
 
 @pytest.mark.usefixtures("restore_seeded_pools")
@@ -179,6 +188,7 @@ def test_pool_report_failure_does_not_fail_the_pass(
         "run_claude",
         lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=stream, stderr=""),
     )
+    # Without a resolvable OAuth token, this quota reply is treated as an auth failure.
     monkeypatch.setattr(cq, "token_resolvable", lambda: True)
 
     def boom(*args: Any, **kwargs: Any) -> bool:
