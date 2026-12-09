@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+# {{ restic_nas_marker }}
+[Unit]
+Description=Off-site restic leg: newest database archive and the paper corpus
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# One log file, appended; the script prints its own marker line at each start.
+ExecStart=/bin/sh -c 'exec {{ restic_nas_script_path }} >> {{ restic_nas_log_file }} 2>&1'
+# The first upload of a large archive runs for hours.
+TimeoutStartSec=infinity

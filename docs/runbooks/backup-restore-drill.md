@@ -20,7 +20,7 @@ dominated by one index build that has an untried tuning lever.
 | `/mnt/cluster` NFS hangs on the DGX nodes | open | `ls` times out at 60 s; the database host lockd wedge is the candidate |
 | DGX nodes cannot pull from Docker Hub | worked around | TLS handshake timeout to registry-1.docker.io; `docker save` on an operator Mac → `docker load` on the node. `pgvector/pgvector:pg17` (arm64) is already loaded on the local-serving node |
 | Restore spends 1h55m on one HNSW index build | open, untried lever | default 64 MB `maintenance_work_mem`; raise it and `max_parallel_maintenance_workers` for the restore session, then measure |
-| B2 offsite copy absent | repo fix landed 2026-10-01 (gr460347) | flags renamed to kebab case and the CLI pinned `b2[full]>=4,<5`; the **cluster step is still pending** — `deploy/playbooks/11-backups.yml`, one manual sync, then confirm `b2 ls b2://openclaw-backups/backups/postgres/` |
+| Offsite copy | the plaintext `b2 sync` path is removed from the repo (gr460347); the encrypted restic leg is role-managed (`deploy/roles/backups/tasks/restic_nas.yml`) but **not yet applied by this change** | Reto applies `deploy/playbooks/11-backups.yml` to the `nas_restic_hosts` group, then the first run is checked by hand; see "Restore from the off-site copy" |
 
 The tailnet path database host→local-serving node is **direct, ~2 ms** — the slow transfer is not
 a cluster network problem. An operator Mac outside the cluster LAN measured
@@ -74,6 +74,128 @@ ssh -o BatchMode=yes <db-node> 'get-dump ../etc'         # → must be REFUSED
 
 The REFUSED lines are the ones worth running: a forced command that accepts
 them is not restricting anything.
+
+## Restore from the off-site copy
+
+The off-site copy is ONE encrypted restic repository on the NAS's own
+off-site backend. The role `backups` (`tasks/restic_nas.yml`, play "Configure
+the NAS restic leg" in `11-backups.yml`) manages the leg that fills it. It
+**adopts the NAS's existing setup** instead of replacing it:
+
+- It reads the NAS's existing restic env file and the password file that names,
+  as they are, and never writes them. The play fails if either is not mode
+  0600 or if `restic cat config` does not succeed; it never runs `restic init`.
+  It renders an env file itself only if the overlay names a repository and no
+  unmanaged file exists.
+- The earlier weekly script (`restic-weekly.sh`) is left where it is,
+  **unscheduled and superseded**. Do not schedule it again: it uploads the
+  newest archive through `ls -t | head -1` under `pipefail`, which can die of
+  SIGPIPE (the shape of gr8888459), and its tags overlap with this leg's.
+- The role's own pieces: the script `restic-offsite.sh`, a systemd service and
+  timer (`precis-restic-offsite.*`, daily, `Persistent=true`) and a log file,
+  each carrying the marker `restic_nas_marker`. A file without the marker stops
+  the play instead of being replaced.
+
+**Why a systemd timer.** The earlier weekly entry was a crontab line and it
+vanished after 15 Nov: the NAS vendor's scheduler most likely rewrites the
+crontab. A unit file under the systemd unit directory is not regenerated from
+that task list, and a (disabled) `pg_basebackup@.timer` unit already lives on
+the NAS. That is an inference, not something measured: the play reads the timer
+back after enabling it, and the age rules below page if the stamps stop moving.
+After the first apply, look again after the next NAS reboot and the next
+vendor firmware update (`systemctl list-timers precis-restic-offsite.timer`).
+
+**Two sets, own tags, stamps and rules**
+
+| set | what | when | tags | stamp | rule (30 h) |
+|---|---|---|---|---|---|
+| database | the newest verified `precis_prod_<date>.tar.zst` in the NAS archive directory | when it is not the one already uploaded | `pgdump`, `precis-offsite` | `precis-offsite-db-ok` | `NASResticDbOld` |
+| papers | the paths in `restic_nas_papers_paths` (overlay; the papers folder and the precis root; older folders only on the owner's word) | once per UTC day | `papers`, `precis-offsite` | `precis-offsite-papers-ok` | `NASResticPapersOld` (when `monitoring_restic_papers`) |
+
+"Verified" means the final name: the nightly job writes the archive under a
+temporary name, runs `zstd -t` and a tar listing, and only then renames it, so
+the script considers only names of that final shape, and picks the newest by
+glob order in the C locale (no pipe to `head`). A night with no new archive
+leaves the database stamp unrefreshed and the rule pages the next morning.
+
+**What the older heartbeat rule reads.** `NASResticHeartbeatOld` reads the
+`restic-last-ok` file in the backups directory (through the botshome mount,
+probed hourly from the monitoring node) and fires when it is over 8 days old.
+The new script refreshes that same file, but only after a passing
+`restic check --read-data-subset=5%` (at most every 6 days), so the old rule
+now means "a sampled check passed within a week". Why it did not page after
+15 Nov I cannot tell from the repository: the rule only exists on a monitoring
+node that has had playbook 08 applied since, and the probe runs from that
+node's cron. Check on the monitoring node that
+`precis_nas_restic_last_ok_timestamp_seconds` is exported and large, that the
+rule is loaded, and that the probe cron entry exists.
+
+**Retention.** Until now the repository only grows. Each set's snapshots are
+thinned with `restic forget --tag <set tag> --group-by host --keep-daily 7
+--keep-weekly 8 --keep-monthly 12` (variables in `defaults/main.yml`), limited
+to that tag, then `restic prune` at most every 7 days. `--group-by host` is
+needed because the archive path changes nightly, which would otherwise make
+every snapshot its own group and keep all of them. **The default is a dry run**
+(`restic_nas_retention_dry_run: true`): the scheduled runs print what forget
+would remove and prune never runs. To read it now: `restic-offsite.sh --dry-run`
+on the NAS prints both sets' dry runs and uploads nothing. Set the variable to
+false in the overlay only after the owner has read that output. `restic
+forget`, dry run included, needs the repository lock, so a by-hand `--dry-run`
+while a backup is uploading fails by design; run it between uploads.
+
+**NAS quirks.** The account named `root` is not necessarily uid 0: the role
+asserts `id -u` is 0 first, owns its files as numeric 0, and takes
+`restic_nas_become` (false when the ssh login is already uid 0). `/var/log` can
+be a tmpfs, so the log is under the role's state directory
+(`restic_nas_log_file`). `install` there may be a vendor program rather than
+coreutils; the role writes files with the template module, so it is unaffected,
+but do not use `install` in a by-hand step.
+
+**Follow-up, not built: deduplication.** The archive is one `zstd` stream of a
+tar, and a whole-archive compressed stream changes completely every night, so
+each run uploads the whole archive (86.5 GB at the time of writing, about 85
+minutes at 17 MB/s), and the repository grows by about that much per night
+before retention. Two alternatives would deduplicate: an uncompressed `tar` of
+the directory dump (each table file is already compressed and stays
+byte-identical when the table has not changed), or the directory dump itself.
+The role already deploys the directory-dump leg (`pg_backup_dir.sh`, role
+setting `pg_backup_dir_enabled`), and the NAS leg here would then snapshot that
+fixed directory instead of the newest archive. Proposed only: it needs the
+dump leg switched on (the owner's word) and a restore drill of that shape.
+
+**Restore, for the drill cycle.** On the restore host, with the repository
+string, the backend key pair and the password from the owner (never in a log, a
+gripe or the repo):
+
+```
+export RESTIC_REPOSITORY=...  RESTIC_PASSWORD=...  <backend key variables>   # typed, not stored
+restic snapshots --tag pgdump                      # newest snapshot id
+restic restore <snapshot-id> --target <scratch dir>   # one file: the archive, under its NAS path
+zstd -tq < <scratch dir>/<path>/precis_prod_<date>.tar.zst
+```
+
+Then continue the normal drill at step 2 of the skill with that archive as the
+staged NAS copy: unpack it (`zstd -dc … | tar -x`), restore logically, verify.
+Add `check --read-data-subset=5%` first if the repository has not been checked
+lately. Record the restic restore time and the archive date in the drill log:
+the time to pull the newest archive from the off-site backend is the number the
+off-site recovery objective rests on, and nobody has measured it yet.
+
+**Escrow.** The repository password lives in exactly two places: the password
+file on the NAS (the one `RESTIC_PASSWORD_FILE` in the env file names; the
+path is private, the variable is `restic_nas_password_file` when the role
+renders it) and the owner's password manager. If the NAS is lost, the second
+copy is the only way to open the repository. Check at each drill that the copy
+in the password manager still opens it (`restic cat config` with that
+password).
+
+**Other jobs on the NAS.** A disabled `pg_basebackup@.timer` unit exists on the
+NAS; this role does not touch it (it belongs with WAL archiving).
+
+**What the overlay must set**: `nas_restic_hosts` (the NAS), `restic_nas_papers_paths`,
+`monitoring_restic_papers: true` and, when the owner agrees, 
+`restic_nas_retention_dry_run: false`. The env file and password file already
+exist on the NAS; the other restic variables stay empty.
 
 ## Drill log
 

@@ -29,15 +29,13 @@ _VARS: dict[str, object] = {
     "nas_root": "/nas",
     "os_family": "linux",
     "pg_user": "postgres",
-    "vault_b2_application_key_id": "id",
-    "vault_b2_application_key": "key",
-    "vault_b2_bucket_name": "bucket",
 }
 
 
 def _render(name: str, **extra: object) -> str:
     env = jinja2.Environment(undefined=jinja2.ChainableUndefined)
     env.filters["bool"] = bool
+    env.filters["quote"] = shlex.quote
     src = (_ROLES / "backups" / "templates" / name).read_text(encoding="utf-8")
     return env.from_string(src).render(**{**_VARS, **extra})
 
@@ -945,13 +943,24 @@ def test_pg_backup_guard_ignores_a_garbled_size_record(tmp_path: Path) -> None:
     assert _dump_ran(log)
 
 
-def test_b2_sync_default_and_override_source() -> None:
-    d = _render("b2_sync.sh.j2")
-    assert 'PG_SOURCE="$SHARED/backups/postgres/"' in d
-    o = _render("b2_sync.sh.j2", b2_postgres_source="/nas/backups/postgres/")
-    assert 'PG_SOURCE="/nas/backups/postgres/"' in o
-    assert '"$PG_SOURCE" \\' in d
-    assert d.rstrip().endswith('B2 offsite sync complete"')
+def test_plaintext_b2_sync_path_is_gone_and_cannot_be_enabled() -> None:
+    # gr460347: `b2 sync` uploaded the dump tarballs unencrypted. The only
+    # offsite path is the encrypted restic leg; nothing may bring the old one
+    # back by flipping a variable or leaving a file behind.
+    role = _ROLES / "backups"
+    assert not (role / "templates" / "b2_sync.sh.j2").exists()
+    defaults = yaml.safe_load((role / "defaults/main.yml").read_text(encoding="utf-8"))
+    assert "b2_sync_enabled" not in defaults
+    assert "b2_postgres_source" not in defaults
+    tasks = yaml.safe_load((role / "tasks/main.yml").read_text(encoding="utf-8"))
+    for task in tasks:
+        # the only b2 tasks left REMOVE the retired cron, script and symlink
+        blob = yaml.safe_dump(task)
+        if "b2" in blob.lower():
+            assert "state: absent" in blob, task["name"]
+        assert "b2_sync_enabled" not in blob
+    cron = next(t for t in tasks if "nightly b2 offsite sync" in yaml.safe_dump(t))
+    assert cron["ansible.builtin.cron"]["state"] == "absent"
 
 
 def test_nfs_client_removes_stale_darwin_fstab_line() -> None:
@@ -1507,28 +1516,510 @@ def test_pg_backup_dir_pid_write_failure_never_drops_a_foreign_lock() -> None:
     assert '""|"$$") rm -rf "${LOCK_DIR}"' in out
 
 
-def test_restic_dbdump_snapshot_copy_forget_and_stamps() -> None:
-    out = _render("restic-dbdump.sh.j2")
-    assert 'restic -r "${LOCAL_REPO}" backup "${SRC}" --tag precis-dbdump' in out
-    assert 'restic -r "${B2_REPO}" copy --from-repo "${LOCAL_REPO}"' in out
-    assert "--keep-daily 14 --keep-weekly 8 --keep-monthly 12" in out
-    assert out.count("--prune") >= 2
-    # copy must run BEFORE either forget --prune: pruning the local repo
-    # first could drop a snapshot a prior run's copy never reached before
-    # it ever lands offsite.
-    backup_at = out.index('restic -r "${LOCAL_REPO}" backup "${SRC}"')
-    copy_at = out.index('restic -r "${B2_REPO}" copy --from-repo')
-    local_forget_at = out.index('restic -r "${LOCAL_REPO}" forget')
-    b2_forget_at = out.index('restic -r "${B2_REPO}" forget')
-    assert backup_at < copy_at < local_forget_at < b2_forget_at
-    # Existing heartbeat file plus the leg-specific one.
-    assert "restic-last-ok" in out and "restic-dbdump-last-ok" in out
-    # Never snapshots a mid-rsync dir: quiescence + already-done checks.
-    assert 'find "${SRC}" -newer "${SYNC_OK}"' in out
-    assert "last-stamp" in out
-    assert 'mkdir "${LOCK_DIR}"' in out
-    # Secrets come from the NAS-local env file, never the repo.
-    assert "/etc/restic/env" in out
+def _restic_defaults() -> dict[str, object]:
+    raw = yaml.safe_load(
+        (_ROLES / "backups/defaults/main.yml").read_text(encoding="utf-8")
+    )
+    out = {k: v for k, v in raw.items() if k.startswith("restic_nas_")}
+    # Ansible resolves a default that names another variable; do the same.
+    out["restic_nas_log_file"] = jinja2.Template(
+        str(out["restic_nas_log_file"])
+    ).render(**out)
+    return out
+
+
+def _restic_tasks() -> list[dict[str, Any]]:
+    path = _ROLES / "backups/tasks/restic_nas.yml"
+    tasks: list[dict[str, Any]] = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return tasks
+
+
+def test_restic_tasks_take_become_from_the_overlay_and_own_by_number() -> None:
+    # The account named root is not uid 0 on every NAS: no hardcoded sudo, no
+    # ownership by name.
+    tasks = _restic_tasks()
+    for t in tasks:
+        assert t["become"] == "{{ restic_nas_become | bool }}", t["name"]
+    written = [t for t in tasks if "ansible.builtin.template" in t]
+    assert len(written) == 4
+    for t in written:
+        spec = t["ansible.builtin.template"]
+        for key in ("owner", "group"):
+            assert spec[key] == "{{ '0' if restic_nas_become | bool else omit }}"
+    assert "root" not in [
+        v for t in written for v in t["ansible.builtin.template"].values()
+    ]
+    assert _restic_defaults()["restic_nas_become"] is True
+    play = yaml.safe_load(
+        (_DEPLOY / "playbooks/11-backups.yml").read_text(encoding="utf-8")
+    )
+    nas = next(p for p in play if p["hosts"] == "nas_restic_hosts")
+    assert "become" not in nas
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only shell task")
+@pytest.mark.parametrize(("uid", "rc"), [("0", 0), ("1000", 1)])
+def test_restic_first_task_requires_numeric_uid_zero(
+    tmp_path: Path, uid: str, rc: int
+) -> None:
+    first = _restic_tasks()[0]
+    assert "uid 0" in first["name"]
+    stub = tmp_path / "id"
+    stub.write_text(f"#!/bin/sh\necho {uid}\n", encoding="utf-8")
+    stub.chmod(0o755)
+    result = subprocess.run(
+        ["sh", "-c", first["ansible.builtin.shell"]],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        check=False,
+    )
+    assert result.returncode == rc
+    if rc:
+        assert "restic_nas_become" in result.stderr and uid in result.stderr
+
+
+def test_restic_log_defaults_under_the_state_dir_not_var_log() -> None:
+    defaults = _restic_defaults()
+    log = str(defaults["restic_nas_log_file"])
+    assert log == f"{defaults['restic_nas_state_dir']}/restic-offsite.log"
+    assert not log.startswith("/var/log")
+    names = [t["name"] for t in _restic_tasks()]
+    assert names.index("Ensure the state directory exists") < names.index(
+        "Enable and start the timer"
+    )
+    assert log in _render_restic("restic-offsite.service.j2")
+
+
+def test_restic_overlay_can_express_other_retention_with_dry_run_off() -> None:
+    out = _render_restic(
+        "restic-dbdump.sh.j2",
+        restic_nas_keep_daily=7,
+        restic_nas_keep_weekly=4,
+        restic_nas_keep_monthly=6,
+        restic_nas_retention_dry_run=False,
+        restic_nas_papers_paths=["/a/papers", "/a/root"],
+    )
+    assert "--keep-daily 7 --keep-weekly 4 --keep-monthly 6" in out
+    assert "\nDRY_RUN=0\n" in out
+    assert "set -- /a/papers /a/root" in out
+
+
+_RESTIC_OVERLAY: dict[str, object] = {
+    "restic_nas_repository": "s3:https://example.invalid/bucket",
+    "restic_nas_password_file": "/pwfile",
+    "restic_nas_credentials": {
+        "AWS_ACCESS_KEY_ID": "KID-VALUE-1",
+        "AWS_SECRET_ACCESS_KEY": "SEC-VALUE-2",
+    },
+}
+
+
+def _render_restic(name: str, **over: object) -> str:
+    return _render(name, **{**_restic_defaults(), **over})
+
+
+def test_restic_script_adopts_one_repository_with_tagged_sets() -> None:
+    out = _render_restic("restic-dbdump.sh.j2")
+    # ONE repository, from the env the NAS already has: no second repo, no copy
+    assert "restic copy" not in out and "--from-repo" not in out
+    assert "restic -r" not in out and "LOCAL_REPO" not in out
+    # the env file is only ever sourced, never written
+    assert '. "${ENV_FILE}"' in out
+    assert not re.search(r'>>?\s*"?\$\{?ENV_FILE', out)
+    assert re.search(r"^\s*restic .*\binit\b", out, re.M) is None
+    # the gate precedes every backup
+    assert out.index("restic cat config") < out.index("restic backup")
+    # every forget is limited to one set's tag and groups by host, so the
+    # changing archive path does not make every snapshot its own group
+    forgets = re.findall(r"restic forget -[^\n]*", out)
+    assert len(forgets) == 2
+    for forget in forgets:
+        assert '--tag "$1"' in forget and "--group-by host" in forget, forget
+        assert "${KEEP}" in forget
+    assert "--dry-run" in forgets[0] and "--dry-run" not in forgets[1]
+    assert "--keep-daily 7 --keep-weekly 8 --keep-monthly 12" in out
+    # the newest archive is picked by glob order, never `ls -t ... | head`
+    assert "ls -t" not in out and "| head" not in out
+    assert "precis_prod_[0-9][0-9][0-9][0-9]" in out
+    assert "LC_ALL=C" in out
+    # the stamps are the role's own; the heartbeat only follows a passing check
+    assert "precis-offsite-db-ok" in out and "precis-offsite-papers-ok" in out
+    check_at = out.index('restic check --read-data-subset="${CHECK_SUBSET}"')
+    assert check_at < out.index('touch "${HEARTBEAT}"')
+    assert out.count('touch "${HEARTBEAT}"') == 1
+    # prune never runs in a dry run
+    assert 'if [ "${DRY_RUN}" -eq 0 ]' in out and "restic prune" in out
+    # no secret and no overlay value in the script
+    out2 = _render_restic("restic-dbdump.sh.j2", **_RESTIC_OVERLAY)
+    for leak in ("s3:https", "KID-VALUE-1", "SEC-VALUE-2", "/pwfile"):
+        assert leak not in out2
+    assert "/usr/local/bin" in out.split("command -v restic")[0]
+
+
+def test_restic_env_template_is_the_optional_vault_render() -> None:
+    env = _render_restic("restic-env.j2", **_RESTIC_OVERLAY)
+    assert "RESTIC_REPOSITORY=s3:https://example.invalid/bucket" in env
+    assert "export RESTIC_PASSWORD_FILE=/pwfile" in env
+    assert "RESTIC_PASSWORD=" not in env
+    assert "export AWS_ACCESS_KEY_ID=KID-VALUE-1" in env
+    assert "export AWS_SECRET_ACCESS_KEY=SEC-VALUE-2" in env
+    assert "precis-managed" in env
+    via_vault = _render_restic(
+        "restic-env.j2",
+        **{
+            **_RESTIC_OVERLAY,
+            "restic_nas_password_file": "",
+            "vault_restic_password": "p w",
+        },
+    )
+    assert "export RESTIC_PASSWORD='p w'" in via_vault
+    assert "RESTIC_PASSWORD_FILE" not in via_vault
+
+
+def test_restic_leg_is_role_managed_adopts_and_never_overwrites() -> None:
+    path = _ROLES / "backups/tasks/restic_nas.yml"
+    tasks = yaml.safe_load(path.read_text(encoding="utf-8"))
+    names = [t["name"] for t in tasks]
+    by_name = dict(zip(names, tasks, strict=True))
+    text = path.read_text(encoding="utf-8")
+    # the older weekly script is never referenced as something to write
+    assert "restic-weekly" not in text
+    # the env file is written only when the overlay names a repository AND
+    # the file is absent or the role's own
+    render = by_name["Render the env file (only when the role owns it; root only)"]
+    assert render["when"] == "_restic_write_env | bool" and render["no_log"] is True
+    decide = by_name["Decide whether the role may write the env file"]
+    expr = decide["ansible.builtin.set_fact"]["_restic_write_env"]
+    assert "restic_nas_repository" in expr and "_restic_env_marker.rc" in expr
+    # the read-only probe checks modes and the repository, and hides values
+    probe = by_name[
+        "Read the env and password file as they are and probe the repository"
+    ]
+    assert probe["no_log"] is True
+    script = probe["ansible.builtin.shell"]
+    assert "restic cat config" in script and "= 600" in script
+    assert "restic init" not in script
+    for code in ("11", "12", "13", "14", "15"):
+        assert (
+            f"{code}:"
+            in by_name[
+                "The env file, the password file and the repository are as the leg needs"
+            ]["ansible.builtin.fail"]["msg"]
+        )
+    # every role-owned path is checked before the first write of the script
+    refuse = names.index("Refuse to replace a file the role did not write")
+    assert refuse < names.index("Install the restic script")
+    looked_at = " ".join(
+        by_name["Look at the other paths the role would write"]["loop"]
+    )
+    for var in (
+        "restic_nas_script_path",
+        "restic_nas_unit_name",
+        "restic_nas_log_file",
+    ):
+        assert var in looked_at
+    # a systemd timer, not a crontab entry, read back after the apply
+    assert not any("ansible.builtin.cron" in t for t in tasks)
+    timer = by_name["Enable and start the timer"]["ansible.builtin.systemd"]
+    assert timer["enabled"] is True and timer["state"] == "started"
+    assert "Read the timer back" in names
+    assert "Persistent=true" in _render_restic("restic-offsite.timer.j2")
+    svc = _render_restic("restic-offsite.service.j2")
+    assert "restic-offsite.sh" in svc and "precis-managed" in svc
+    # defaults: empty overlay values, no address or live path in the files
+    defaults = _restic_defaults()
+    assert defaults["restic_nas_papers_paths"] == []
+    assert defaults["restic_nas_repository"] == ""
+    assert defaults["restic_nas_credentials"] == {}
+    assert defaults["restic_nas_retention_dry_run"] is True
+    assert str(defaults["restic_nas_script_path"]).endswith("restic-offsite.sh")
+    for rel in ("tasks/restic_nas.yml", "defaults/main.yml", "templates/restic-env.j2"):
+        body = (_ROLES / "backups" / rel).read_text(encoding="utf-8")
+        assert re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", body) is None, rel
+    play = yaml.safe_load(
+        (_DEPLOY / "playbooks/11-backups.yml").read_text(encoding="utf-8")
+    )
+    nas = next(p for p in play if p["hosts"] == "nas_restic_hosts")
+    assert nas["tasks"][0]["ansible.builtin.include_role"]["tasks_from"] == (
+        "restic_nas"
+    )
+
+
+def _run_restic_leg(
+    tmp_path: Path,
+    *,
+    archives: tuple[str, ...] = ("precis_prod_2026-12-08.tar.zst",),
+    extra_files: tuple[str, ...] = (),
+    repo_ok: bool = True,
+    check_ok: bool = True,
+    env_file: bool = True,
+    papers: list[str] | None = None,
+    env_text: str = "RESTIC_REPOSITORY=REPO\nRESTIC_PASSWORD=pw\n",
+    dry_run_default: bool = True,
+    args: tuple[str, ...] = (),
+    state_files: dict[str, str] | None = None,
+    **over: object,
+) -> tuple[subprocess.CompletedProcess[str], list[str], Path]:
+    """Run the rendered NAS script against a stub `restic` that logs its argv."""
+    botshome = tmp_path / "botshome"
+    archive_dir = botshome / "backups" / "postgres"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    for i, name in enumerate((*archives, *extra_files)):
+        f = archive_dir / name
+        f.write_text("x", encoding="utf-8")
+        os.utime(f, (1_700_000_000 + i, 1_700_000_000 + i))
+    state = tmp_path / "state"
+    state.mkdir(exist_ok=True)
+    for name, text in (state_files or {}).items():
+        (state / name).write_text(text, encoding="utf-8")
+    envf = tmp_path / "restic-env"
+    pwfile = tmp_path / "pwfile"
+    pwfile.write_text("pw", encoding="utf-8")
+    if env_file:
+        envf.write_text(env_text.replace("/pwfile", str(pwfile)), encoding="utf-8")
+    script = tmp_path / "restic-offsite.sh"
+    script.write_text(
+        _render_restic(
+            "restic-dbdump.sh.j2",
+            restic_nas_env_file=str(envf),
+            restic_nas_state_dir=str(state),
+            restic_nas_retention_dry_run=dry_run_default,
+            nas_nfs_export=str(botshome),
+            restic_nas_papers_paths=papers or [],
+            **over,
+        ),
+        encoding="utf-8",
+    )
+    log = tmp_path / "restic.log"
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    stub = bindir / "restic"
+    stub.write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> {shlex.quote(str(log))}\n'
+        'case "$*" in\n'
+        + (
+            '  "cat config") echo "restic: Fatal: 401 unauthorized" >&2; exit 1 ;;\n'
+            if not repo_ok
+            else ""
+        )
+        + ("  check*) exit 1 ;;\n" if not check_ok else "")
+        + "esac\nexit 0\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
+    result = subprocess.run(
+        ["sh", str(script), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        check=False,
+    )
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return result, calls, botshome / "backups"
+
+
+_POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only shell script")
+_DB_TAGS = "--tag pgdump --tag precis-offsite"
+
+
+@_POSIX
+def test_restic_leg_uploads_the_newest_verified_archive_only(tmp_path: Path) -> None:
+    result, calls, backups = _run_restic_leg(
+        tmp_path,
+        archives=(
+            "precis_prod_2026-12-07.tar.zst",
+            "precis_prod_2026-12-09.tar.zst",
+            "precis_prod_2026-12-08.tar.zst",
+        ),
+        # a temporary name, an empty file and a lookalike are never candidates
+        extra_files=(
+            "precis_prod_2026-12-10.tar.zst.tmp",
+            "precis_prod_2026-12-10.tar.zst.part",
+            "precis_prod_latest.tar.zst",
+        ),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "precis-managed" in result.stdout  # the role's marker in the log
+    assert calls[0] == "cat config"
+    backup = [c for c in calls if c.startswith("backup")]
+    assert len(backup) == 1
+    assert backup[0].startswith(f"backup {_DB_TAGS} ")
+    assert backup[0].endswith("precis_prod_2026-12-09.tar.zst")
+    assert (backups / "precis-offsite-db-ok").exists()
+    assert not (backups / "precis-offsite-papers-ok").exists()
+
+
+@_POSIX
+def test_restic_leg_skips_an_archive_it_already_uploaded(tmp_path: Path) -> None:
+    result, calls, _ = _run_restic_leg(
+        tmp_path, state_files={"last-archive": "precis_prod_2026-12-08.tar.zst\n"}
+    )
+    assert result.returncode == 0 and calls == []
+    empty, calls2, stamps = _run_restic_leg(tmp_path / "e", archives=())
+    assert empty.returncode == 0 and calls2 == []
+    assert not (stamps / "precis-offsite-db-ok").exists()
+
+
+@_POSIX
+def test_restic_leg_retention_is_a_dry_run_by_default(tmp_path: Path) -> None:
+    result, calls, _ = _run_restic_leg(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    forget = [c for c in calls if c.startswith("forget")]
+    assert forget == [
+        "forget --dry-run --tag pgdump --group-by host "
+        "--keep-daily 7 --keep-weekly 8 --keep-monthly 12"
+    ]
+    assert "DRY RUN" in result.stdout
+    assert "prune" not in " ".join(calls)
+
+
+@_POSIX
+def test_restic_leg_real_retention_prunes_at_most_weekly(tmp_path: Path) -> None:
+    result, calls, _ = _run_restic_leg(tmp_path, dry_run_default=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "forget --tag pgdump --group-by host --keep-daily 7 --keep-weekly 8 --keep-monthly 12"
+        in calls
+    )
+    assert "prune" in calls
+    # pruned an hour ago: forget again, no prune
+    recent = str(int(time.time()) - 3600)
+    again, calls2, _ = _run_restic_leg(
+        tmp_path / "again",
+        dry_run_default=False,
+        state_files={"last-prune-epoch": recent},
+    )
+    assert again.returncode == 0
+    assert any(c.startswith("forget --tag") for c in calls2)
+    assert "prune" not in calls2
+
+
+@_POSIX
+def test_restic_leg_check_refreshes_the_heartbeat_only_when_it_passes(
+    tmp_path: Path,
+) -> None:
+    ok, calls, backups = _run_restic_leg(tmp_path)
+    assert ok.returncode == 0
+    assert "check --read-data-subset=5%" in calls
+    assert (backups / "restic-last-ok").exists()
+    # not due again straight away
+    fresh = str(int(time.time()))
+    quiet, calls2, backups2 = _run_restic_leg(
+        tmp_path / "q",
+        state_files={"last-check-epoch": fresh},
+        archives=("precis_prod_2026-12-08.tar.zst",),
+    )
+    assert quiet.returncode == 0
+    assert not any(c.startswith("check") for c in calls2)
+    assert not (backups2 / "restic-last-ok").exists()
+    # a failing check: non-zero, and no heartbeat
+    bad, _, backups3 = _run_restic_leg(tmp_path / "bad", check_ok=False)
+    assert bad.returncode != 0
+    assert not (backups3 / "restic-last-ok").exists()
+    assert (backups3 / "precis-offsite-db-ok").exists()  # the backup itself stood
+
+
+@_POSIX
+def test_restic_leg_dry_run_argument_only_prints_retention(tmp_path: Path) -> None:
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    result, calls, backups = _run_restic_leg(
+        tmp_path, args=("--dry-run",), papers=[str(corpus)], dry_run_default=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not any(c.startswith(("backup", "prune")) for c in calls)
+    forgets = [c for c in calls if c.startswith("forget")]
+    assert len(forgets) == 2 and all("--dry-run" in c for c in forgets)
+    assert list(p.name for p in backups.iterdir()) == ["postgres"]
+
+
+@_POSIX
+def test_restic_leg_refuses_an_unreachable_repo_and_keeps_the_error(
+    tmp_path: Path,
+) -> None:
+    result, calls, backups = _run_restic_leg(tmp_path, repo_ok=False)
+    assert result.returncode == 1
+    assert "REFUSING" in result.stderr and "401 unauthorized" in result.stderr
+    assert not any(c.startswith(("backup", "init")) for c in calls)
+    assert not (backups / "precis-offsite-db-ok").exists()
+
+
+@_POSIX
+def test_restic_leg_reads_the_env_file_without_writing_it(tmp_path: Path) -> None:
+    result, _, _ = _run_restic_leg(tmp_path)
+    assert result.returncode == 0
+    envf = tmp_path / "restic-env"
+    assert (
+        envf.read_text(encoding="utf-8")
+        == "RESTIC_REPOSITORY=REPO\nRESTIC_PASSWORD=pw\n"
+    )
+    # `set -a` exports a file that has no `export` words, as the NAS's may not
+    ok, calls, _ = _run_restic_leg(
+        tmp_path / "b", env_text="RESTIC_REPOSITORY=R\nRESTIC_PASSWORD_FILE=/pwfile\n"
+    )
+    assert ok.returncode == 0 and calls[0] == "cat config"
+
+
+@_POSIX
+def test_restic_leg_refuses_without_its_inputs(tmp_path: Path) -> None:
+    missing, calls, _ = _run_restic_leg(tmp_path, env_file=False)
+    assert missing.returncode == 1 and "env file" in missing.stderr and calls == []
+    sub1 = tmp_path / "a"
+    no_repo, _, _ = _run_restic_leg(sub1, env_text="RESTIC_PASSWORD=pw\n")
+    assert no_repo.returncode == 1 and "RESTIC_REPOSITORY" in no_repo.stderr
+    sub2 = tmp_path / "b"
+    no_pw, _, _ = _run_restic_leg(sub2, env_text="RESTIC_REPOSITORY=R\n")
+    assert no_pw.returncode == 1 and "password" in no_pw.stderr
+
+
+@_POSIX
+def test_restic_leg_papers_set_has_its_own_tag_stamp_and_daily_cadence(
+    tmp_path: Path,
+) -> None:
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    old = tmp_path / "older folder"
+    old.mkdir()
+    result, calls, stamps = _run_restic_leg(
+        tmp_path, papers=[str(corpus), str(old)], archives=()
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    backups = [c for c in calls if c.startswith("backup")]
+    assert len(backups) == 1
+    assert backups[0].startswith("backup --tag papers --tag precis-offsite ")
+    assert str(corpus) in backups[0] and str(old) in backups[0]
+    assert any(c.startswith("forget --dry-run --tag papers ") for c in calls)
+    assert (stamps / "precis-offsite-papers-ok").exists()
+    assert not (stamps / "precis-offsite-db-ok").exists()
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    again, calls2, _ = _run_restic_leg(
+        tmp_path / "again",
+        papers=[str(corpus)],
+        archives=(),
+        state_files={"papers-last-day": today},
+    )
+    assert again.returncode == 0 and calls2 == []
+
+
+@_POSIX
+def test_restic_leg_papers_off_by_default_and_guarded(tmp_path: Path) -> None:
+    off, calls, _ = _run_restic_leg(tmp_path, archives=())
+    assert off.returncode == 0 and calls == []
+    archive = tmp_path / "x" / "botshome" / "backups" / "postgres"
+    archive.mkdir(parents=True)
+    inside, calls2, _ = _run_restic_leg(
+        tmp_path / "x", papers=[str(archive)], archives=()
+    )
+    assert inside.returncode == 1 and "dump archive" in inside.stderr and calls2 == []
+    gone, calls3, _ = _run_restic_leg(
+        tmp_path / "y", papers=[str(tmp_path / "nope")], archives=()
+    )
+    assert gone.returncode == 1 and "not a directory" in gone.stderr and calls3 == []
 
 
 def test_pg_backup_dir_stamps_facts_backup_contract() -> None:

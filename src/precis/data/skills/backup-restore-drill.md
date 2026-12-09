@@ -57,7 +57,7 @@ staging anything:
 |---|---|---|---|
 | Local | the database host `/opt/shared/backups/postgres/precis_prod_<YYYYMMDD>_033000/` | none: staging only | `pg_dump -Fd`, 4 jobs, zlib 6 |
 | NAS | `/opt/nas/botshome/backups/postgres/precis_prod_<YYYY-MM-DD>.tar.zst` | 90 days | the directory dump, tar + zstd |
-| Offsite | B2 bucket `openclaw-backups`, prefix `backups/postgres/` | 7 days | synced by `b2_sync.sh` 04:30 UTC |
+| Offsite | one encrypted restic repository, written daily by the NAS restic leg (role `backups`, systemd timer on the NAS) | 7 daily, 8 weekly, 12 monthly per set once retention is switched on (dry run until then) | restic snapshots of the newest verified `tar.zst` archive, plus a papers set |
 
 No local dump is kept (gr750240, Reto 2026-11-22: "we just want them on the
 nas"): `pg_backup.sh.j2` deletes the local dump dir once its NAS archive
@@ -69,12 +69,11 @@ restore source, and the drill pull key reads it with `ls-archives` /
 Schedule: the database host reboots 03:00 UTC, `pg_dump` 03:30–~04:20, NAS copy and B2
 sync after. Don't start a drill copy from the database host inside that window. Config:
 `deploy/roles/backups/`. Logs on the database host: `/opt/shared/logs/backup-pg.log`,
-`backup-b2.log` — **read both first**; a drill that only proves the local copy
-says nothing about the offsite one. **The B2 copy does not exist right now**
-(gr460347, prio 1): `b2_sync.sh` line 16 has logged `b2: command not found`
-102 times and the log has no success line, so the offsite copy has been absent
-since 2026-07. Until that gripe closes, "restore the B2 copy instead"
-is not an option — confirm from the log, don't assume a fix landed.
+`backup-pg-dir.log`; the restic leg logs on the NAS. A drill that only proves
+the local copy says nothing about the offsite one. The plaintext `b2 sync` path
+is gone (gr460347); the only offsite copy is the restic repository, and it
+counts only once `restic check` has passed (alert `NASResticDbOld`). Never
+assume it is current: read the `precis-offsite-db-ok` stamp's age.
 
 Prod facts to compare against, measured 2026-10-01 20:4x UTC: server PG 17.9;
 extensions vector 0.8.2, pg_trgm 1.6, pgcrypto 1.3, btree_gist 1.7,
@@ -86,7 +85,8 @@ spelled out here are in `docs/reference/schema.md`.
 ## Steps
 
 Prefer the **NAS copy**: it is the one you would restore from if the database host died.
-Every few drills, restore the B2 copy instead.
+Every few drills, restore the off-site copy instead
+(`docs/runbooks/backup-restore-drill.md`, "Restore from the off-site copy").
 
 1. **Baseline from prod (read-only).** Through `scripts/prod-psql`:
    exact `count(*)` for `refs`, `chunks`; `reltuples` for the embeddings

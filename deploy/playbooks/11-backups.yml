@@ -1,8 +1,24 @@
 ---
-# 11-backups.yml — pg_dump, rsync → USB, restore tests on the data node
+# 11-backups.yml — pg_dump, rsync → USB, restore tests on the data node; the
+# NAS restic leg (the only offsite path) on the nas_restic_hosts group.
 - name: Configure backups
   hosts: data
   become: true
   roles:
     - backups
   tags: [backups]
+
+# The NAS is not in `data`. The group is empty (this play is skipped) until
+# the overlay adds the NAS host to nas_restic_hosts; see
+# inventory.example/hosts.example.yml. A first apply is Reto's, not an agent's.
+- name: Configure the NAS restic leg
+  hosts: nas_restic_hosts
+  # no play-level become: every task takes restic_nas_become (the uid-0
+  # account is not always the one named root).
+  gather_facts: false
+  tasks:
+    - name: Install the restic dump leg on the NAS
+      ansible.builtin.include_role:
+        name: backups
+        tasks_from: restic_nas
+  tags: [backups, restic]

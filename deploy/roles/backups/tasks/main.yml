@@ -1,5 +1,6 @@
 ---
-# Backup strategy: pg_dump → /shared/backups/postgres, B2 offsite
+# Backup strategy: pg_dump → NAS archive; offsite is the NAS restic leg
+# (tasks/restic_nas.yml, encrypted, role-managed on the nas_restic_hosts group)
 # Optional: USB rsync if backup_usb_mount is defined in host_vars
 # Runs on the data node (internal SSD at /opt/nfs)
 #
@@ -51,7 +52,7 @@
 # pgbouncer (pgboss, primary group staff) logs here too, so on macOS the
 # group is pinned to staff: a fresh host_local_root would otherwise inherit
 # its parent's group (BSD semantics), often wheel, and pgbouncer could not
-# reach its logfile. Only this dir: scripts/ holds b2_sync.sh's keys.
+# reach its logfile. Only this dir: scripts/ stays closed to the group.
 - name: Ensure operational log directory
   ansible.builtin.file:
     path: "{{ host_local_root | default(shared_mount) }}/logs"
@@ -109,27 +110,15 @@
   become: true
 
 # Incremental leg (backup-incremental phase 1): uncompressed fixed-dir
-# pg_dump rsynced to the dbbackup share, where the NAS restic leg snapshots
-# it. Runs alongside the legacy tar+zstd chain until the first restic
-# restore drill passes — do not remove pg_backup.sh here.
+# pg_dump rsynced to the dbbackup share. The NAS off-site leg does not read it
+# yet: it uploads the newest verified tar.zst archive, and moving it to this
+# directory is the dedup follow-up in docs/runbooks/backup-restore-drill.md.
+# Runs alongside the legacy tar+zstd chain — do not remove pg_backup.sh here.
 - name: Deploy directory-dump backup script
   ansible.builtin.template:
     src: pg_backup_dir.sh.j2
     dest: "{{ host_local_root | default(shared_mount) }}/scripts/pg_backup_dir.sh"
     mode: "0750"
-    owner: "{{ pg_user }}"
-  become: true
-
-# The NAS is not Ansible-managed, so its restic leg renders to the DB
-# node's scripts dir as the install source: the release owner copies it to
-# /usr/local/sbin/restic-dbdump.sh on the NAS (0755, root), keeps secrets
-# in /etc/restic/env there, and schedules it hourly in the NAS task
-# scheduler — see the template's header.
-- name: Deploy NAS restic script for the manual NAS install
-  ansible.builtin.template:
-    src: restic-dbdump.sh.j2
-    dest: "{{ host_local_root | default(shared_mount) }}/scripts/restic-dbdump.sh"
-    mode: "0644"
     owner: "{{ pg_user }}"
   become: true
 
@@ -204,56 +193,28 @@
     user: "{{ pg_user }}"
   become: true
 
-# ── Backblaze B2 offsite backup ──
-- name: Ensure uv is installed (macOS)
-  when: os_family == "darwin"
-  community.general.homebrew:
-    name: uv
-    state: present
-  become: false
-
-- name: Set uv binary path
-  ansible.builtin.set_fact:
-    uv_bin: "{{ '/opt/homebrew/bin/uv' if os_family == 'darwin' else '/root/.local/bin/uv' }}"
-
-- name: Create B2 CLI venv with uv
-  ansible.builtin.command:
-    cmd: "{{ uv_bin }} venv /opt/b2"
-    creates: /opt/b2/bin/python
-  become: true
-
-- name: Install Backblaze B2 CLI with uv
-  ansible.builtin.shell: |
-    {{ uv_bin }} pip install --python /opt/b2/bin/python 'b2[full]>=4,<5'
-  become: true
-  register: b2_install
-  changed_when: "'Installed' in b2_install.stdout"
-
-- name: Symlink b2 binary into PATH
-  ansible.builtin.file:
-    src: /opt/b2/bin/b2
-    dest: /usr/local/bin/b2
-    state: link
-    force: true
-  become: true
-
-- name: Deploy B2 sync script
-  ansible.builtin.template:
-    src: b2_sync.sh.j2
-    dest: "{{ host_local_root | default(shared_mount) }}/scripts/b2_sync.sh"
-    mode: "0750"
-  become: true
-
-# Off by default (Reto 2026-10-11): the offsite copy is now a full NAS-disk
-# copy, not B2 (td461209). `absent` removes an already-installed entry.
-- name: Schedule nightly B2 offsite sync (after the 03:30 pg_dump, ~40 min runtime)
+# ── Retired: the plaintext `b2 sync` offsite path (gr460347, gr8888390) ──
+# It uploaded the dump tarballs to the provider unencrypted. The only offsite
+# path is now the encrypted restic leg on the NAS (tasks/restic_nas.yml, play
+# "Configure the NAS restic leg" in playbooks/11-backups.yml). These tasks
+# remove what an earlier apply left on the data node, so the script and its cron
+# cannot run; they can be deleted once every data node has been applied once.
+# /opt/b2 (the CLI venv) is left in place: removing a directory tree is a
+# separate, human-run step.
+- name: Remove the retired nightly b2 offsite sync cron
   ansible.builtin.cron:
     name: "nightly b2 offsite sync"
-    state: "{{ 'present' if b2_sync_enabled | bool else 'absent' }}"
-    minute: "30"
-    hour: "4"
-    job: "{{ host_local_root | default(shared_mount) }}/scripts/b2_sync.sh >> {{ host_local_root | default(shared_mount) }}/logs/backup-b2.log 2>&1"
+    state: absent
   become: true
+
+- name: Remove the retired b2 upload script and CLI symlink
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  become: true
+  loop:
+    - "{{ host_local_root | default(shared_mount) }}/scripts/b2_sync.sh"
+    - /usr/local/bin/b2
 
 # ── Restore-drill pull access ──
 # Lets the drill host stage a dump over the cluster's own network instead of an

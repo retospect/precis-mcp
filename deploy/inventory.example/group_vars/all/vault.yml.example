@@ -57,10 +57,15 @@ vault_semantic_scholar_api_key: "CHANGEME"  # Semantic Scholar (S2) API key
 # account sets its own on /account (precis.anki.creds, vault-resident).
 vault_edgar_user_agent: "CHANGEME"  # SEC EDGAR User-Agent string incl. contact email
 
-# Backblaze B2 (offsite backup)
-vault_b2_application_key_id: "CHANGEME"
-vault_b2_application_key: "CHANGEME"
-vault_b2_bucket_name: "cluster-backups"
+# Offsite backup: the NAS restic leg (roles/backups/tasks/restic_nas.yml). The
+# role ADOPTS the NAS's existing env file and password file and needs NO vault
+# variable for them. Only to let the role render a NEW env file (when none
+# exists yet), set the overlay's restic_nas_repository / restic_nas_credentials
+# (values may point at vault entries such as the two below) and either
+# restic_nas_password_file or vault_restic_password.
+# vault_restic_key_id: "CHANGEME"
+# vault_restic_key: "CHANGEME"
+# vault_restic_password: "CHANGEME"
 
 # Discord bridge (asa-bot)
 vault_discord_guild_id: 0

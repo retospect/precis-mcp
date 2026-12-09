@@ -1,0 +1,249 @@
+---
+# The NAS off-site leg (gr460347): the ONLY offsite path for the database
+# dumps, plus the paper corpus. Runs on the nas_restic_hosts group
+# (playbooks/11-backups.yml, second play).
+#
+# It ADOPTS the restic setup the NAS already has. It READS the existing env
+# file and the password file that names, as they are, and checks them (mode
+# 0600, the repository answers `restic cat config`); it never writes them. It
+# manages its own script, systemd service and timer and log, under names no
+# earlier job uses, and fails rather than overwrite a file lacking its marker.
+# The earlier weekly script is left where it is, unscheduled, superseded.
+#
+# Schedule form: a systemd timer, not a crontab entry. A crontab entry on this
+# kind of NAS can be rewritten by the vendor's own scheduler, and the earlier
+# weekly entry disappeared that way; a unit under the systemd unit directory
+# is not regenerated from the vendor's task list. That is an inference, not a
+# measurement: the last task reads the timer back, and the age rules in
+# roles/monitoring page if the stamps stop moving, which is the real guard.
+#
+# What this cannot do: it needs Python on the NAS for the template modules,
+# a restic binary on PATH, and systemd. The asserts and the readback fail
+# loudly on a missing piece.
+
+# FIRST: everything below writes files that root executes, so the effective
+# context must be uid 0 — by NUMBER. On some NAS firmware the account named
+# `root` is not uid 0 and sudo lands on it; then set restic_nas_become: false
+# and log in as the uid-0 account.
+- name: The effective user is uid 0 (by number, not by the name root)
+  ansible.builtin.shell: |
+    uid="$(id -u)"
+    [ "$uid" = 0 ] && exit 0
+    echo "restic leg: running as uid $uid, not 0. The account named root may not be uid 0 on this host: set restic_nas_become to match (false when the ssh login is already uid 0)." >&2
+    exit 1
+  changed_when: false
+  become: "{{ restic_nas_become | bool }}"
+
+- name: The overlay values are well formed
+  ansible.builtin.assert:
+    that:
+      - restic_nas_papers_paths | default([]) is sequence
+      - restic_nas_papers_paths | default([]) | reject('match', '^/') | list | length == 0
+      - restic_nas_credentials | default({}) is mapping
+      - restic_nas_credentials | default({}) | dict2items | map(attribute='key') | reject('match', '^[A-Z][A-Z0-9_]*$') | list | length == 0
+      - restic_nas_oncalendar | length > 0
+    fail_msg: >-
+      restic_nas_papers_paths must be a list of absolute paths,
+      restic_nas_credentials an env-name map, restic_nas_oncalendar a systemd
+      calendar expression (see defaults/main.yml).
+    quiet: true
+  become: "{{ restic_nas_become | bool }}"
+
+- name: The restic binary is installed on the NAS
+  ansible.builtin.command: restic version
+  changed_when: false
+  become: "{{ restic_nas_become | bool }}"
+
+# ── The env file: read as it is; written only if it is the role's own ──
+- name: Look at the env file
+  ansible.builtin.stat:
+    path: "{{ restic_nas_env_file }}"
+  register: _restic_env
+  become: "{{ restic_nas_become | bool }}"
+
+- name: Is the existing env file one the role wrote?
+  ansible.builtin.command: grep -qF -- "{{ restic_nas_marker }}" "{{ restic_nas_env_file }}"
+  register: _restic_env_marker
+  when: _restic_env.stat.exists
+  changed_when: false
+  failed_when: false
+  become: "{{ restic_nas_become | bool }}"
+
+- name: Decide whether the role may write the env file
+  ansible.builtin.set_fact:
+    # Only when the overlay names a repository AND no unmanaged file exists.
+    _restic_write_env: >-
+      {{ (restic_nas_repository | default('') | length > 0)
+         and ((not _restic_env.stat.exists)
+              or (_restic_env_marker.rc | default(1)) == 0) }}
+  become: "{{ restic_nas_become | bool }}"
+
+- name: There is an env file to read, or the overlay can render one
+  ansible.builtin.fail:
+    msg: >-
+      {{ restic_nas_env_file }} does not exist and the overlay does not name a
+      repository to render one from. The role does not invent a repository:
+      create the env file by hand, or set restic_nas_repository,
+      restic_nas_password_file and restic_nas_credentials.
+  when:
+    - not _restic_env.stat.exists
+    - not (_restic_write_env | bool)
+  become: "{{ restic_nas_become | bool }}"
+
+# ── Never overwrite what this role did not write ──
+- name: Look at the other paths the role would write
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ restic_nas_script_path }}"
+    - "{{ restic_nas_unit_dir }}/{{ restic_nas_unit_name }}.service"
+    - "{{ restic_nas_unit_dir }}/{{ restic_nas_unit_name }}.timer"
+    - "{{ restic_nas_log_file }}"
+  register: _restic_existing
+  become: "{{ restic_nas_become | bool }}"
+
+- name: Read the marker of each existing file
+  ansible.builtin.command: grep -qF -- "{{ restic_nas_marker }}" "{{ item.item }}"
+  loop: "{{ _restic_existing.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stat.exists
+  register: _restic_marker
+  changed_when: false
+  failed_when: false
+  become: "{{ restic_nas_become | bool }}"
+
+- name: Refuse to replace a file the role did not write
+  ansible.builtin.fail:
+    msg: >-
+      {{ item.item.item }} already exists and does not carry the role's marker
+      ({{ restic_nas_marker }}). The role will not overwrite it. Point
+      restic_nas_script_path, restic_nas_unit_name or restic_nas_log_file at
+      names this role owns, or move the file yourself.
+  loop: "{{ _restic_marker.results }}"
+  loop_control:
+    label: "{{ item.item.item | default('') }}"
+  when:
+    - item.rc is defined
+    - item.rc != 0
+  become: "{{ restic_nas_become | bool }}"
+
+- name: Ensure the env directory exists (attributes of an existing one untouched)
+  ansible.builtin.file:
+    path: "{{ restic_nas_env_file | dirname }}"
+    state: directory
+  when: _restic_write_env | bool
+  become: "{{ restic_nas_become | bool }}"
+
+- name: Render the env file (only when the role owns it; root only)
+  ansible.builtin.template:
+    src: restic-env.j2
+    dest: "{{ restic_nas_env_file }}"
+    owner: "{{ '0' if restic_nas_become | bool else omit }}"
+    group: "{{ '0' if restic_nas_become | bool else omit }}"
+    mode: "0600"
+  when: _restic_write_env | bool
+  become: "{{ restic_nas_become | bool }}"
+  no_log: true
+
+# ── Read-only checks of the env file, the password file and the repository ──
+# One shell run; no_log because the repository string and any error text can
+# name private values. The exit code picks the message below.
+- name: Read the env and password file as they are and probe the repository
+  ansible.builtin.shell: |
+    set -u
+    perm() { stat -c %a "$1" 2>/dev/null || echo unknown; }
+    [ "$(perm "$ENV_FILE")" = 600 ] || exit 12
+    set -a
+    . "$ENV_FILE"
+    set +a
+    [ -n "${RESTIC_REPOSITORY:-}" ] || exit 11
+    if [ -n "${RESTIC_PASSWORD_FILE:-}" ]; then
+      [ -r "$RESTIC_PASSWORD_FILE" ] || exit 13
+      [ "$(perm "$RESTIC_PASSWORD_FILE")" = 600 ] || exit 14
+    elif [ -z "${RESTIC_PASSWORD:-}${RESTIC_PASSWORD_COMMAND:-}" ]; then
+      exit 13
+    fi
+    restic cat config >/dev/null 2>&1 || exit 15
+  args:
+    executable: /bin/sh
+  environment:
+    ENV_FILE: "{{ restic_nas_env_file }}"
+  register: _restic_probe
+  changed_when: false
+  failed_when: false
+  no_log: true
+  become: "{{ restic_nas_become | bool }}"
+
+- name: The env file, the password file and the repository are as the leg needs
+  ansible.builtin.fail:
+    msg: >-
+      {{ {11: 'the env file does not set RESTIC_REPOSITORY',
+          12: 'the env file is not mode 0600',
+          13: 'the repository password is not readable (password file missing or unreadable, or no password set)',
+          14: 'the password file is not mode 0600',
+          15: 'restic cat config failed: the repository is unreachable or not an initialised restic repository, or the password or key is wrong (the role never runs restic init)'
+         }[_restic_probe.rc] | default('the read-only probe failed with exit ' ~ _restic_probe.rc) }}
+      The role reads these files as they are and never writes them.
+  when: _restic_probe.rc != 0
+  become: "{{ restic_nas_become | bool }}"
+
+# ── The role's own files ──
+# The log lives here, so the directory must exist before the timer first
+# fires.
+- name: Ensure the state directory exists
+  ansible.builtin.file:
+    path: "{{ restic_nas_state_dir }}"
+    state: directory
+  become: "{{ restic_nas_become | bool }}"
+
+- name: Install the restic script
+  ansible.builtin.template:
+    src: restic-dbdump.sh.j2
+    dest: "{{ restic_nas_script_path }}"
+    owner: "{{ '0' if restic_nas_become | bool else omit }}"
+    group: "{{ '0' if restic_nas_become | bool else omit }}"
+    mode: "0755"
+  become: "{{ restic_nas_become | bool }}"
+
+- name: Install the systemd service unit
+  ansible.builtin.template:
+    src: restic-offsite.service.j2
+    dest: "{{ restic_nas_unit_dir }}/{{ restic_nas_unit_name }}.service"
+    owner: "{{ '0' if restic_nas_become | bool else omit }}"
+    group: "{{ '0' if restic_nas_become | bool else omit }}"
+    mode: "0644"
+  become: "{{ restic_nas_become | bool }}"
+
+- name: Install the systemd timer unit
+  ansible.builtin.template:
+    src: restic-offsite.timer.j2
+    dest: "{{ restic_nas_unit_dir }}/{{ restic_nas_unit_name }}.timer"
+    owner: "{{ '0' if restic_nas_become | bool else omit }}"
+    group: "{{ '0' if restic_nas_become | bool else omit }}"
+    mode: "0644"
+  become: "{{ restic_nas_become | bool }}"
+
+- name: Enable and start the timer
+  ansible.builtin.systemd:
+    name: "{{ restic_nas_unit_name }}.timer"
+    daemon_reload: true
+    enabled: true
+    state: started
+  become: "{{ restic_nas_become | bool }}"
+
+# Read the schedule back: the apply is not done until the unit is enabled and
+# the manager lists a next elapse for it.
+- name: Read the timer back
+  ansible.builtin.command: systemctl list-timers --no-pager --all "{{ restic_nas_unit_name }}.timer"
+  register: _restic_timer
+  changed_when: false
+  become: "{{ restic_nas_become | bool }}"
+
+- name: The timer is listed
+  ansible.builtin.assert:
+    that:
+      - (restic_nas_unit_name ~ '.timer') in _restic_timer.stdout
+    fail_msg: "systemd does not list {{ restic_nas_unit_name }}.timer after the apply."
+    quiet: true
+  become: "{{ restic_nas_become | bool }}"

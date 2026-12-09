@@ -130,6 +130,33 @@ groups:
         annotations:
           summary: "{% raw %}NAS restic backup last succeeded over 8 days ago on {{ $labels.instance }}{% endraw %}"
 
+      # The off-site leg's own proof, one rule per set (roles/backups
+      # restic_nas). Each stamp is written after that set's backup succeeded.
+      # The database set uploads the newest verified archive after the nightly
+      # job, so its stamp is normally under ~27 h old: 108000 s = 30 h. A night
+      # without a new archive never refreshes it and pages the next morning.
+      # The heartbeat rule above reads a different marker: restic-last-ok,
+      # refreshed only after a passing `restic check`. Rollout: apply the NAS
+      # play and let the first upload finish BEFORE applying these rules, or
+      # they fire on the missing stamps.
+      - alert: NASResticDbOld
+        expr: time() - precis_nas_restic_db_last_ok_timestamp_seconds > 108000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}Off-site restic database set last succeeded over 30 hours ago ({{ $labels.instance }}){% endraw %}"
+{% if monitoring_restic_papers | default(false) | bool %}
+
+      - alert: NASResticPapersOld
+        expr: time() - precis_nas_restic_papers_last_ok_timestamp_seconds > 108000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}Off-site restic papers set last succeeded over 30 hours ago ({{ $labels.instance }}){% endraw %}"
+{% endif %}
+
       - alert: NASResticHeartbeatMetricStale
         expr: time() - node_textfile_mtime_seconds{file=~".*nas_restic.prom"} > 7200
         for: 5m

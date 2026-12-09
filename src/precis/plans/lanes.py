@@ -221,6 +221,8 @@ HUMAN_ONLY_PATHS: tuple[str, ...] = (
     "deploy/roles/asa_slack/templates/com.asa.slack.plist.j2",
     "deploy/roles/asa_slack/templates/config.yaml.j2",
     "deploy/roles/backups/templates/b2_sync.sh.j2",
+    "deploy/roles/backups/tasks/restic_nas.yml",
+    "deploy/roles/backups/templates/restic-env.j2",
     "deploy/roles/db_exporters/defaults/main.yml",
     "deploy/roles/db_exporters/tasks/main.yml",
     "deploy/roles/db_exporters/templates/db-exporters.env.j2",

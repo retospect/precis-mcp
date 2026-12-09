@@ -43,7 +43,7 @@ the v17 server.
 |------|------|
 | 03:00 | `daily-update-reboot.sh` (root cron, ansible-managed): OS updates → graceful PG drain → reboot. The nightly fleet-wide `PoolTimeout` blips at ~03:02 are this reboot, not the backup. |
 | 03:30 | `pg_dump` (`/opt/shared/scripts/pg_backup.sh` from `deploy/roles/backups/templates/pg_backup.sh.j2`; log `/opt/shared/logs/backup-pg.log`). Moved *behind* the reboot 2026-08-11Z: a ~23 h growth budget instead of a 60-min ceiling. ~48 min. |
-| 04:30 | B2 offsite sync. |
+| daily (NAS) | restic off-site leg: uploads the newest verified archive and the papers set (systemd timer, `restic_nas_oncalendar`). The plaintext `b2 sync` at 04:30 is gone (gr460347). |
 
 Rotation: 90 days NAS, **no local copy**. The nightly dumps into the local
 dir, writes the NAS archive under a temp name, verifies it (`zstd -t` and a
@@ -94,18 +94,15 @@ NAS disks, and nothing compares a checksum computed on the NAS side. A
 corruption that happens only on the NAS is caught by the weekly restore test
 (which now also checks that rows came back) or a drill, not by the nightly.
 
-B2 (`b2_sync.sh`, off by default via `b2_sync_enabled`) is unchanged and does
-not fit this mode. Its default postgres source is
-`<shared_mount>/backups/postgres/`, which is the local dump dir (unless
-`host_local_root` moves it) and is now empty between runs. With
-`--keep-days 7`, a re-enabled sync would upload whatever part of a dump exists
-at 04:30, then hide those files once they leave the source and delete them
-after 7 days, so B2 would end up holding no complete dump. Pointing
-`b2_postgres_source` at the NAS dir changes the B2 layout from
-`precis_prod_<YYYYMMDD_HHMMSS>/` directories to `precis_prod_<YYYY-MM-DD>.tar.zst`
-files, and its retention from about three dumps to the NAS's 90 (~3 TB at
-~35 GB each), since `--keep-days` only starts counting once an archive leaves
-the NAS. Settle that before enabling B2.
+Off-site: the plaintext `b2 sync` script, its cron and its `b2_sync_enabled`
+switch are removed (gr460347); it uploaded the dump tarballs unencrypted. The
+only off-site path is the encrypted restic leg on the NAS, installed by
+`deploy/roles/backups/tasks/restic_nas.yml` on the `nas_restic_hosts` group: it
+adopts the NAS's existing restic env and password files, uploads the newest
+verified archive once a day (plus an optional papers set) from a systemd timer,
+and has its own age rules. Details, restore and escrow:
+[backup-restore-drill](./backup-restore-drill.md), "Restore from the off-site
+copy".
 
 The free-space guard is sized to the dump (gr738880): the run needs 25 GB plus
 the size of the largest recent dump free: any `precis_prod_*` dir, the last

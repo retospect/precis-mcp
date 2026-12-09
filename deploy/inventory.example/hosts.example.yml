@@ -207,3 +207,27 @@ all:
     monitoring:
       hosts:
         node-gpu:
+
+    # The NAS off-site leg (playbook 11, second play): encrypted restic
+    # snapshots of the newest database archive and of the paper corpus, the
+    # only offsite path. Empty or absent = the play is skipped. Needs ssh
+    # access, Python, systemd and the restic binary on the NAS, and the NAS's
+    # existing env file (read as it is, never written). Overlay variables:
+    # restic_nas_papers_paths (the papers set), restic_nas_retention_dry_run
+    # (true until the owner has read the dry-run log) and, only to render a
+    # new env file, restic_nas_repository / restic_nas_credentials /
+    # restic_nas_password_file; see roles/backups/defaults/main.yml.
+    # Example overlay for a NAS whose ssh login is already uid 0, with its own
+    # retention numbers and retention switched on (the log defaults to the
+    # state dir):
+    #   restic_nas_become: false
+    #   restic_nas_keep_daily: 7
+    #   restic_nas_keep_weekly: 4
+    #   restic_nas_keep_monthly: 6
+    #   restic_nas_retention_dry_run: false
+    #   restic_nas_papers_paths: ["<papers folder on the NAS>", "<precis root on the NAS>"]
+    #   monitoring_restic_papers: true
+    # nas_restic_hosts:
+    #   hosts:
+    #     node-nas:
+    #       ansible_host: 198.51.100.5

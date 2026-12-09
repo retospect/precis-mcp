@@ -1,0 +1,16 @@
+# {{ ansible_managed }}
+# {{ restic_nas_marker }}
+# Sourced by the role's restic script. Mode 0600, root. Every value comes from
+# an overlay variable (which may itself point at a vault variable); nothing
+# here is a literal. The role writes this file only if it does not exist or
+# already carries the marker above: it never replaces a file it did not write.
+export RESTIC_REPOSITORY={{ restic_nas_repository | quote }}
+{% if restic_nas_password_file | default('') | length > 0 %}
+# The repository password is a file on the NAS, not a rendered value.
+export RESTIC_PASSWORD_FILE={{ restic_nas_password_file | quote }}
+{% else %}
+export RESTIC_PASSWORD={{ vault_restic_password | quote }}
+{% endif %}
+{% for name, value in (restic_nas_credentials | default({})).items() %}
+export {{ name }}={{ value | quote }}
+{% endfor %}

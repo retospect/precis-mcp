@@ -173,6 +173,26 @@ def test_restic_alert_uses_eight_day_success_marker_and_detects_probe_loss() -> 
         in rules["NASResticHeartbeatMetricAbsent"]["expr"]
     )
     assert "NASResticHeartbeatOld" not in _render("alert_rules.yml.j2", group_names=[])
+    # beside it, the off-site leg's own database stamp (30 h)
+    assert (
+        rules["NASResticDbOld"]["expr"]
+        == "time() - precis_nas_restic_db_last_ok_timestamp_seconds > 108000"
+    )
+    assert rules["NASResticDbOld"]["for"] == "5m"
+    assert "NASResticDbOld" not in _render("alert_rules.yml.j2", group_names=[])
+    # the papers rule exists only when the overlay turns the papers set on
+    assert "NASResticPapersOld" not in rules
+    on = {
+        r["alert"]: r
+        for g in yaml.safe_load(
+            _render("alert_rules.yml.j2", monitoring_restic_papers=True)
+        )["groups"]
+        for r in g["rules"]
+    }
+    assert (
+        on["NASResticPapersOld"]["expr"]
+        == "time() - precis_nas_restic_papers_last_ok_timestamp_seconds > 108000"
+    )
 
 
 def _gnu_tool_env(tmp_path: Path) -> dict[str, str]:
@@ -212,6 +232,8 @@ def test_restic_probe_reports_marker_mtime_or_zero_when_missing(
     tmp_path: Path,
 ) -> None:
     heartbeat = tmp_path / "restic-last-ok"
+    db_stamp = tmp_path / "precis-offsite-db-ok"
+    papers_stamp = tmp_path / "precis-offsite-papers-ok"
     metric = tmp_path / "nas_restic.prom"
     script = tmp_path / "probe.sh"
     script.write_text(
@@ -219,6 +241,8 @@ def test_restic_probe_reports_marker_mtime_or_zero_when_missing(
             "nas-restic-heartbeat-metrics.sh.j2",
             nas_restic_textfile_dir=str(tmp_path),
             monitoring_restic_heartbeat_file=str(heartbeat),
+            monitoring_restic_db_file=str(db_stamp),
+            monitoring_restic_papers_file=str(papers_stamp),
         ),
         encoding="utf-8",
     )
@@ -232,7 +256,22 @@ def test_restic_probe_reports_marker_mtime_or_zero_when_missing(
         subprocess.run(["sh", str(script)], check=True, env=env)
         assert metric.read_text(encoding="utf-8") == (
             f"precis_nas_restic_last_ok_timestamp_seconds {expected}\n"
+            "precis_nas_restic_db_last_ok_timestamp_seconds 0\n"
+            "precis_nas_restic_papers_last_ok_timestamp_seconds 0\n"
         )
+    # each stamp is its own marker: present, it carries its own mtime
+    heartbeat.write_text("ok", encoding="utf-8")
+    os.utime(heartbeat, (1_700_000_000, 1_700_000_000))
+    db_stamp.write_text("ok", encoding="utf-8")
+    os.utime(db_stamp, (1_700_000_500, 1_700_000_500))
+    papers_stamp.write_text("ok", encoding="utf-8")
+    os.utime(papers_stamp, (1_700_000_900, 1_700_000_900))
+    subprocess.run(["sh", str(script)], check=True, env=env)
+    assert metric.read_text(encoding="utf-8") == (
+        "precis_nas_restic_last_ok_timestamp_seconds 1700000000\n"
+        "precis_nas_restic_db_last_ok_timestamp_seconds 1700000500\n"
+        "precis_nas_restic_papers_last_ok_timestamp_seconds 1700000900\n"
+    )
     assert list(tmp_path.glob("nas_restic.prom.*")) == []
 
 

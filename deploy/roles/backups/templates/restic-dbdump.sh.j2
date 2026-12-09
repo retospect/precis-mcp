@@ -1,62 +1,110 @@
 #!/bin/sh
 # {{ ansible_managed }}
-# NAS-side restic leg for the incremental DB backup (phase 1,
-# me690785). The NAS is NOT Ansible-managed, so
-# this template ships for a manual install by the release owner:
-#   1. render or hand-copy this file to /usr/local/sbin/restic-dbdump.sh
-#      on the NAS, mode 0755, owner root;
-#   2. keep secrets in /etc/restic/env on the NAS (mode 0600) — never in
-#      the repo;
-#   3. schedule it hourly in the NAS task scheduler. Hourly is deliberate:
-#      the script is a ~2 s stat-check whenever the DB-node leg has not
-#      produced a fresh sync-ok stamp, so the snapshot follows the rsync
-#      by minutes whatever the dump's actual finish time is.
+# {{ restic_nas_marker }}
+# The NAS off-site leg: encrypted restic snapshots of the newest verified
+# database archive and of the paper corpus, into the ONE restic repository the
+# NAS already has. Role-managed (roles/backups, tasks/restic_nas.yml); it
+# ADOPTS the earlier weekly job: that script is left in place, unscheduled and
+# superseded, and this one reads the same env file and password file as they
+# are and never writes them. Nothing here names a path of the live NAS, a
+# repository or a credential: the overlay sets the paths, the env file holds
+# the rest.
 #
-# What it does on a fresh, quiescent dump:
-#   restic backup <fixed dir> → local repo (the 90-day history, dedup'd)
-#   restic copy                → local → B2 repo (offsite, diffs only)
-#   restic forget --prune      → local repo, spec retention
-#   restic forget --prune      → B2 repo, same retention
-#   touch the last-ok stamps the monitoring heartbeat reads
+# Per run, in order:
+#   1. the gate: the env file loads and `restic cat config` succeeds, else the
+#      script refuses (it never runs `restic init`);
+#   2. set "database" (tags {{ restic_nas_db_tag }} + {{ restic_nas_own_tag }}): the newest verified archive
+#      in the NAS archive directory, when it is not the one already uploaded;
+#   3. set "papers" (tags {{ restic_nas_papers_tag }} + {{ restic_nas_own_tag }}): the overlay's paths, once per UTC day,
+#      only when the overlay lists some;
+#   4. retention, per set: `restic forget` limited to that set's own tag
+#      (--group-by host, so the changing archive path does not make every
+#      snapshot its own group), then `restic prune` at most every
+#      {{ restic_nas_prune_every_days }} days. DRY-RUN: with DRY_RUN=1 (the rendered default
+#      restic_nas_retention_dry_run) forget only prints what it would remove
+#      and prune never runs. `restic-offsite.sh --dry-run` by hand does only
+#      that, for both sets, with no upload. `restic forget`, dry run included,
+#      needs the repository lock, so a by-hand --dry-run while a backup is
+#      uploading FAILS by design: run it when no upload is in progress;
+#   5. a `restic check --read-data-subset={{ restic_nas_check_subset }}` at most every {{ restic_nas_check_every_days }} days; only a
+#      passing check refreshes the heartbeat file the older monitoring rule
+#      reads.
+# Each set writes its OWN stamp after its backup succeeded; the monitoring
+# probe turns each into an age metric with its own alert rule.
 #
-# Copy runs BEFORE forget on either repo: pruning the local repo first would
-# let a snapshot that a prior run's `copy` never reached (network blip, B2
-# outage) fall out of local retention before it ever reaches the offsite
-# repo — exactly the data loss this leg exists to prevent.
-#
-# /etc/restic/env must provide: RESTIC_PASSWORD or RESTIC_PASSWORD_FILE
-# (shared by both repos; if they differ, RESTIC_FROM_PASSWORD_FILE covers
-# the local source repo for `restic copy`) and the b2: backend keys
-# (B2_ACCOUNT_ID / B2_ACCOUNT_KEY).
+# Verified archive: the nightly job writes the archive under a temporary name,
+# runs `zstd -t` and a tar listing, and only then renames it to
+# precis_prod_<date>.tar.zst. Only names of that final shape are candidates.
 set -eu
 
-ENV_FILE=/etc/restic/env
-if [ -f "${ENV_FILE}" ]; then
-    . "${ENV_FILE}"
+ENV_FILE="{{ restic_nas_env_file }}"
+MARKER="{{ restic_nas_marker }}"
+DRY_RUN={{ 1 if restic_nas_retention_dry_run | bool else 0 }}
+RETENTION_ONLY=0
+for arg in "$@"; do
+    case "${arg}" in
+        # By hand: print what retention would remove for both sets and exit;
+        # no upload, nothing removed.
+        --dry-run) DRY_RUN=1; RETENTION_ONLY=1 ;;
+        *) echo "restic-offsite: unknown argument ${arg}" >&2; exit 2 ;;
+    esac
+done
+
+refuse() {
+    echo "restic-offsite: REFUSING to run: $*" >&2
+    exit 1
+}
+
+# A minimal PATH omits /usr/local/bin, where restic is usually installed (the
+# cron-PATH defect of the retired b2_sync.sh, gr460347). Appended, so a binary
+# earlier on PATH still wins. C locale: bytewise, so the date-named archives
+# sort in date order.
+PATH="${PATH:-/usr/bin:/bin}:/usr/local/bin:/usr/local/sbin"
+export PATH
+LC_ALL=C
+export LC_ALL
+
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ${MARKER}"
+
+command -v restic >/dev/null 2>&1 || refuse "restic is not installed on this host"
+[ -f "${ENV_FILE}" ] || refuse "env file ${ENV_FILE} is missing"
+# Read-only: sourced, never written. set -a exports whatever it defines.
+set -a
+. "${ENV_FILE}"
+set +a
+[ -n "${RESTIC_REPOSITORY:-}" ] || refuse "RESTIC_REPOSITORY is not set in ${ENV_FILE}"
+[ -n "${RESTIC_PASSWORD:-}${RESTIC_PASSWORD_FILE:-}${RESTIC_PASSWORD_COMMAND:-}" ] \
+    || refuse "no repository password in ${ENV_FILE}"
+if [ -n "${RESTIC_PASSWORD_FILE:-}" ] && [ ! -r "${RESTIC_PASSWORD_FILE}" ]; then
+    refuse "the password file named in ${ENV_FILE} is not readable"
 fi
 
-# The dbbackup share's path ON the NAS (nas_dbbackup_export in the overlay
-# is the same string — the export path is the NAS-local path).
-DBBACKUP_ROOT="{{ nas_dbbackup_export | default('/Volume1/dbbackup') }}"
-SRC="${DBBACKUP_ROOT}/precis_prod_current"
-SYNC_OK="${DBBACKUP_ROOT}/precis_prod_current.sync-ok"
-LOCAL_REPO="{{ nas_restic_local_repo | default('/Volume1/restic/dbdump') }}"
-B2_REPO="{{ nas_restic_b2_repo | default('b2:precis-backup:dbdump') }}"
-# The heartbeat file the monitoring node reads through the botshome share
-# (monitoring_restic_heartbeat_file = nas_root/backups/restic-last-ok —
-# keep in step). The second stamp is leg-specific for the phase-3 monitor.
-STAMP_DIR="{{ nas_nfs_export | default('/Volume1/botshome') }}/backups"
-STATE_DIR=/var/lib/restic-dbdump
+# The NAS paths come from the overlay; the defaults are the shape only.
+BACKUPS_DIR="{{ nas_nfs_export | default('/Volume1/botshome') }}/backups"
+ARCHIVE_DIR="${BACKUPS_DIR}/postgres"
+DB_STAMP="${BACKUPS_DIR}/{{ restic_nas_db_stamp }}"
+PAPERS_STAMP="${BACKUPS_DIR}/{{ restic_nas_papers_stamp }}"
+HEARTBEAT="${BACKUPS_DIR}/{{ restic_nas_heartbeat_name }}"
+STATE_DIR="{{ restic_nas_state_dir }}"
 LOCK_DIR="${STATE_DIR}/lock"
 
-RETENTION="--keep-daily 14 --keep-weekly 8 --keep-monthly 12"
+DB_TAG="{{ restic_nas_db_tag }}"
+PAPERS_TAG="{{ restic_nas_papers_tag }}"
+OWN_TAG="{{ restic_nas_own_tag }}"
+KEEP="--keep-daily {{ restic_nas_keep_daily }} --keep-weekly {{ restic_nas_keep_weekly }} --keep-monthly {{ restic_nas_keep_monthly }}"
+PRUNE_EVERY_DAYS={{ restic_nas_prune_every_days }}
+CHECK_EVERY_DAYS={{ restic_nas_check_every_days }}
+CHECK_SUBSET="{{ restic_nas_check_subset }}"
+
+# The paper sources: the overlay's list, empty by default.
+PAPERS_COUNT={{ restic_nas_papers_paths | default([]) | length }}
+set --{% for p in restic_nas_papers_paths | default([]) %} {{ p | quote }}{% endfor %}
+
 
 mkdir -p "${STATE_DIR}"
 
-# Same mkdir-lock pattern as the DB-node script: no self-overlap, and only
-# a provably dead pid is reclaimed (age alone is not proof — see that
-# script's header; a `restic copy` into a wedged B2 connection can run far
-# past any age threshold without being dead).
+# mkdir-lock: no self-overlap, and only a provably dead pid is reclaimed (age
+# alone is not proof — a run into a slow upload can outlast any threshold).
 if ! mkdir "${LOCK_DIR}" 2>/dev/null; then
     LOCK_PID=$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)
     if [ -n "${LOCK_PID}" ]; then
@@ -78,34 +126,125 @@ release_lock() {
 trap release_lock EXIT
 trap 'release_lock; exit 1' INT TERM
 
-# Nothing new or a sync still in flight: the DB-node leg writes
-# precis_prod_current.sync-ok only after its rsync finishes, and rsync -t
-# keeps every data file older than the stamp — so a file newer than the
-# stamp means a rsync is mid-flight. Snapshotting then would freeze a
-# mixed old/new dir.
-if [ ! -f "${SYNC_OK}" ]; then
-    echo "restic-dbdump: no sync-ok stamp at ${SYNC_OK} yet; nothing to do"
+# Papers guard, before any set runs: every entry exists and none sits in the
+# archive directory (the compressed archives are a source only through the
+# database set, one file at a time).
+for p in "$@"; do
+    [ -d "${p}" ] || refuse "papers path ${p} is not a directory"
+    case "${p}/" in
+        "${ARCHIVE_DIR}/"*)
+            refuse "papers path ${p} is inside the dump archive directory" ;;
+    esac
+done
+
+GATED=0
+gate() {
+    [ "${GATED}" -eq 1 ] && return 0
+    # stdout only is silenced (the config JSON): restic's own error stays on
+    # stderr, in the log, next to the refusal line.
+    restic cat config >/dev/null \
+        || refuse "the repository is not reachable as an initialised restic repository (password, key or network)"
+    GATED=1
+}
+
+# Whole days since the epoch seconds in a state file (a large number if it is
+# absent or garbled). Epoch seconds, not dates: no GNU `date -d` needed.
+days_since() {
+    [ -f "$1" ] || { echo 99999; return 0; }
+    then_s=$(cat "$1")
+    case "${then_s}" in ''|*[!0-9]*) echo 99999; return 0 ;; esac
+    echo $(( ($(date -u +%s) - then_s) / 86400 ))
+}
+
+# restic forget for one tag. DRY_RUN prints what would go and removes nothing.
+retain() {
+    if [ "${DRY_RUN}" -eq 1 ]; then
+        echo "restic-offsite: retention DRY RUN for tag $1 (nothing is removed):"
+        restic forget --dry-run --tag "$1" --group-by host ${KEEP} || return 1
+    else
+        restic forget --tag "$1" --group-by host ${KEEP} || return 1
+    fi
+}
+
+DB_RAN=0
+PAPERS_RAN=0
+
+# ── Set 1: the newest verified database archive ──────────────────────────
+db_set() {
+    # No pipe to head (SIGPIPE under pipefail, gr8888459): the glob expands in
+    # C-locale order, the dates sort bytewise, the last non-empty match wins.
+    NEWEST=""
+    for f in "${ARCHIVE_DIR}"/precis_prod_[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].tar.zst; do
+        if [ -f "${f}" ] && [ -s "${f}" ]; then
+            NEWEST="${f}"
+        fi
+    done
+    if [ -z "${NEWEST}" ]; then
+        echo "restic-offsite: no verified archive in ${ARCHIVE_DIR}; database set has nothing to do"
+        return 0
+    fi
+    NAME=$(basename "${NEWEST}")
+    if [ -f "${STATE_DIR}/last-archive" ] && [ "$(cat "${STATE_DIR}/last-archive")" = "${NAME}" ]; then
+        return 0  # this archive is already in the repository
+    fi
+    gate
+    echo "restic-offsite: uploading ${NAME}"
+    restic backup --tag "${DB_TAG}" --tag "${OWN_TAG}" "${NEWEST}" || return 1
+    echo "${NAME}" > "${STATE_DIR}/last-archive"
+    touch "${DB_STAMP}"
+    DB_RAN=1
+    echo "restic-offsite: database ${NAME} done"
+}
+
+# ── Set 2: the paper corpus ──────────────────────────────────────────────
+papers_set() {
+    [ "${PAPERS_COUNT}" -gt 0 ] || return 0
+    TODAY=$(date -u +%Y-%m-%d)
+    if [ -f "${STATE_DIR}/papers-last-day" ] && [ "$(cat "${STATE_DIR}/papers-last-day")" = "${TODAY}" ]; then
+        return 0  # once per UTC day
+    fi
+    gate
+    restic backup --tag "${PAPERS_TAG}" --tag "${OWN_TAG}" "$@" || return 1
+    echo "${TODAY}" > "${STATE_DIR}/papers-last-day"
+    touch "${PAPERS_STAMP}"
+    PAPERS_RAN=1
+    echo "restic-offsite: papers ${TODAY} done"
+}
+
+if [ "${RETENTION_ONLY}" -eq 1 ]; then
+    gate
+    retain "${DB_TAG}"
+    [ "${PAPERS_COUNT}" -gt 0 ] && retain "${PAPERS_TAG}"
     exit 0
 fi
-if find "${SRC}" -newer "${SYNC_OK}" -print -quit 2>/dev/null | grep -q .; then
-    echo "restic-dbdump: rsync in flight (files newer than sync-ok); trying next run"
-    exit 0
+
+# One failing step must not starve the others; the run still exits non-zero.
+FAILED=0
+db_set || FAILED=1
+papers_set "$@" || FAILED=1
+
+# ── Retention, then prune and check when due ─────────────────────────────
+if [ "${DB_RAN}" -eq 1 ]; then
+    retain "${DB_TAG}" || FAILED=1
 fi
-STAMP_ID=$(cat "${SYNC_OK}")
-if [ -f "${STATE_DIR}/last-stamp" ] && [ "$(cat "${STATE_DIR}/last-stamp")" = "${STAMP_ID}" ]; then
-    exit 0  # already snapshotted this sync
+if [ "${PAPERS_RAN}" -eq 1 ]; then
+    retain "${PAPERS_TAG}" || FAILED=1
 fi
-
-[ -f "${LOCAL_REPO}/config" ] || restic -r "${LOCAL_REPO}" init
-restic -r "${B2_REPO}" cat config >/dev/null 2>&1 || restic -r "${B2_REPO}" init
-
-restic -r "${LOCAL_REPO}" backup "${SRC}" --tag precis-dbdump
-# copy BEFORE forget on either repo: a snapshot must be confirmed offsite
-# before it can be pruned locally (see header).
-restic -r "${B2_REPO}" copy --from-repo "${LOCAL_REPO}"
-restic -r "${LOCAL_REPO}" forget ${RETENTION} --prune
-restic -r "${B2_REPO}" forget ${RETENTION} --prune
-
-echo "${STAMP_ID}" > "${STATE_DIR}/last-stamp"
-touch "${STAMP_DIR}/restic-last-ok" "${STAMP_DIR}/restic-dbdump-last-ok"
-echo "restic-dbdump: backup ${STAMP_ID} done"
+if [ "${DRY_RUN}" -eq 0 ] && [ "${DB_RAN}${PAPERS_RAN}" != "00" ] \
+    && [ "$(days_since "${STATE_DIR}/last-prune-epoch")" -ge "${PRUNE_EVERY_DAYS}" ]; then
+    if restic prune; then
+        date -u +%s > "${STATE_DIR}/last-prune-epoch"
+    else
+        FAILED=1
+    fi
+fi
+if [ "${GATED}" -eq 1 ] \
+    && [ "$(days_since "${STATE_DIR}/last-check-epoch")" -ge "${CHECK_EVERY_DAYS}" ]; then
+    if restic check --read-data-subset="${CHECK_SUBSET}"; then
+        date -u +%s > "${STATE_DIR}/last-check-epoch"
+        touch "${HEARTBEAT}"
+    else
+        FAILED=1
+    fi
+fi
+exit "${FAILED}"

@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+# {{ restic_nas_marker }}
+[Unit]
+Description=Daily schedule for the off-site restic leg
+
+[Timer]
+OnCalendar={{ restic_nas_oncalendar }}
+# A day missed while the NAS was off runs at the next boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

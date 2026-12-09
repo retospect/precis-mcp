@@ -36,14 +36,78 @@ pg_backup_local_retention_days: 2
 # Reto ruled it twice: "no retained DB backups on the DB node" (fileserver-move
 # phase 1) and, 2026-11-22, "we just want them on the nas" (gr750240). False
 # keeps local dumps for pg_backup_local_retention_days. The templates carry the
-# same default. B2: b2_sync.sh's default postgres source is the local dump dir,
-# which is now empty between runs; see docs/runbooks/prod-db-backup-and-timezone.md
-# before enabling b2_sync_enabled.
+# same default.
 pg_backup_local_keep_verified_only: true
 
-# Nightly B2 offsite sync. Off: the offsite copy is a full NAS-disk copy
-# (td461209, Reto 2026-10-11). Set true in the overlay to re-enable.
-b2_sync_enabled: false
+# The NAS off-site leg (tasks/restic_nas.yml; the only offsite path, gr460347).
+# The role ADOPTS the NAS's existing restic setup: it READS the existing env
+# file (and the password file that names) as they are and never writes them
+# unless it can render the env from overlay variables AND no unmanaged file
+# exists. It manages only its own script, systemd units and log, under names no
+# earlier job uses, and fails rather than overwrite a file lacking its marker.
+# None of the values that name the live NAS, the repository or a credential is
+# set here: the gitignored overlay sets them; the defaults are empty or neutral.
+restic_nas_env_file: /etc/restic/env
+restic_nas_script_path: /usr/local/sbin/restic-offsite.sh
+restic_nas_state_dir: /var/lib/restic-offsite
+# Under the state dir, on the root disk: /var/log is a tmpfs on some NAS
+# firmware, and a log there is lost at each boot.
+restic_nas_log_file: "{{ restic_nas_state_dir }}/restic-offsite.log"
+# How the tasks reach uid 0. true = sudo from the login user. Set false when
+# the ssh login is already uid 0, and where the account named root is NOT uid 0
+# (sudo would land on it). The first task asserts `id -u` is 0 either way, and
+# files are owned by the numeric uid/gid 0, never by the name.
+restic_nas_become: true
+restic_nas_unit_name: precis-restic-offsite
+restic_nas_unit_dir: /etc/systemd/system
+# Daily, after the nightly archive has had time to verify and rename into
+# place; Persistent=true runs a missed day at the next boot.
+restic_nas_oncalendar: "*-*-* 05:30:00"
+# Written into every file the role owns; its presence is what lets a re-run
+# update them and its absence is what stops an overwrite.
+restic_nas_marker: "precis-managed: roles/backups restic_nas"
+
+# Tags. Backups carry the set's tag plus the role's own; forget is limited to
+# one set's tag, so snapshots of any other kind are never pruned.
+restic_nas_db_tag: pgdump
+restic_nas_papers_tag: papers
+restic_nas_own_tag: precis-offsite
+
+# Retention, per tag. Pruning is at most every restic_nas_prune_every_days and
+# only when restic_nas_retention_dry_run is false. DRY RUN is the default: the
+# first scheduled runs only PRINT what forget would remove, so the repository
+# is not trimmed until the owner reads the log and flips this.
+restic_nas_keep_daily: 7
+restic_nas_keep_weekly: 8
+restic_nas_keep_monthly: 12
+restic_nas_prune_every_days: 7
+restic_nas_retention_dry_run: true
+# A sampled read-back check, at most every restic_nas_check_every_days; only a
+# passing check refreshes the older heartbeat file (restic_nas_heartbeat_name).
+restic_nas_check_every_days: 6
+restic_nas_check_subset: "5%"
+
+# This role's own success stamps, in the backups directory (one per set), and
+# the older heartbeat file name its check refreshes. The monitoring role reads
+# the same names.
+restic_nas_db_stamp: precis-offsite-db-ok
+restic_nas_papers_stamp: precis-offsite-papers-ok
+restic_nas_heartbeat_name: restic-last-ok
+
+# OPTIONAL, only when the env file does not exist yet or already carries the
+# marker: render it from these overlay variables. An existing unmanaged env
+# file is never written, and then these may stay empty.
+#   restic_nas_repository     the repository string
+#   restic_nas_password_file  path ON the NAS of the repository password file
+#   restic_nas_credentials    env name -> value for the backend (AWS_* pair, B2_*)
+restic_nas_repository: ""
+restic_nas_password_file: ""
+restic_nas_credentials: {}
+
+# The papers set: a list of absolute NAS paths (the papers folder and the
+# precis root; older paper folders only on the owner's word). Empty = off.
+# The dump archive directory is refused as a papers source.
+restic_nas_papers_paths: []
 
 # Incremental leg (backup-incremental phase 1): uncompressed fixed-dir
 # pg_dump rsynced to the dbbackup share for the NAS restic leg. Nightly at
