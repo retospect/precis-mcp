@@ -14,20 +14,29 @@ Design notes:
 - No filter on the corpus pick. ``kind=`` / ``tag=`` filtering is
   deferred — adding it later is a pure additive change.
 - Blocks, not refs. A ref without embedded blocks is skipped.
+- On a copied database no old table is read: the pick is one record,
+  uniform over the served core kinds, answered by that kind's own door
+  (``RandomHandler._pick_record``).
 """
 
 from __future__ import annotations
 
+import random
 from typing import Any, ClassVar
 
+from precis.content import bind
+from precis.content import core_kinds as content_kinds
 from precis.dispatch import Hub, InitError
-from precis.errors import BadInput, NotFound
+from precis.errors import BadInput, Denied, Gone, NotFound
 from precis.mcpd.verbcall import render_verb
 from precis.protocol import ArgsSpec, Handler, KindSpec, tolerates_extra_kwargs
 from precis.response import Response
 from precis.store import Store
 from precis.utils import handle_registry
 from precis.utils.next_block import render_next_section
+
+#: How often the copied-database pick draws again when a kind's door refuses.
+_PICK_TRIES = 3
 
 
 class RandomHandler(Handler):
@@ -38,6 +47,7 @@ class RandomHandler(Handler):
     stores_opaque_text: ClassVar[bool] = True
     spec: ClassVar[KindSpec] = KindSpec(
         kind="random",
+        uses_legacy_content=False,
         title="Random",
         description=(
             "Return the canonical handle of one undeleted embedded block "
@@ -75,6 +85,13 @@ class RandomHandler(Handler):
                     'get {"path": "random/slug"} generates a short identifier'
                 ),
             )
+        if self.hub.copied_database:
+            if _kw.get("extent") is not None or _kw.get("ring") is not None:
+                raise BadInput(
+                    "random has no ref to look around: extent and ring do not apply",
+                    next='get {"path": "random/get"}',
+                )
+            return self._pick_record()
         picked = self.store.chunks.random_embedded_chunk()
         if picked is None:
             raise NotFound(
@@ -107,6 +124,93 @@ class RandomHandler(Handler):
             ]
         )
         return Response(body=body)
+
+    def _readable_kinds(self) -> list[str]:
+        """Served core kinds this call may read, before any row is counted.
+
+        A kind drops out when it has no handler or no ``get`` door, when the
+        active in-process tick disables it, or when the caller's credential
+        gate refuses a ``get`` of it, so a denied kind's rows are neither
+        read nor counted.
+        """
+        from precis.runtime.dispatch import _KIND_GATE, _tick_disabled_hint
+
+        gate = _KIND_GATE.get()
+        kinds = []
+        for kind in sorted(content_kinds()):
+            door = self.hub.handler_for(kind)
+            if door is None or not door.spec.supports_get:
+                continue
+            if _tick_disabled_hint(kind) is not None:
+                continue
+            if gate is not None:
+                try:
+                    gate("get", {"kind": kind})
+                except Denied:
+                    continue
+            kinds.append(kind)
+        return kinds
+
+    def _draw(self, kinds: list[str]) -> Any | None:
+        """One uniformly drawn row of ``kinds``, or ``None`` when there is none.
+
+        The connection is borrowed for this draw only and given back before
+        the caller reads the record: the kind's own door borrows from the
+        same pool, so holding one across it would deadlock a small pool.
+        """
+        from precis.runtime.dispatch import request_actor
+
+        with self.store.pool.connection() as connection, connection.transaction():
+            content = bind(connection, actor=request_actor())
+            total = content.find(types=kinds, count=True)
+            if not isinstance(total, int) or not total:
+                return None
+            rows = content.find(
+                types=kinds,
+                order="created",
+                limit=1,
+                offset=random.randrange(total),
+                view="keywords",
+                mark=None,
+            )
+        return rows[0] if isinstance(rows, list) and rows else None
+
+    def _pick_record(self) -> Response:
+        """One record, uniform over the readable records of the served kinds.
+
+        The copied-database path (no old table is read): one short
+        transaction draws the row among the kinds the caller may read, then
+        that kind's own door answers, so the record passes the kind's gates.
+        A refusing door draws again.
+        """
+        nothing = NotFound(
+            "nothing to pick from on this layout",
+            next="serve a kind, or write a record first",
+        )
+        kinds = self._readable_kinds()
+        if not kinds:
+            raise nothing
+        for _ in range(_PICK_TRIES):
+            row = self._draw(kinds)
+            if row is None:
+                raise nothing
+            door = self.hub.handler_for(row.type)
+            try:
+                answer = door.get(id=row.id, view="summary", mark=None)
+            except (NotFound, Gone, Denied):
+                continue
+            body = f"# random\n`{row.handle}`\n\n{answer.body}"
+            body += render_next_section(
+                [
+                    (
+                        render_verb("get", row.type, id=row.handle),
+                        "read this record in full",
+                    ),
+                    ('get {"path": "random/get"}', "another random pick"),
+                ]
+            )
+            return Response(body=body)
+        raise nothing
 
 
 # ---------------------------------------------------------------------------
