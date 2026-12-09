@@ -29,7 +29,7 @@ from precis.handlers.alert import AlertHandler
 from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.store.types import Tag
-from precis.testing.alerts import raise_alert_row
+from tests._alert_rows import raise_alert_row
 from tests.conftest import id_of
 
 

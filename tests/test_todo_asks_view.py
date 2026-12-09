@@ -20,8 +20,8 @@ from precis.handlers.todo import _TREE_SEARCH_VIEWS, TodoHandler, TodoView
 from precis.plans import gates
 from precis.store import Store
 from precis.store.types import Tag
-from precis.testing.alerts import raise_alert_row
 from precis.todo import asks_view
+from tests._alert_rows import raise_alert_row
 from tests.conftest import id_of
 
 

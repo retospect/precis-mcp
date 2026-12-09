@@ -18,7 +18,7 @@ from precis.dispatch import Hub
 from precis.handlers.job import JobHandler
 from precis.store import Store
 from precis.store.types import Ref, Tag
-from precis.testing.alerts import raise_alert_row
+from tests._alert_rows import raise_alert_row
 
 
 def _job(

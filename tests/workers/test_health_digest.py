@@ -38,7 +38,6 @@ from precis.store import Store
 from precis.store.types import Tag
 from precis.taproot.canon import CanonicalClaim
 from precis.taproot.hub import mint_hub
-from precis.testing.alerts import raise_alert_row
 from precis.workers import health_digest, nursery
 from precis.workers.chunk_keywords import MIN_CHUNK_CHARS, write_chunk_keywords
 from precis.workers.doctor_report import DoctorReport
@@ -67,6 +66,7 @@ from precis.workers.health_digest import (
 from precis.workers.registry import SERVICES_BY_NAME, ServiceKind, ServiceSpec
 from precis.workers.scheduler import Cadence, run_scheduler_pass
 from precis.workers.service_config import set_service_prio
+from tests._alert_rows import raise_alert_row
 from tests._refs import insert_gripe
 from tests.workers._helpers import make_mock_bge_m3, seed_chunks, seed_ref
 

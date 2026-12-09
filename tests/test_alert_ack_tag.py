@@ -17,7 +17,7 @@ from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.alert import AlertHandler
 from precis.store import Store
-from precis.testing.alerts import raise_alert_row
+from tests._alert_rows import raise_alert_row
 
 
 def _meta(store: Store, ref_id: int) -> dict[str, object]:

@@ -50,9 +50,9 @@ from precis.mcpd.calls import extract
 from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store, Tag
-from precis.testing.alerts import raise_alert_row
 from precis.tools import core
 from precis.tools.mcp_slim import make_slim_verb
+from tests._alert_rows import raise_alert_row
 from tests.conftest import id_of
 from tests.hintcheck import parse_hint
 

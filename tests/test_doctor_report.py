@@ -11,8 +11,8 @@ import pytest
 from precis import alerts
 from precis.store import Store
 from precis.store.types import Tag
-from precis.testing.alerts import raise_alert_row
 from precis.workers import doctor_report
+from tests._alert_rows import raise_alert_row
 from tests._refs import insert_gripe
 
 pytestmark = pytest.mark.db
