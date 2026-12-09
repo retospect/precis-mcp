@@ -313,7 +313,11 @@ def test_health_panel_runs_against_real_pg(store: Any) -> None:
         "checks",
         "open_alerts",
         "open_critical",
+        "alerts_note",
     }
+    # This fixture store is not a copied database, so alert raises are not
+    # logged-only and the panel carries no note (gr8888068).
+    assert panel["alerts_note"] is None
     live = [c for c in panel["checks"] if c["live"]]
     assert live  # the _FRESHNESS_CHECKS probes re-ran on this store
     assert all(c["id"].startswith("watchdog:") for c in panel["checks"])
