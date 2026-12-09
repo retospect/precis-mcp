@@ -12,11 +12,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from precis.alerts import STATE_OPEN, list_open_alerts, raise_alert
+from precis.alerts import STATE_OPEN, list_open_alerts
 from precis.dispatch import Hub
 from precis.errors import BadInput
 from precis.handlers.alert import AlertHandler
 from precis.store import Store
+from precis.testing.alerts import raise_alert_row
 
 
 def _meta(store: Store, ref_id: int) -> dict[str, object]:
@@ -53,7 +54,7 @@ def _open_ids(store: Store) -> set[int]:
 def test_ack_sets_acked_until_with_the_ttl(
     hub: Hub, store: Store, tag: str, ttl: timedelta
 ) -> None:
-    aid, _ = raise_alert(store, source="s", fingerprint=f"fp:{tag}", title="cond")
+    aid, _ = raise_alert_row(store, source="s", fingerprint=f"fp:{tag}", title="cond")
     before = datetime.now(UTC)
     body = AlertHandler(hub=hub).tag(id=aid, add=[tag]).body
     meta = _meta(store, aid)
@@ -68,7 +69,7 @@ def test_ack_sets_acked_until_with_the_ttl(
 
 
 def test_remove_ack_clears_it(hub: Hub, store: Store) -> None:
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:unack", title="cond")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:unack", title="cond")
     handler = AlertHandler(hub=hub)
     handler.tag(id=aid, add=["ack:6h"])
     assert aid not in _open_ids(store)
@@ -94,14 +95,16 @@ def test_remove_ack_clears_it(hub: Hub, store: Store) -> None:
 def test_bad_duration_refuses_with_the_accepted_forms(
     hub: Hub, store: Store, bad: str
 ) -> None:
-    aid, _ = raise_alert(store, source="s", fingerprint=f"fp:bad:{bad}", title="cond")
+    aid, _ = raise_alert_row(
+        store, source="s", fingerprint=f"fp:bad:{bad}", title="cond"
+    )
     with pytest.raises(BadInput, match=r"ack:<N>m\|h\|d"):
         AlertHandler(hub=hub).tag(id=aid, add=[bad])
     assert "acked_until" not in _meta(store, aid)
 
 
 def test_resolved_alert_refuses_an_ack(hub: Hub, store: Store) -> None:
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:resolved", title="cond")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:resolved", title="cond")
     handler = AlertHandler(hub=hub)
     handler.tag(id=aid, add=["alert-state:resolved"], remove=["alert-state:open"])
     with pytest.raises(BadInput, match="not open"):
@@ -109,7 +112,7 @@ def test_resolved_alert_refuses_an_ack(hub: Hub, store: Store) -> None:
 
 
 def test_ack_with_other_tags_applies_both(hub: Hub, store: Store) -> None:
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:mixed", title="cond")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:mixed", title="cond")
     AlertHandler(hub=hub).tag(id=aid, add=["ack:2h", "triaged-by-test"])
     assert "triaged-by-test" in _open_tags(store, aid)
     assert "acked_until" in _meta(store, aid)
@@ -118,7 +121,7 @@ def test_ack_with_other_tags_applies_both(hub: Hub, store: Store) -> None:
 def test_open_list_keeps_an_acked_alert_and_marks_it(hub: Hub, store: Store) -> None:
     # Dogfood r38: the ack reply claimed the alert left /open; it stays (it is
     # open) and /open names it as acked with its expiry, like /alerts dims it.
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:openlist", title="cond")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:openlist", title="cond")
     handler = AlertHandler(hub=hub)
     body = handler.tag(id=aid, add=["ack:6h"]).body
     assert "marked acked on /open" in body
@@ -130,7 +133,7 @@ def test_open_list_keeps_an_acked_alert_and_marks_it(hub: Hub, store: Store) -> 
 
 
 def test_hints_follow_the_ack_state(hub: Hub, store: Store) -> None:
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:hints", title="cond")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:hints", title="cond")
     handler = AlertHandler(hub=hub)
     acked = handler.tag(id=aid, add=["ack:6h"]).body
     assert '"remove": ["ack"]' in acked
@@ -140,15 +143,15 @@ def test_hints_follow_the_ack_state(hub: Hub, store: Store) -> None:
 
 
 def test_batch_ack(hub: Hub, store: Store) -> None:
-    a, _ = raise_alert(store, source="s", fingerprint="fp:b1", title="one")
-    b, _ = raise_alert(store, source="s", fingerprint="fp:b2", title="two")
+    a, _ = raise_alert_row(store, source="s", fingerprint="fp:b1", title="one")
+    b, _ = raise_alert_row(store, source="s", fingerprint="fp:b2", title="two")
     AlertHandler(hub=hub).tag(id=[a, b], add=["ack:1h"])
     assert not ({a, b} & _open_ids(store))
 
 
 def test_bad_ack_names_the_tag_call(hub: Hub, store: Store) -> None:
     """M3 burn-down (gr494831): a malformed ack refuses with next=."""
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:next", title="cond")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:next", title="cond")
     with pytest.raises(BadInput) as exc:
         AlertHandler(hub=hub).tag(id=aid, add=["ack:soon"])
     assert exc.value.next is not None

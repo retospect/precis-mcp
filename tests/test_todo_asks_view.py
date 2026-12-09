@@ -20,6 +20,7 @@ from precis.handlers.todo import _TREE_SEARCH_VIEWS, TodoHandler, TodoView
 from precis.plans import gates
 from precis.store import Store
 from precis.store.types import Tag
+from precis.testing.alerts import raise_alert_row
 from precis.todo import asks_view
 from tests.conftest import id_of
 
@@ -623,7 +624,7 @@ def test_acknowledged_alert_leaves_the_queue_until_expiry(
     title: str,
     explicit_ask: bool,
 ) -> None:
-    alert_id, _ = alerts_mod.raise_alert(
+    alert_id, _ = raise_alert_row(
         store, source=source, fingerprint="attempt", title=title, severity="warn"
     )
     if explicit_ask:
@@ -767,21 +768,21 @@ def test_queue_includes_reto_gripe_and_warn_alert(
         set_by="agent",
         replace_prefix=True,
     )
-    warn, _ = alerts_mod.raise_alert(
+    warn, _ = raise_alert_row(
         store,
         source="fix_gripe",
         fingerprint="lane-skip-1",
         title="fix_gripe lane skipping",
         severity="warn",
     )
-    info, _ = alerts_mod.raise_alert(
+    info, _ = raise_alert_row(
         store,
         source="openalex-enrich",
         fingerprint="minor-1",
         title="a minor condition",
         severity="info",
     )
-    noisy, _ = alerts_mod.raise_alert(
+    noisy, _ = raise_alert_row(
         store,
         source="nursery:long-wait",
         fingerprint="wait-1",
@@ -789,7 +790,7 @@ def test_queue_includes_reto_gripe_and_warn_alert(
         severity="warn",
     )
 
-    recall, _ = alerts_mod.raise_alert(
+    recall, _ = raise_alert_row(
         store,
         source="memory_recall",
         fingerprint="recall-dropped",

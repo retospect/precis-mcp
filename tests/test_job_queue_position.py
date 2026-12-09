@@ -18,6 +18,7 @@ from precis.dispatch import Hub
 from precis.handlers.job import JobHandler
 from precis.store import Store
 from precis.store.types import Ref, Tag
+from precis.testing.alerts import raise_alert_row
 
 
 def _job(
@@ -351,11 +352,9 @@ def test_release_leg_freezes_ageing_in_readout(store: Store) -> None:
 
 
 def test_dark_lane_is_called_out_and_attributed(store: Store) -> None:
-    from precis.alerts import raise_alert
-
     job = _job(store, "queued")
     _age_queued_tag(store, job, 1200)  # past the 15m dark floor
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store,
         source="jobstarve",
         fingerprint="control:job_inproc",
@@ -521,9 +520,7 @@ def test_paused_parent_counts_on_ungated_executor(store: Store) -> None:
 
 
 def _park_alert(store: Store, lane: str) -> int:
-    from precis.alerts import raise_alert
-
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store,
         source="lane_health",
         fingerprint=f"lane-parked:{lane}",

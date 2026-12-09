@@ -11,6 +11,7 @@ import pytest
 from precis import alerts
 from precis.store import Store
 from precis.store.types import Tag
+from precis.testing.alerts import raise_alert_row
 from precis.workers import doctor_report
 from tests._refs import insert_gripe
 
@@ -417,9 +418,7 @@ def test_done_ask_does_not_block_a_fresh_one(store: Store) -> None:
 
 
 def test_ask_about_only_resolved_alerts_mints_nothing(store: Store) -> None:
-    aid, _ = alerts.raise_alert(
-        store, source="nursery:test", fingerprint="fp1", title="t"
-    )
+    aid, _ = raise_alert_row(store, source="nursery:test", fingerprint="fp1", title="t")
     alerts.resolve_alert(store, aid)
 
     new_body = doctor_report.convert_needs_a_human(
@@ -434,9 +433,7 @@ def test_ask_about_only_resolved_alerts_mints_nothing(store: Store) -> None:
 
 
 def test_ask_about_an_open_alert_is_not_filed(store: Store) -> None:
-    aid, _ = alerts.raise_alert(
-        store, source="nursery:test", fingerprint="fp2", title="t"
-    )
+    aid, _ = raise_alert_row(store, source="nursery:test", fingerprint="fp2", title="t")
 
     new_body = doctor_report.convert_needs_a_human(
         store, _body_with_asks(f"Investigate alert al{aid}")
@@ -489,9 +486,7 @@ def test_ask_naming_an_open_non_ask_todo_is_not_filed(store: Store) -> None:
 def test_open_trackers_ignores_closed_and_unknown_refs(store: Store) -> None:
     open_gripe = insert_gripe(store, "open one")
     done_gripe = insert_gripe(store, "done one", status="done")
-    aid, _ = alerts.raise_alert(
-        store, source="nursery:test", fingerprint="fp3", title="t"
-    )
+    aid, _ = raise_alert_row(store, source="nursery:test", fingerprint="fp3", title="t")
     alerts.resolve_alert(store, aid)
 
     trackers = doctor_report._open_trackers(

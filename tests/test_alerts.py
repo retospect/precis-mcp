@@ -29,6 +29,7 @@ from precis.handlers.alert import AlertHandler
 from precis.mcpd.verbcall import render_verb
 from precis.store import Store
 from precis.store.types import Tag
+from precis.testing.alerts import raise_alert_row
 from tests.conftest import id_of
 
 
@@ -46,7 +47,7 @@ def _tags(store: Store, ref_id: int) -> set[str]:
 
 
 def test_raise_alert_inserts_open_with_tags(store: Store) -> None:
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store,
         source="nursery:spin-loop",
         fingerprint="spin-loop:42",
@@ -77,10 +78,10 @@ def test_raise_alert_inserts_open_with_tags(store: Store) -> None:
 
 
 def test_raise_alert_dedups_on_fingerprint(store: Store) -> None:
-    a1, _ = raise_alert(
+    a1, _ = raise_alert_row(
         store, source="s", fingerprint="fp:1", title="first", severity="info"
     )
-    a2, _ = raise_alert(
+    a2, _ = raise_alert_row(
         store, source="s", fingerprint="fp:1", title="second", severity="info"
     )
     assert a1 == a2  # same row
@@ -95,8 +96,8 @@ def test_raise_alert_dedups_on_fingerprint(store: Store) -> None:
 
 
 def test_raise_alert_distinct_fingerprints_are_distinct_rows(store: Store) -> None:
-    a1, _ = raise_alert(store, source="s", fingerprint="fp:1", title="a")
-    a2, _ = raise_alert(store, source="s", fingerprint="fp:2", title="b")
+    a1, _ = raise_alert_row(store, source="s", fingerprint="fp:1", title="a")
+    a2, _ = raise_alert_row(store, source="s", fingerprint="fp:2", title="b")
     assert a1 != a2
 
 
@@ -157,14 +158,14 @@ def test_resolved_then_reraise_does_not_conflict(store: Store) -> None:
     doesn't collide with the historical resolved one."""
     raise_alert(store, source="s", fingerprint="fp:re", title="a")
     resolve_stale_alerts(store, source="s", live_fingerprints=[])  # resolve it
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:re", title="b")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:re", title="b")
     open_s = [a for a in list_open_alerts(store) if a["source"] == "s"]
     assert len(open_s) == 1
     assert open_s[0]["ref_id"] == aid
 
 
 def test_raise_alert_severity_change_keeps_single_tag(store: Store) -> None:
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store, source="s", fingerprint="fp:1", title="a", severity="info"
     )
     raise_alert(store, source="s", fingerprint="fp:1", title="a", severity="critical")
@@ -173,7 +174,7 @@ def test_raise_alert_severity_change_keeps_single_tag(store: Store) -> None:
 
 
 def test_raise_alert_coerces_unknown_severity(store: Store) -> None:
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store, source="s", fingerprint="fp:1", title="a", severity="oops"
     )
     assert "severity:warn" in _tags(store, aid)
@@ -182,7 +183,7 @@ def test_raise_alert_coerces_unknown_severity(store: Store) -> None:
 def test_raise_alert_extra_meta_merges_on_insert(store: Store) -> None:
     """``extra_meta`` (e.g. a backlog detector's true ``total``) is merged
     into the stored ``meta`` on the first INSERT."""
-    aid, is_new = raise_alert(
+    aid, is_new = raise_alert_row(
         store,
         source="nursery:orphan",
         fingerprint="orphan:1",
@@ -200,7 +201,7 @@ def test_raise_alert_extra_meta_merges_on_insert(store: Store) -> None:
 def test_raise_alert_extra_meta_merges_on_update(store: Store) -> None:
     """A repeat sighting with a changed ``extra_meta`` value merges the new
     value onto the already-open alert."""
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store,
         source="nursery:orphan",
         fingerprint="orphan:1",
@@ -208,7 +209,7 @@ def test_raise_alert_extra_meta_merges_on_update(store: Store) -> None:
         severity="info",
         extra_meta={"total": 55},
     )
-    aid2, is_new = raise_alert(
+    aid2, is_new = raise_alert_row(
         store,
         source="nursery:orphan",
         fingerprint="orphan:1",
@@ -229,7 +230,7 @@ def test_raise_alert_links_subject_ref(store: Store) -> None:
     ``related-to`` edge to its subject, so a bare get's links section
     names the flagged ref instead of leaving the reader to grep."""
     todo = store.insert_ref(kind="todo", slug=None, title="the waiting todo")
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store,
         source="nursery:long-wait",
         fingerprint="long-wait:1",
@@ -251,7 +252,7 @@ def test_raise_alert_repeat_sighting_does_not_duplicate_subject_link(
     """Nursery re-raises every still-open finding each pass — the edge
     must stay singular across sightings."""
     todo = store.insert_ref(kind="todo", slug=None, title="t")
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store,
         source="s",
         fingerprint="fp:dup-edge",
@@ -274,9 +275,9 @@ def test_raise_alert_backfills_subject_link_on_existing_open_alert(
 ) -> None:
     """An alert minted before subject links existed (or without one)
     picks the edge up on a later sighting, not just on fresh INSERTs."""
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:backfill", title="a")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:backfill", title="a")
     todo = store.insert_ref(kind="todo", slug=None, title="t")
-    aid2, is_new = raise_alert(
+    aid2, is_new = raise_alert_row(
         store,
         source="s",
         fingerprint="fp:backfill",
@@ -291,7 +292,7 @@ def test_raise_alert_backfills_subject_link_on_existing_open_alert(
 def test_raise_alert_missing_subject_still_raises(store: Store) -> None:
     """A subject id that names no live ref must not sink the raise — the
     alert lands without the edge rather than failing the nursery pass."""
-    aid, is_new = raise_alert(
+    aid, is_new = raise_alert_row(
         store,
         source="s",
         fingerprint="fp:gone",
@@ -339,7 +340,7 @@ def test_raise_alert_first_repeat_always_writes(
     with byte-identical content and well inside the throttle window — so
     the `seen_count > 1` display invariant holds from the second sighting
     on."""
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store, source="s", fingerprint="fp:first-repeat", title="a", severity="warn"
     )
     calls = _counting_update_ref(store, monkeypatch)
@@ -356,7 +357,7 @@ def test_raise_alert_throttles_unchanged_repeat_within_window(
     """A *second* repeat sighting (so the first-repeat guarantee no
     longer applies) with unchanged title/severity/detail, still inside
     the default 900s throttle window, issues NO write at all."""
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store,
         source="s",
         fingerprint="fp:throttled",
@@ -392,7 +393,7 @@ def test_raise_alert_changed_content_always_writes(
 ) -> None:
     """A repeat sighting with changed title/severity/detail writes even
     inside the throttle window — content changes are never throttled."""
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store, source="s", fingerprint="fp:changed", title="a", severity="warn"
     )
     raise_alert(  # first repeat — always writes, bumps to 2
@@ -414,7 +415,7 @@ def test_raise_alert_throttle_env_var_forces_stale_refresh(
     """``PRECIS_ALERT_RERAISE_THROTTLE_SECONDS=0`` makes every repeat
     sighting stale immediately, so even unchanged content writes."""
     monkeypatch.setenv(alerts_mod.ALERT_RERAISE_THROTTLE_ENV, "0")
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:zero", title="a")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:zero", title="a")
     raise_alert(store, source="s", fingerprint="fp:zero", title="a")  # first repeat
     assert _seen_count(store, aid) == 2
 
@@ -447,7 +448,7 @@ def test_resolve_stale_scoped_to_source(store: Store) -> None:
 
 
 def test_resolved_alert_carries_resolved_tag_and_timestamp(store: Store) -> None:
-    aid, _ = raise_alert(store, source="s", fingerprint="fp", title="t")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp", title="t")
     resolve_stale_alerts(store, source="s", live_fingerprints=[])
     tags = _tags(store, aid)
     assert STATE_RESOLVED in tags
@@ -466,7 +467,7 @@ def test_resolve_stale_alerts_column_and_tag_flip_together(store: Store) -> None
     flip in the same transaction — and once resolved, the (source,
     fingerprint) pair is free again (the unique index only covers
     resolved_at IS NULL rows) so a recurrence can re-raise cleanly."""
-    aid1, _ = raise_alert(store, source="s", fingerprint="fp:re2", title="a")
+    aid1, _ = raise_alert_row(store, source="s", fingerprint="fp:re2", title="a")
     resolve_stale_alerts(store, source="s", live_fingerprints=[])
     with store.pool.connection() as conn:
         row = conn.execute(
@@ -476,7 +477,7 @@ def test_resolve_stale_alerts_column_and_tag_flip_together(store: Store) -> None
     assert row[0] is not None
 
     # Re-raise the same (source, fingerprint) — the index must not block it.
-    aid2, is_new = raise_alert(store, source="s", fingerprint="fp:re2", title="b")
+    aid2, is_new = raise_alert_row(store, source="s", fingerprint="fp:re2", title="b")
     assert is_new is True
     assert aid2 != aid1
     open_s = [a for a in list_open_alerts(store) if a["source"] == "s"]
@@ -488,8 +489,8 @@ def test_resolve_alert_dismisses_single_open_alert(store: Store) -> None:
     resolved_at together, records resolved_by, leaves siblings open,
     and frees the (source, fingerprint) unique-index slot for a
     re-raise if the condition persists."""
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:dis", title="dis")
-    other, _ = raise_alert(store, source="s", fingerprint="fp:keep", title="keep")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:dis", title="dis")
+    other, _ = raise_alert_row(store, source="s", fingerprint="fp:keep", title="keep")
 
     assert alerts_mod.resolve_alert(store, aid, resolved_by="operator") is True
 
@@ -509,7 +510,7 @@ def test_resolve_alert_dismisses_single_open_alert(store: Store) -> None:
     assert open_ids == {other}
 
     # Still-live condition re-raises cleanly as a fresh row.
-    aid2, is_new = raise_alert(store, source="s", fingerprint="fp:dis", title="dis")
+    aid2, is_new = raise_alert_row(store, source="s", fingerprint="fp:dis", title="dis")
     assert is_new is True
     assert aid2 != aid
 
@@ -518,7 +519,7 @@ def test_resolve_alert_noop_on_non_open(store: Store) -> None:
     """False (no write) for an unknown id and for an already-resolved
     alert — the benign dismiss-vs-auto-resolve race."""
     assert alerts_mod.resolve_alert(store, 999999999) is False
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:done", title="t")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:done", title="t")
     resolve_stale_alerts(store, source="s", live_fingerprints=[])
     assert alerts_mod.resolve_alert(store, aid) is False
 
@@ -568,7 +569,7 @@ def test_raise_alert_dedups_onto_null_column_row_during_rollout(
     old_id = _insert_old_code_open_alert(
         store, source="s", fingerprint="fp:rollout", title="old"
     )
-    new_id, is_new = raise_alert(
+    new_id, is_new = raise_alert_row(
         store, source="s", fingerprint="fp:rollout", title="new", severity="warn"
     )
     assert is_new is False
@@ -667,7 +668,9 @@ def test_handler_open_rows_carry_first_raised_and_last_reported(
     now carry the /alerts web tab's two stamps (minute precision) plus a
     scaled age."""
     handler = AlertHandler(hub=hub)
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:ages", title="aged alert")
+    aid, _ = raise_alert_row(
+        store, source="s", fingerprint="fp:ages", title="aged alert"
+    )
     _backdate(store, aid, created_hours=72, updated_minutes=43)
     body = handler.get(id="/open").body
     assert "first_raised" in body
@@ -691,7 +694,7 @@ def test_handler_search_rows_carry_first_raised_and_last_reported(
     """search(kind='alert') rows flow through the same hits table — the
     two stamps ride them too, not just the /open listing."""
     handler = AlertHandler(hub=hub)
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store, source="s", fingerprint="fp:search-ages", title="credit outage live"
     )
     _backdate(store, aid, created_hours=26, updated_minutes=10)
@@ -717,7 +720,7 @@ def test_handler_recent_rows_carry_first_raised_and_last_reported(
     table (id|preview|tags) and carried neither an age nor a stamp.
     It now routes through the hits table like ``/open`` and search."""
     handler = AlertHandler(hub=hub)
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store, source="s", fingerprint="fp:recent-ages", title="recent aged alert"
     )
     _backdate(store, aid, created_hours=5, updated_minutes=12)
@@ -760,7 +763,9 @@ def test_scaled_age_buckets(seconds: int, label: str) -> None:
 
 def test_handler_get_by_id_reads_one_alert(hub: Hub, store: Store) -> None:
     handler = AlertHandler(hub=hub)
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:1", title="readable alert")
+    aid, _ = raise_alert_row(
+        store, source="s", fingerprint="fp:1", title="readable alert"
+    )
     resp = handler.get(id=aid)
     assert "readable alert" in resp.body
 
@@ -771,7 +776,7 @@ def test_handler_bare_get_shows_detail_and_subject_link(hub: Hub, store: Store) 
     ``view='detail'``. Both ride the default view now."""
     handler = AlertHandler(hub=hub)
     todo = store.insert_ref(kind="todo", slug=None, title="Set prod override")
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store,
         source="nursery:long-wait",
         fingerprint="long-wait:5",
@@ -793,7 +798,7 @@ def test_handler_view_detail_renders_body_lifecycle_and_fingerprint(
     hub: Hub, store: Store
 ) -> None:
     handler = AlertHandler(hub=hub)
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store,
         source="nursery:spin-loop",
         fingerprint="spin-loop:99",
@@ -821,8 +826,10 @@ def test_handler_view_detail_reuses_shared_links_rendering(
     """view='detail' surfaces the ref's link graph via the same shared
     renderer as view='links' / view='raw' — not a duplicated formatter."""
     handler = AlertHandler(hub=hub)
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:linked", title="cond")
-    other, _ = raise_alert(store, source="s", fingerprint="fp:target", title="target")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:linked", title="cond")
+    other, _ = raise_alert_row(
+        store, source="s", fingerprint="fp:target", title="target"
+    )
     handler.link(id=aid, target=f"alert:{other}")
     body = handler.get(id=aid, view="detail").body
     assert "Links:" in body
@@ -831,7 +838,7 @@ def test_handler_view_detail_reuses_shared_links_rendering(
 
 def test_handler_view_full_is_alias_of_detail(hub: Hub, store: Store) -> None:
     handler = AlertHandler(hub=hub)
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store, source="s", fingerprint="fp:alias", title="cond", severity="warn"
     )
     detail_resp = handler.get(id=aid, view="detail")
@@ -843,7 +850,9 @@ def test_handler_view_detail_shows_resolved_state_and_timestamp(
     hub: Hub, store: Store
 ) -> None:
     handler = AlertHandler(hub=hub)
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:resolved-detail", title="t")
+    aid, _ = raise_alert_row(
+        store, source="s", fingerprint="fp:resolved-detail", title="t"
+    )
     alerts_mod.resolve_alert(store, aid, resolved_by="operator")
     body = handler.get(id=aid, view="detail").body
     assert "[resolved]" in body
@@ -856,7 +865,7 @@ def test_handler_unknown_view_lists_detail_and_full_as_options(
     from precis.errors import Unsupported
 
     handler = AlertHandler(hub=hub)
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:bogus", title="t")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:bogus", title="t")
     with pytest.raises(Unsupported) as exc:
         handler.get(id=aid, view="bogus")
     assert exc.value.options is not None
@@ -898,7 +907,7 @@ def test_tag_verb_resolve_stamps_resolved_at(hub: Hub, store: Store) -> None:
     too, so the 0099 unique-index slot frees and the condition can
     re-raise cleanly instead of hitting a violation."""
     handler = AlertHandler(hub=hub)
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:tag", title="cond")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:tag", title="cond")
     handler.tag(id=aid, add=["alert-state:resolved"], remove=["alert-state:open"])
     resolved_at, meta = _lifecycle_row(store, aid)
     assert resolved_at is not None
@@ -907,7 +916,7 @@ def test_tag_verb_resolve_stamps_resolved_at(hub: Hub, store: Store) -> None:
     tags = _tags(store, aid)
     assert STATE_RESOLVED in tags and STATE_OPEN not in tags
     # The slot is free: the still-live condition re-raises as a new row.
-    nid, is_new = raise_alert(store, source="s", fingerprint="fp:tag", title="cond")
+    nid, is_new = raise_alert_row(store, source="s", fingerprint="fp:tag", title="cond")
     assert is_new is True and nid != aid
 
 
@@ -915,7 +924,7 @@ def test_tag_verb_remove_open_only_still_stamps(hub: Hub, store: Store) -> None:
     """Sync reconciles by final state: dropping the open tag without
     adding the resolved one must still free the unique-index slot."""
     handler = AlertHandler(hub=hub)
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:half", title="cond")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:half", title="cond")
     handler.tag(id=aid, remove=["alert-state:open"])
     resolved_at, _meta = _lifecycle_row(store, aid)
     assert resolved_at is not None
@@ -925,14 +934,14 @@ def test_tag_verb_remove_open_only_still_stamps(hub: Hub, store: Store) -> None:
 
 def test_tag_verb_reopen_clears_resolved_at(hub: Hub, store: Store) -> None:
     handler = AlertHandler(hub=hub)
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:re", title="cond")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:re", title="cond")
     assert alerts_mod.resolve_alert(store, aid, resolved_by="operator") is True
     handler.tag(id=aid, add=["alert-state:open"], remove=["alert-state:resolved"])
     resolved_at, meta = _lifecycle_row(store, aid)
     assert resolved_at is None
     assert "resolved_at" not in meta and "resolved_by" not in meta
     # Back in the open set: the next sighting dedups onto it.
-    rid, is_new = raise_alert(store, source="s", fingerprint="fp:re", title="cond")
+    rid, is_new = raise_alert_row(store, source="s", fingerprint="fp:re", title="cond")
     assert is_new is False and rid == aid
 
 
@@ -945,9 +954,11 @@ def test_tag_verb_reopen_rejected_when_condition_re_raised(
     from precis.errors import BadInput
 
     handler = AlertHandler(hub=hub)
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:live", title="cond")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:live", title="cond")
     assert alerts_mod.resolve_alert(store, aid) is True
-    nid, is_new = raise_alert(store, source="s", fingerprint="fp:live", title="cond")
+    nid, is_new = raise_alert_row(
+        store, source="s", fingerprint="fp:live", title="cond"
+    )
     assert is_new is True
     with pytest.raises(BadInput, match=str(nid)):
         handler.tag(id=aid, add=["alert-state:open"], remove=["alert-state:resolved"])
@@ -959,7 +970,7 @@ def test_tag_verb_reopen_rejected_when_condition_re_raised(
 
 def test_tag_verb_unrelated_edit_leaves_resolved_at(hub: Hub, store: Store) -> None:
     handler = AlertHandler(hub=hub)
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:ack", title="cond")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:ack", title="cond")
     handler.tag(id=aid, add=["ack-seen"])
     resolved_at, _meta = _lifecycle_row(store, aid)
     assert resolved_at is None
@@ -1052,7 +1063,7 @@ def test_raise_alert_rejects_slash_in_source_and_empty_fingerprint(
 
 
 def test_raise_alert_stamps_registered_rule_id(store: Store) -> None:
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store,
         source="nursery:dead-worker",
         fingerprint="dead-worker:maple:precis-worker",
@@ -1080,7 +1091,7 @@ def test_raise_alert_unregistered_id_still_raises_without_rule_id(
     """A catalogue gap is a test failure (tests/test_alert_ids.py), never a
     production raise failure."""
     with caplog.at_level("WARNING", logger="precis.alerts"):
-        aid, is_new = raise_alert(store, source="s", fingerprint="fp:1", title="t")
+        aid, is_new = raise_alert_row(store, source="s", fingerprint="fp:1", title="t")
     assert is_new
     ref = store.get_ref(kind="alert", id=aid)
     assert ref is not None and "rule_id" not in ref.meta
@@ -1092,7 +1103,7 @@ def test_alert_history_never_open_resolved_and_recurrence(store: Store) -> None:
     h = alerts_mod.alert_history(store, source=src, fingerprint=fp)
     assert h["state"] == "never" and h["recurrence"] == 0 and h["open"] is None
 
-    aid, _ = raise_alert(store, source=src, fingerprint=fp, title="embed stale")
+    aid, _ = raise_alert_row(store, source=src, fingerprint=fp, title="embed stale")
     raise_alert(store, source=src, fingerprint=fp, title="embed stale")
     h = alerts_mod.alert_history(store, source=src, fingerprint=fp)
     assert h["state"] == "open"
@@ -1105,7 +1116,7 @@ def test_alert_history_never_open_resolved_and_recurrence(store: Store) -> None:
     assert h["last_resolved_at"] is not None
 
     # resolve → re-raise mints a NEW row: recurrence is what tells flaky from fixed
-    aid2, is_new = raise_alert(
+    aid2, is_new = raise_alert_row(
         store, source=src, fingerprint=fp, title="embed stale again"
     )
     assert is_new and aid2 != aid
@@ -1131,7 +1142,7 @@ def test_handler_composite_id_open_shows_live_row_and_recurrence(
     hub: Hub, store: Store
 ) -> None:
     handler = AlertHandler(hub=hub)
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store,
         source="nursery:host-dark",
         fingerprint="host-dark:birch",
@@ -1270,7 +1281,7 @@ def test_tag_verb_add_resolved_replaces_open(hub: Hub, store: Store) -> None:
     ``resolved`` alone drops ``open`` and stamps ``resolved_at`` so the
     unique-index slot frees (the alert leaves the open list)."""
     handler = AlertHandler(hub=hub)
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:excl", title="cond")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:excl", title="cond")
     handler.tag(id=aid, add=["alert-state:resolved"])
     assert _tags(store, aid) & {STATE_OPEN, STATE_RESOLVED} == {STATE_RESOLVED}
     resolved_at, _meta = _lifecycle_row(store, aid)
@@ -1282,7 +1293,7 @@ def test_tag_verb_add_resolved_replaces_open(hub: Hub, store: Store) -> None:
 
 def test_tag_verb_add_open_replaces_resolved(hub: Hub, store: Store) -> None:
     handler = AlertHandler(hub=hub)
-    aid, _ = raise_alert(store, source="s", fingerprint="fp:excl2", title="cond")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="fp:excl2", title="cond")
     assert alerts_mod.resolve_alert(store, aid, resolved_by="operator") is True
     handler.tag(id=aid, add=["alert-state:open"])
     assert _tags(store, aid) & {STATE_OPEN, STATE_RESOLVED} == {STATE_OPEN}
@@ -1315,7 +1326,7 @@ def _row(store: Store, ref_id: int) -> tuple[Any, ...]:
 def test_ack_silences_readers_without_resolving(store: Store) -> None:
     from precis_web.nav import _alerts_count
 
-    aid, _ = raise_alert(store, source="s", fingerprint="a", title="t")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="a", title="t")
     before = _alerts_count(store)
     _ack_in(store, aid, days=1)
 
@@ -1331,28 +1342,28 @@ def test_ack_silences_readers_without_resolving(store: Store) -> None:
 
 
 def test_ack_does_not_stop_dedup_or_repage(store: Store) -> None:
-    aid, _ = raise_alert(store, source="s", fingerprint="a", title="t")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="a", title="t")
     _ack_in(store, aid, days=1)
-    aid2, is_new = raise_alert(store, source="s", fingerprint="a", title="t")
+    aid2, is_new = raise_alert_row(store, source="s", fingerprint="a", title="t")
     assert (aid2, is_new) == (aid, False)
     assert _row(store, aid)[1] == 2
 
 
 def test_expired_ack_is_live_again(store: Store) -> None:
-    aid, _ = raise_alert(store, source="s", fingerprint="a", title="t")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="a", title="t")
     _ack_in(store, aid, seconds=-60)
     assert aid in [a["ref_id"] for a in list_open_alerts(store)]
 
 
 def test_unack_restores_visibility(store: Store) -> None:
-    aid, _ = raise_alert(store, source="s", fingerprint="a", title="t")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="a", title="t")
     _ack_in(store, aid, days=1)
     assert alerts_mod.unack_alert(store, aid)
     assert aid in [a["ref_id"] for a in list_open_alerts(store)]
 
 
 def test_ack_still_auto_resolves_when_condition_clears(store: Store) -> None:
-    aid, _ = raise_alert(store, source="s", fingerprint="a", title="t")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="a", title="t")
     _ack_in(store, aid, days=1)
     resolve_stale_alerts(store, source="s", live_fingerprints=[])
     assert _row(store, aid)[0] is not None
@@ -1360,10 +1371,10 @@ def test_ack_still_auto_resolves_when_condition_clears(store: Store) -> None:
 
 
 def test_ack_does_not_carry_over_a_resolve_reraise(store: Store) -> None:
-    aid, _ = raise_alert(store, source="s", fingerprint="a", title="t")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="a", title="t")
     _ack_in(store, aid, days=1)
     resolve_stale_alerts(store, source="s", live_fingerprints=[])
-    aid2, is_new = raise_alert(store, source="s", fingerprint="a", title="t")
+    aid2, is_new = raise_alert_row(store, source="s", fingerprint="a", title="t")
     assert is_new and aid2 != aid
     assert aid2 in [a["ref_id"] for a in list_open_alerts(store)]
 
@@ -1371,7 +1382,7 @@ def test_ack_does_not_carry_over_a_resolve_reraise(store: Store) -> None:
 def test_ack_refuses_a_non_open_alert_and_naive_datetimes(store: Store) -> None:
     from datetime import UTC, datetime, timedelta
 
-    aid, _ = raise_alert(store, source="s", fingerprint="a", title="t")
+    aid, _ = raise_alert_row(store, source="s", fingerprint="a", title="t")
     with pytest.raises(ValueError):
         alerts_mod.ack_alert(store, aid, until=datetime(2030, 1, 1))
     resolve_stale_alerts(store, source="s", live_fingerprints=[])
@@ -1412,7 +1423,7 @@ def _resolved(store: Store, ref_id: int) -> tuple[Any, Any]:
 def test_resolve_quiet_alerts_closes_only_past_window(
     store: Store, source: str, fingerprint: str, quiet_s: int
 ) -> None:
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store, source=source, fingerprint=fingerprint, title="t", severity="warn"
     )
     _age(store, aid, quiet_s - 600)  # still inside the window: firing recently
@@ -1428,7 +1439,7 @@ def test_resolve_quiet_alerts_closes_only_past_window(
     assert alerts_mod.STATE_OPEN not in _tags(store, aid)
     # Idempotent, and a re-fire mints a fresh open row.
     assert alerts_mod.resolve_quiet_alerts(store) == 0
-    aid2, is_new = raise_alert(
+    aid2, is_new = raise_alert_row(
         store, source=source, fingerprint=fingerprint, title="t", severity="warn"
     )
     assert is_new and aid2 != aid
@@ -1440,7 +1451,7 @@ def test_resolve_quiet_alerts_ignores_other_families(
 ) -> None:
     """cap-daily can stand overnight with no paid call to refresh it, so
     quiet does not mean cleared; it is never auto-resolved."""
-    aid, _ = raise_alert(
+    aid, _ = raise_alert_row(
         store, source="budget", fingerprint=fingerprint, title="t", severity="warn"
     )
     _age(store, aid, 10 * 24 * 3600)

@@ -34,7 +34,7 @@ from typing import Any
 
 import pytest
 
-from precis.alerts import STATE_OPEN, STATE_RESOLVED, raise_alert
+from precis.alerts import STATE_OPEN, STATE_RESOLVED
 from precis.config import PrecisConfig
 from precis.dispatch import Hub, boot
 from precis.errors import BadInput, NotFound, Unsupported
@@ -50,6 +50,7 @@ from precis.mcpd.calls import extract
 from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.store import Store, Tag
+from precis.testing.alerts import raise_alert_row
 from precis.tools import core
 from precis.tools.mcp_slim import make_slim_verb
 from tests.conftest import id_of
@@ -130,8 +131,10 @@ def test_get_batch_without_live_rows_omits_actions(hub: Hub) -> None:
 
 
 def test_get_batch_alert_shows_state(store: Store, hub: Hub) -> None:
-    a, _ = raise_alert(store, source="s", fingerprint="fp-a", title="alert A\ndetail")
-    b, _ = raise_alert(store, source="s", fingerprint="fp-b", title="alert B")
+    a, _ = raise_alert_row(
+        store, source="s", fingerprint="fp-a", title="alert A\ndetail"
+    )
+    b, _ = raise_alert_row(store, source="s", fingerprint="fp-b", title="alert B")
     body = AlertHandler(hub=hub).get(id=_batch(a, b)).body
     assert f"al{a}  {STATE_OPEN}" in body
     assert "alert B" in body and "detail" not in body
@@ -515,8 +518,8 @@ def test_tag_batch_todo_prio_and_open_tag(hub: Hub) -> None:
 
 
 def test_tag_batch_alert_resolve_syncs_column(store: Store, hub: Hub) -> None:
-    a, _ = raise_alert(store, source="s", fingerprint="fp-1", title="one")
-    b, _ = raise_alert(store, source="s", fingerprint="fp-2", title="two")
+    a, _ = raise_alert_row(store, source="s", fingerprint="fp-1", title="one")
+    b, _ = raise_alert_row(store, source="s", fingerprint="fp-2", title="two")
     AlertHandler(hub=hub).tag(
         id=_batch(a, b), add=[STATE_RESOLVED], remove=[STATE_OPEN]
     )
@@ -551,8 +554,8 @@ def test_tag_batch_through_dispatch(
 
 
 def test_get_batch_view_alert_detail(store: Store, hub: Hub) -> None:
-    a, _ = raise_alert(store, source="s", fingerprint="fp-da", title="alert A")
-    b, _ = raise_alert(store, source="s", fingerprint="fp-db", title="alert B")
+    a, _ = raise_alert_row(store, source="s", fingerprint="fp-da", title="alert A")
+    b, _ = raise_alert_row(store, source="s", fingerprint="fp-db", title="alert B")
     body = AlertHandler(hub=hub).get(id=_batch(a, b), view="detail").body
     assert body.startswith("# 2 alert (batch, view='detail')")
     assert f"# alert {a} [open]" in body and f"# alert {b} [open]" in body

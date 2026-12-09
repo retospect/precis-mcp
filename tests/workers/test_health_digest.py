@@ -38,6 +38,7 @@ from precis.store import Store
 from precis.store.types import Tag
 from precis.taproot.canon import CanonicalClaim
 from precis.taproot.hub import mint_hub
+from precis.testing.alerts import raise_alert_row
 from precis.workers import health_digest, nursery
 from precis.workers.chunk_keywords import MIN_CHUNK_CHARS, write_chunk_keywords
 from precis.workers.doctor_report import DoctorReport
@@ -2485,9 +2486,7 @@ def test_hosts_alive_ignores_linux_checkout_with_zero_units(store) -> None:
 
 
 def _seed_old_open_alert(store, source: str) -> int:
-    from precis.alerts import raise_alert
-
-    ref_id, _ = raise_alert(
+    ref_id, _ = raise_alert_row(
         store,
         source=source,
         fingerprint=f"{source}:{uuid4().hex[:8]}",
@@ -2684,7 +2683,7 @@ def _seed_watchdog_alert(
     """Raise a ``watchdog:<group>`` alert (via the real :func:`raise_alert`
     dedup path, exactly like ``_sync_alerts`` would) then backdate
     ``created_at`` — mirrors ``_seed_paper``'s backdate idiom above."""
-    ref_id, _ = raise_alert(
+    ref_id, _ = raise_alert_row(
         store,
         source=f"watchdog:{group}",
         fingerprint=name,
@@ -2974,7 +2973,7 @@ def _seed_nursery_backlog_alert(
     for a capped-backlog category — ``extra_meta={"total": ...}`` — then
     backdate ``created_at``, mirroring ``_seed_watchdog_alert``."""
     fp = fingerprint or f"{source.removeprefix('nursery:')}:{ref_id}"
-    alert_id, _ = raise_alert(
+    alert_id, _ = raise_alert_row(
         store,
         source=source,
         fingerprint=fp,
@@ -3498,7 +3497,7 @@ def test_health_panel_names_open_critical_alerts(store) -> None:
     """gr489194: the panel names each open critical alert, not just a count."""
     from precis.alerts import raise_alert
 
-    crit, _ = raise_alert(
+    crit, _ = raise_alert_row(
         store,
         source="nursery:host-dark",
         fingerprint="host-dark:cedar",
@@ -3560,7 +3559,7 @@ def test_embedder_health_is_answered_by_throughput_not_process_presence(
 
 
 def _seed_tracked_alert(store, *, source: str, fingerprint: str, hours_old: float):
-    alert_id, _ = raise_alert(
+    alert_id, _ = raise_alert_row(
         store,
         source=source,
         fingerprint=fingerprint,
