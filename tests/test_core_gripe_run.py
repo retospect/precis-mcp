@@ -102,6 +102,55 @@ def test_scan_names_each_stop_line() -> None:
     ]
 
 
+def test_scan_stops_on_the_tick_lines_of_a_failed_build() -> None:
+    """A failed build logs nothing on the worker: the tick's summary and
+    notes are the only text that shows it (an ask, a free re-queue, a free
+    hold). A quiet pass stays quiet."""
+    log = [
+        "phases=0 dispatched=0 released=0 asks=0 dry_run=False",
+        "- td7: re-queued after git-readonly, not an attempt",
+        "phases=0 dispatched=0 released=0 asks=1 dry_run=False",
+        "- td7: held — 'git-readonly' free failure x3 in a row; next dispatch at x",
+    ]
+    hits = kit.scan(log)
+    assert [h.split(":", 1)[0] for h in hits] == [
+        "STOP free requeue",
+        "STOP ask",
+        "STOP free hold",
+    ]
+
+
+def test_failed_lists_ended_runs_on_the_tree(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import nullcontext
+
+    from precis import jobapi
+
+    seen: list[Any] = []
+
+    def runs(connection: Any, where: Any, **kwargs: Any) -> list[Any]:
+        seen.append(where)
+        return [
+            SimpleNamespace(
+                id=9,
+                job_type="run_slice",
+                state="failed",
+                record=None,
+                parent=5,
+                error="left no commit\n  on slice/5",
+            )
+        ]
+
+    monkeypatch.setattr(jobapi, "runs", runs)
+    monkeypatch.setattr(kit, "tree", lambda store, root: {5, 6})
+    store = SimpleNamespace(pool=SimpleNamespace(connection=lambda: nullcontext()))
+    assert kit.failed(store, 4) == [
+        "run 9 run_slice failed parent 5: left no commit on slice/5"
+    ]
+    assert list(seen[0].parent) == [4, 5, 6]
+    assert seen[0].record is None
+    assert set(seen[0].states) == {"failed", "timed-out"}
+
+
 def test_queue_lists_only_ssh_node_runs_outside_the_tree(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -114,17 +163,23 @@ def test_queue_lists_only_ssh_node_runs_outside_the_tree(
     def runs(connection: Any, where: Any, **kwargs: Any) -> list[Any]:
         seen.append(where)
         return [
-            SimpleNamespace(id=1, job_type="run_slice", state="queued", record=5),
-            SimpleNamespace(id=2, job_type="land_slice", state="running", record=77),
-            SimpleNamespace(id=3, job_type="compute", state="queued", record=None),
+            SimpleNamespace(
+                id=1, job_type="run_slice", state="queued", record=None, parent=5
+            ),
+            SimpleNamespace(
+                id=2, job_type="land_slice", state="running", record=None, parent=77
+            ),
+            SimpleNamespace(
+                id=3, job_type="compute", state="queued", record=None, parent=None
+            ),
         ]
 
     monkeypatch.setattr(jobapi, "runs", runs)
     monkeypatch.setattr(kit, "tree", lambda store, root: {4, 5, 6})
     store = SimpleNamespace(pool=SimpleNamespace(connection=lambda: nullcontext()))
     assert kit.strays(store, 4) == [
-        "run 2 land_slice running record 77",
-        "run 3 compute queued record None",
+        "run 2 land_slice running parent 77",
+        "run 3 compute queued parent None",
     ]
     assert seen[0].executor == "ssh_node"
 
@@ -145,11 +200,69 @@ def test_tick_runs_one_scoped_pass(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def run_pass(store: Any, **kwargs: Any) -> Any:
         calls.append(kwargs)
-        return SimpleNamespace(summary=lambda: "1 dispatched")
+        res = plan_dispatch.PassResult(dry_run=False)
+        res.asks = 1
+        res.notes.append("td7: re-queued after git-readonly, not an attempt")
+        return res
 
     monkeypatch.setattr(plan_dispatch, "run_pass", run_pass)
-    assert kit.tick(object(), 4) == "1 dispatched"
+    out = kit.tick(object(), 4)
     assert calls == [{"roots": [4]}]
+    # The notes reach scan, not only the summary line.
+    assert [h.split(":", 1)[0] for h in kit.scan(out.splitlines())] == [
+        "STOP ask",
+        "STOP free requeue",
+    ]
+
+
+def test_close_lists_live_runs_on_done_nodes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A land parented on a build node already done (the pre-land hold)
+    is still live after the close: close lists runs on the whole tree,
+    not only on the nodes it closed."""
+    from contextlib import nullcontext
+
+    from precis.todocore import plan as todocore_plan
+    from precis.todocore import read as todocore_read
+
+    monkeypatch.setattr(kit, "open_nodes", lambda store, root: [(4, "open")])
+    monkeypatch.setattr(todocore_read, "reader", lambda connection: object())
+    monkeypatch.setattr(
+        todocore_plan,
+        "subtree",
+        lambda content, root: [(SimpleNamespace(id=4), 0), (SimpleNamespace(id=5), 1)],
+    )
+    asked: list[Any] = []
+    land = SimpleNamespace(id=9, job_type="land_slice", state="running", parent=5)
+
+    def live(store: Any, ids: Any) -> list[Any]:
+        asked.append(sorted(ids))
+        return [land] if 5 in ids else []
+
+    monkeypatch.setattr(kit, "live_runs", live)
+    store = SimpleNamespace(pool=SimpleNamespace(connection=lambda: nullcontext()))
+    assert kit.close(store, 4, "drop", dry_run=True) == [
+        "td4 open -> won't-do",
+        "live run 9 land_slice running parent 5",
+    ]
+    assert asked == [[4, 4, 5]]
+
+
+def test_live_runs_match_the_node_as_parent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import nullcontext
+
+    from precis import jobapi
+
+    seen: list[Any] = []
+
+    def runs(connection: Any, where: Any, **kwargs: Any) -> list[Any]:
+        seen.append(where)
+        return []
+
+    monkeypatch.setattr(jobapi, "runs", runs)
+    store = SimpleNamespace(pool=SimpleNamespace(connection=lambda: nullcontext()))
+    assert kit.live_runs(store, [5, 4, 5]) == []
+    assert list(seen[0].parent) == [4, 5]
+    assert seen[0].record is None
 
 
 def test_mint_refuses_a_gripe_with_an_unlanded_chain(
@@ -192,7 +305,7 @@ def test_cancel_goes_through_the_job_door(monkeypatch: pytest.MonkeyPatch) -> No
     )
     asked: list[Any] = []
     cancelled: list[int] = []
-    run = SimpleNamespace(id=9, job_type="run_slice", state="queued", record=5)
+    run = SimpleNamespace(id=9, job_type="run_slice", state="queued", parent=5)
 
     def live(store: Any, ids: Any) -> list[Any]:
         asked.append(sorted(ids))
@@ -205,7 +318,7 @@ def test_cancel_goes_through_the_job_door(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(kit, "live_runs", live)
     monkeypatch.setattr(state_runs, "cancel", door)
     store = SimpleNamespace(pool=SimpleNamespace(connection=lambda: nullcontext()))
-    assert kit.cancel(store, 4, dry_run=True) == ["run 9 run_slice queued record 5"]
+    assert kit.cancel(store, 4, dry_run=True) == ["run 9 run_slice queued parent 5"]
     assert cancelled == []
     assert kit.cancel(store, 4, dry_run=False) == [
         "run 9 run_slice queued -> cancelled"

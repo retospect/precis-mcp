@@ -1577,7 +1577,10 @@ _DECLARED_TOKEN = re.compile(
 
 
 def _deny_blocked(result: str | None, deny_paths: tuple[str, ...]) -> list[str]:
-    """Check explicit blockers or legacy required-write accounts (gr813009)."""
+    """Check explicit blockers or legacy required-write accounts (gr813009).
+    A declared deny path wins even over a Git failure on the same line:
+    guessing Git trouble from prose fails both ways, and this fails to a
+    human ask, which is safe."""
     first, _, _ = (result or "").lstrip().partition("\n")
     marker = _DENY_BLOCK_MARKER.match(first)
     if marker:
@@ -2737,6 +2740,16 @@ def _no_commit_kind(store: Any, todo_id: int) -> str | None:
     if role in _ROLE_CLOSE:
         return f"generate role {role!r}"
     return None
+
+
+def _document_node(store: Any, todo_id: int) -> bool:
+    """A node whose class never commits: off ``code`` and ``skill`` like
+    :func:`_no_commit_kind`, and off validate too, which commits its
+    correction on the branch and hands off as a build would."""
+    ref = _todo_ref(store, todo_id)
+    meta = (ref.meta if ref is not None else None) or {}
+    cls = str(meta.get("task_class") or _DEFAULT_TASK_CLASS)
+    return cls not in (_DEFAULT_TASK_CLASS, "skill", _outcome.TEST_TASK_CLASS)
 
 
 def _child_todo_count(store: Any, todo_id: int) -> int:
@@ -13249,6 +13262,20 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
     # not run (the read-only ``.git`` sandbox's shape) resolved nothing —
     # it is a failed attempt on the ladder, not a clean one, so the retry
     # climbs to a lane that can write instead of repeating this one.
+    # gr813009: the finished session's own account says the needed write
+    # is denied. Read before the Git classification below: a `blocked:`
+    # deny answer also reads as a refused commit (``_commit_blocked``),
+    # and booking it attempt-free "git-readonly" hid the deny-block from
+    # the tick's cap for one wasted run.
+    deny_declared: list[str] = []
+    if not vanished and not human_hits and exit_code == 0 and not is_error:
+        deny_declared = _deny_blocked(
+            result, tuple(handle.get("brief_deny_paths", poll_deny))
+        )
+        if unscrubbed:
+            deny_declared = [
+                p for p in deny_declared if not any(n in p for n in _KIMI_ENV_NAMES)
+            ]
     empty_push = (
         exit_code == 0
         and push_record is not None
@@ -13256,6 +13283,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
     )
     git_write_blocked = (
         empty_push
+        and not deny_declared
         and not is_error
         and not denied
         and budget_note is None
@@ -13277,6 +13305,24 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
     )
     if git_failure:
         summary.append(f"Git: the session {git_failure} — a failed attempt.")
+    # A build that declared its needed write denied did not do the work,
+    # even when the branch carries commits from an earlier attempt: never
+    # clean, so it neither lands nor reviews, and the failed path stamps
+    # it. A verdict, a generator or a document node (a class that never
+    # commits, whose report may name the paths the builder will need) is
+    # exempt; a validate commits its correction, so it is not.
+    deny_failure = (
+        "declared the work needs path(s) its lane may not write: "
+        + ", ".join(f"`{p}`" for p in deny_declared)
+        if deny_declared
+        and verdict is None
+        and not _document_node(ctx.store, todo_id)
+        and not isinstance(review, dict)
+        and not _is_generator(ctx.store, todo_id)
+        else None
+    )
+    if deny_failure:
+        summary.append(f"Deny-block: the session {deny_failure}.")
     clean = (
         exit_code == 0
         and not is_error
@@ -13284,6 +13330,7 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         and budget_note is None
         and test_failure is None
         and git_failure is None
+        and deny_failure is None
     )
     if clean:
         # gr603945 (td603429 follow-up): a clean exit is the minter done
@@ -14079,30 +14126,17 @@ def _poll_session(ctx: Any, handle: Any) -> bool:
         gone = f"worktree {tree} vanished while the session ran (reaped?)"
     else:
         gone = None
-    if (
-        not vanished
-        and not human_hits
-        and exit_code == 0
-        and not is_error
-        and (
-            blocked := _deny_blocked(
-                result, tuple(handle.get("brief_deny_paths", poll_deny))
-            )
-        )
-    ):
-        # gr813009: the finished session's own account says the needed
-        # write is denied — every lane carries the same deny set, so no
-        # rung changes the verdict. Stamp the failed job so the tick asks
-        # at once instead of burning the ladder one redispatch per rung.
-        if unscrubbed:
-            blocked = [p for p in blocked if not any(n in p for n in _KIMI_ENV_NAMES)]
-        if blocked:
-            ctx.set_meta(**{DENY_BLOCK_KEY: blocked})
+    if deny_declared:
+        # gr813009: every lane carries the same deny set, so no rung
+        # changes the verdict. Stamp the failed job so the tick asks at
+        # once instead of burning the ladder one redispatch per rung.
+        ctx.set_meta(**{DENY_BLOCK_KEY: deny_declared})
     what = (
         budget_note
         or denied
         or test_failure
         or git_failure
+        or deny_failure
         or nothing
         or gone
         or f"failed (exit {exit_code})"

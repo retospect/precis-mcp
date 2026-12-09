@@ -58,8 +58,10 @@ Runbook (one root R, cap 1):
    ``PRECIS_DAILY_COST_CEILING`` and ``PRECIS_MAX_TODO_USD`` gate the
    planner only; no setting caps factory spend per day.
 9. Stop rule: ``counts --out after.json`` then ``compare before.json
-   after.json`` exits 1 when an old table moved; worker logs piped to
-   ``scan`` exit 1 on a stop line (``STOP_PATTERNS``).
+   after.json`` exits 1 when an old table moved; worker logs and ``tick``
+   output piped to ``scan`` exit 1 on a stop line (``STOP_PATTERNS``);
+   ``failed --root R`` exits 1 while a run on R's tree ended failed or
+   timed out (the worker logs no line for a failed job).
 """
 
 from __future__ import annotations
@@ -94,6 +96,13 @@ STOP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "core refusal",
         re.compile(r"\bERROR\b.*(refus|not on core yet|no core contract)", re.I),
     ),
+    # Tick output: a failed build writes no worker log line, only its run
+    # row and what the next pass prints. An ask holds the node until a
+    # human answers; a free re-queue or hold is a failure the retry count
+    # does not see.
+    ("ask", re.compile(r"\basks=[1-9]")),
+    ("free requeue", re.compile(r"re-queued after .*not an attempt")),
+    ("free hold", re.compile(r"free failure x\d+")),
 )
 
 REQUIRED_CORE_KINDS = frozenset({"todo", "gripe"})
@@ -160,7 +169,11 @@ def tree(store: Any, root: int) -> set[int]:
 
 
 def strays(store: Any, root: int) -> list[str]:
-    """Live ``ssh_node`` runs outside ``root``'s tree, one line each."""
+    """Live ``ssh_node`` runs outside ``root``'s tree, one line each.
+
+    A factory run names its node as ``parent``; ``record`` is the run's own
+    job thing, NULL for a tick mint. The kit matches runs by ``parent``.
+    """
     from precis import jobapi
     from precis.jobrun import LIVE, Where
 
@@ -170,9 +183,31 @@ def strays(store: Any, root: int) -> list[str]:
             connection, Where(executor=CLAIMED_EXECUTOR, states=LIVE), order="oldest"
         )
     return [
-        f"run {r.id} {r.job_type} {r.state} record {r.record}"
+        f"run {r.id} {r.job_type} {r.state} parent {r.parent}"
         for r in live
-        if r.record not in ids
+        if r.parent not in ids
+    ]
+
+
+def failed(store: Any, root: int) -> list[str]:
+    """Failed or timed-out runs on ``root``'s tree, one line each.
+
+    The worker logs nothing when a job fails; the run row holds the error.
+    """
+    from precis import jobapi
+    from precis.jobrun import Where
+
+    ids = sorted(tree(store, root) | {root})
+    with store.pool.connection() as connection:
+        ended = jobapi.runs(
+            connection,
+            Where(parent=ids, states=("failed", "timed-out")),
+            order="oldest",
+        )
+    return [
+        f"run {r.id} {r.job_type} {r.state} parent {r.parent}: "
+        f"{' '.join((r.error or '').split())[:200]}"
+        for r in ended
     ]
 
 
@@ -201,7 +236,7 @@ def open_nodes(store: Any, root: int) -> list[tuple[int, str]]:
 
 
 def live_runs(store: Any, ids: Iterable[int]) -> list[Any]:
-    """Live ``job.run`` rows whose record is one of ``ids``."""
+    """Live ``job.run`` rows whose parent is one of ``ids``."""
     from precis import jobapi
     from precis.jobrun import LIVE, Where
 
@@ -210,7 +245,7 @@ def live_runs(store: Any, ids: Iterable[int]) -> list[Any]:
         return []
     with store.pool.connection() as connection:
         return list(
-            jobapi.runs(connection, Where(record=wanted, states=LIVE), order="oldest")
+            jobapi.runs(connection, Where(parent=wanted, states=LIVE), order="oldest")
         )
 
 
@@ -240,9 +275,22 @@ def close(store: Any, root: int, reason: str, *, dry_run: bool) -> list[str]:
                     todocore_write.put_status(
                         content, id, "won't-do", connection=connection
                     )
-    runs = live_runs(store, [id for id, _ in nodes] + [root])
-    lines += [f"live run {r.id} {r.job_type} {r.state} record {r.record}" for r in runs]
+    # The whole tree, not only the nodes just closed: a land parented on a
+    # build already done at the pre-land hold is still live.
+    runs = tree_runs(store, root)
+    lines += [f"live run {r.id} {r.job_type} {r.state} parent {r.parent}" for r in runs]
     return lines
+
+
+def tree_runs(store: Any, root: int) -> list[Any]:
+    """Live runs parented on any node of ``root``'s subtree, ``root``
+    included, whatever the node's status."""
+    from precis.todocore import plan as todocore_plan
+    from precis.todocore import read as todocore_read
+
+    with store.pool.connection() as connection:
+        rows = todocore_plan.subtree(todocore_read.reader(connection), root)
+    return live_runs(store, [int(row.id) for row, _ in rows] + [root])
 
 
 def cancel(store: Any, root: int, *, dry_run: bool) -> list[str]:
@@ -251,17 +299,13 @@ def cancel(store: Any, root: int, *, dry_run: bool) -> list[str]:
     ``state_runs.cancel`` cancels unheld work outright and asks a running
     holder to stop; the returned state says which.
     """
-    from precis.todocore import plan as todocore_plan
-    from precis.todocore import read as todocore_read
     from precis.workers import state_runs
 
-    with store.pool.connection() as connection:
-        rows = todocore_plan.subtree(todocore_read.reader(connection), root)
-    runs = live_runs(store, [int(row.id) for row, _ in rows] + [root])
+    runs = tree_runs(store, root)
     lines = []
     for r in runs:
         if dry_run:
-            lines.append(f"run {r.id} {r.job_type} {r.state} record {r.record}")
+            lines.append(f"run {r.id} {r.job_type} {r.state} parent {r.parent}")
             continue
         with store.pool.connection() as connection:
             state = state_runs.cancel(connection, r.id)
@@ -270,11 +314,13 @@ def cancel(store: Any, root: int, *, dry_run: bool) -> list[str]:
 
 
 def tick(store: Any, root: int) -> str:
-    """One ``plan_dispatch`` pass scoped to ``root``, as the job runs it."""
+    """One ``plan_dispatch`` pass scoped to ``root``, as the job runs it:
+    the summary line, then its notes (holds, free re-queues), which
+    ``scan`` reads."""
     from precis.workers.job_types import plan_dispatch
 
     res = plan_dispatch.run_pass(store, roots=[root])
-    return str(res.summary())
+    return str(res.render())
 
 
 def mint(url: str, gripe_id: int, *, production: bool) -> int:
@@ -357,6 +403,9 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     target("queue", "list live ssh_node runs outside the root's tree").add_argument(
         "--root", type=int, required=True
     )
+    target("failed", "list failed runs on the root's tree").add_argument(
+        "--root", type=int, required=True
+    )
     t = target("tick", "run plan_dispatch passes scoped to one root")
     t.add_argument("--root", type=int, required=True)
     t.add_argument("--every", type=float, default=30.0)
@@ -389,6 +438,10 @@ def _run_scoped(args: argparse.Namespace) -> int:
                 "\n".join(lines) if lines else "no live ssh_node runs outside the tree"
             )
             return 1 if lines else 0
+        if args.command == "failed":
+            lines = failed(store, args.root)
+            print("\n".join(lines) if lines else "no failed runs on the tree")
+            return 1 if lines else 0
         if args.command in ("close", "cancel"):
             if args.command == "close":
                 lines = close(store, args.root, args.reason, dry_run=args.dry_run)
@@ -411,7 +464,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "mint":
         print(f"td{mint(args.database_url, args.gripe, production=args.production)}")
         return 0
-    if args.command in ("queue", "tick", "close", "cancel"):
+    if args.command in ("queue", "failed", "tick", "close", "cancel"):
         return _run_scoped(args)
     if args.command == "counts":
         with _connect(args.database_url) as connection:

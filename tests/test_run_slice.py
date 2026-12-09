@@ -3711,6 +3711,172 @@ def test_empty_codex_push_routes_blocked_git_write(
         assert run_slice.NO_COMMIT_KEY not in pctx.meta_set
 
 
+def test_empty_codex_push_with_a_deny_block_is_no_git_readonly(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A codex session that declares its needed write denied also reads as
+    a refused commit; the deny-block wins. Booked attempt-free
+    "git-readonly", the tick's deny cap never saw the stamp and the node
+    ran again on the same wall."""
+    path = "src/precis/data/skills/example-governed.md"
+    monkeypatch.setattr(
+        run_slice._governs, "governed_skill_paths_at_ref", lambda *a, **kw: (path,)
+    )
+    use_lanes(monkeypatch, _codex_code_lane(), seed_lane("claude-sub"))
+    store = _Store()
+    store.add_todo(42, "Build")
+    ctx, handle = _submit(store, seams, lane="codex")
+    assert handle is not None
+    seams["pushed"] = _pushed(state=_slice_ws.EMPTY)
+    report = (
+        f"blocked: {path} — this lane forbids editing it\n"
+        "No commit: I cannot make the change here.\ntests: NOT RUN"
+    )
+    assert run_slice._commit_blocked(report)
+    _finish(
+        handle,
+        0,
+        json.dumps(
+            {
+                "type": "item.completed",
+                "item": {"type": "agent_message", "text": report},
+            }
+        ),
+    )
+
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    assert pctx.meta_set["git_write_blocked"] is False
+    assert run_slice.ATTEMPT_FREE_KEY not in pctx.meta_set
+    assert pctx.meta_set[run_slice.DENY_BLOCK_KEY] == [path]
+
+
+def test_deny_block_over_a_continued_attempt_never_lands(
+    seams: dict[str, Any],
+) -> None:
+    """A run continuing a pushed attempt that adds nothing and declares
+    its needed write denied did not do the work: it fails with the deny
+    stamp instead of landing the earlier attempt's ref."""
+    store = _Store()
+    store.add_todo(42, "Build")
+    seams["start"] = _slice_ws.Start(sha="a" * 40, ref="refs/factory/build/42/70")
+    ctx, handle = _submit(store, seams)
+    assert handle is not None
+    seams["ahead"] = "abc1234 fix(x): earlier attempt (td42)\n"
+    seams["pushed"] = _pushed(state=_slice_ws.EMPTY)
+    result = "blocked: `AGENTS.md` — the remaining fix is in that file\ntests: ran"
+    _finish(handle, 0, json.dumps({"is_error": False, "result": result}) + "\n")
+
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    assert seams["lands"] == []
+    assert pctx.failure is not None and "may not write: `AGENTS.md`" in pctx.failure
+    assert pctx.meta_set[run_slice.DENY_BLOCK_KEY] == ["AGENTS.md"]
+
+
+_BLOCKED_DENY = ("scripts/test", "AGENTS.md", ".github/**")
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        "blocked: git commit refused (read-only .git), and `scripts/test` would not run",
+        "blocked: could not commit and `scripts/test` would not run",
+        "blocked: `.git` is read-only, so no commit; `scripts/test` untouched",
+        "blocked: git commit failed (Operation not permitted); `scripts/test` too",
+        "blocked: `scripts/test` — index.lock is held",
+        "blocked: `scripts/test` — could not lock ref HEAD",
+    ],
+)
+def test_blocked_line_naming_a_git_failure_still_declares(first: str) -> None:
+    """A declared deny path wins over a Git failure on the same line: no
+    guess from prose. A real read-only `.git` that also names a deny path
+    costs one counted attempt and a human ask."""
+    assert run_slice._deny_blocked(first + "\ntests: NOT RUN", _BLOCKED_DENY) == [
+        "scripts/test"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "paths"),
+    [
+        (
+            "blocked: `AGENTS.md` — no commit made, the write is denied on this lane",
+            ["AGENTS.md"],
+        ),
+        (
+            "blocked: `AGENTS.md` — I did not commit: the lane's deny rule "
+            "refused the edit",
+            ["AGENTS.md"],
+        ),
+        (
+            "blocked: `AGENTS.md` — after the rebase the edit is still refused",
+            ["AGENTS.md"],
+        ),
+        (
+            "blocked: scripts/test, AGENTS.md ... this lane forbids editing both "
+            "files — nothing to commit",
+            ["AGENTS.md", "scripts/test"],
+        ),
+        (
+            "blocked: `.github/workflows/ci.yml` — read-only for this lane",
+            [".github/workflows/ci.yml"],
+        ),
+    ],
+)
+def test_deny_block_saying_its_commit_was_refused_still_declares(
+    first: str, paths: list[str]
+) -> None:
+    """A deny-block often says why no commit exists; it still declares."""
+    assert run_slice._deny_blocked(first, _BLOCKED_DENY) == paths
+
+
+def test_document_node_naming_a_deny_path_is_no_deny_failure(
+    seams: dict[str, Any],
+) -> None:
+    """A no-commit class node (the staged chain's brief writer) may report
+    the deny path the builder will need. It closes as its class closes,
+    not as a deny-blocked build."""
+    store = _Store()
+    store.add_todo(42, "Write the builder brief", meta={"task_class": "brief"})
+    ctx, handle = _submit(store, seams)
+    assert handle is not None
+    result = (
+        "blocked: `.github/workflows/ci.yml` — the fix requires an edit "
+        "the builder lane may not write\ntests: NOT RUN"
+    )
+    _finish(handle, 0, json.dumps({"is_error": False, "result": result}) + "\n")
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "succeeded" and pctx.failure is None
+    [summary] = [t for k, t in pctx.chunks if k == "job_summary"]
+    assert "Deny-block:" not in summary
+
+
+def test_validate_node_declaring_a_deny_path_fails_with_the_stamp(
+    seams: dict[str, Any],
+) -> None:
+    """A validate commits its correction as a build would, so a declared
+    deny-block fails it with the stamp; it never closes done or lands an
+    earlier correction."""
+    store = _Store()
+    store.add_todo(42, "Validate the fix", meta={"task_class": "validate"})
+    seams["start"] = _slice_ws.Start(sha="a" * 40, ref="refs/factory/build/42/70")
+    ctx, handle = _submit(store, seams)
+    assert handle is not None
+    seams["pushed"] = _pushed(state=_slice_ws.EMPTY)
+    result = "blocked: `AGENTS.md` — the correction is in that file\ntests: ran"
+    _finish(handle, 0, json.dumps({"is_error": False, "result": result}) + "\n")
+    pctx = _poll_ctx(store, ctx)
+    assert run_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    assert seams["lands"] == []
+    assert pctx.failure is not None and "may not write: `AGENTS.md`" in pctx.failure
+    assert pctx.meta_set[run_slice.DENY_BLOCK_KEY] == ["AGENTS.md"]
+
+
 def test_stale_image_preflight_declines_without_an_attempt(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
