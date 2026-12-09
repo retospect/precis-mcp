@@ -278,19 +278,21 @@ def test_plan_gripe_read_is_gripe_gated(
     assert tick._plan_gripe(env.store, root.id) == first.id
 
 
-def test_core_release_page_keeps_dark_target_noop_and_refuses_legacy_message(
+def test_core_release_page_goes_through_queue_ops_and_never_fails_the_mint(
     tick_core: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """queue_ops_message picks the spool on a copied database, so the page
+    calls it on core too; a failed push is logged, never raised."""
     env = tick_core
     node = tick_writes._node(1)
-    old_queue = Mock(side_effect=AssertionError("old message write"))
-    monkeypatch.setattr(tick.alerts, "queue_ops_message", old_queue)
-    monkeypatch.setattr(tick.alerts, "_ops_alert_target", lambda: "")
-    tick._page_release_hold(env.store, node, 2, "waiting", "release")
+    queue = Mock(return_value=True)
+    monkeypatch.setattr(tick.alerts, "queue_ops_message", queue)
     monkeypatch.setattr(tick.alerts, "_ops_alert_target", lambda: "configured")
-    with pytest.raises(RuntimeError, match="ops message writes"):
-        tick._page_release_hold(env.store, node, 2, "waiting", "release")
-    old_queue.assert_not_called()
+    tick._page_release_hold(env.store, node, 2, "waiting", "release")
+    assert queue.call_count == 1
+    assert queue.call_args.kwargs["reason"] == "release-hold coordinator-ask td2"
+    queue.side_effect = RuntimeError("spool down")
+    tick._page_release_hold(env.store, node, 2, "waiting", "release")
 
 
 @pytest.mark.parametrize(

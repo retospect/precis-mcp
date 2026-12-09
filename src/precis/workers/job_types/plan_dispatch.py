@@ -3587,11 +3587,8 @@ def _page_release_hold(
     on it. One best-effort ops push per minted ask
     (:func:`precis.alerts.queue_ops_message`; dark until
     ``PRECIS_OPS_ALERT_TARGET`` is wired) — a failed push never fails
-    the mint."""
-    if todocore_read.on_core("todo"):
-        if not alerts._ops_alert_target().strip():
-            return
-        raise RuntimeError("_page_release_hold: ops message writes are not on core yet")
+    the mint. On a copied database the push goes to the ops spool
+    (:func:`precis.alerts.stood_down`)."""
     try:
         alerts.queue_ops_message(
             store,

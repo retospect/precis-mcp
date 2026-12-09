@@ -48,6 +48,12 @@ def _group(
     }
 
 
+@pytest.fixture(autouse=True)
+def _alert_tables_live(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stub stores here have no copy ledger; the frozen tests opt in."""
+    monkeypatch.setattr(rcv, "stood_down", lambda store: False)
+
+
 @pytest.fixture
 def sent(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, bool]]:
     monkeypatch.setenv(alerts.OPS_ALERT_TARGET_ENV, "discord/1/2")
@@ -258,6 +264,59 @@ def test_successful_queue_removes_a_stale_spool_drop(
     assert not stale.exists()
 
 
+def test_stood_down_spools_under_the_group_key_and_a_later_queue_removes_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Database down (ledger unreadable) or alert tables frozen: the group
+    spools under its own key, never answers "queued", and the drop is the
+    one a later successful queue removes, so the drain cannot post it a
+    second time."""
+    monkeypatch.setenv(alerts.OPS_ALERT_TARGET_ENV, "discord/1/2/2")
+    monkeypatch.setenv(alerts.OPS_SPOOL_DIR_ENV, str(tmp_path))
+    queued: list[str] = []
+
+    def queue(store, title, body, *, reason="", raise_on_error=False):
+        queued.append(title)
+        return True
+
+    monkeypatch.setattr(rcv, "queue_ops_message", queue)
+    monkeypatch.setattr(rcv, "stood_down", lambda store: True)
+    key = rcv.format_group(_group())[2]
+    code, reason = rcv.handle_payload(_store, _group(), rcv.Deduper())
+    assert (code, queued) == (200, [])
+    assert "spooled" in reason and "frozen" in reason
+    assert [p.name for p in tmp_path.glob("*.json")] == [f"{key}.json"]
+
+    monkeypatch.setattr(rcv, "stood_down", lambda store: False)
+    assert rcv.handle_payload(_store, _group(), rcv.Deduper()) == (200, "queued")
+    assert len(queued) == 1
+    assert list(tmp_path.glob("*.json")) == []
+
+
+def test_unreadable_ledger_through_the_real_check_spools_by_group_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The real stood_down on a store whose ledger read fails."""
+    from precis import content as content_api
+
+    monkeypatch.setenv(alerts.OPS_ALERT_TARGET_ENV, "discord/1/2/2")
+    monkeypatch.setenv(alerts.OPS_SPOOL_DIR_ENV, str(tmp_path))
+    monkeypatch.setattr(rcv, "stood_down", alerts.stood_down)
+
+    def down(store: Any) -> bool:
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(content_api, "is_copied", down)
+    monkeypatch.setattr(
+        rcv,
+        "queue_ops_message",
+        lambda *a, **k: pytest.fail("queued past an unreadable ledger"),
+    )
+    key = rcv.format_group(_group())[2]
+    assert rcv.handle_payload(_store, _group(), rcv.Deduper())[0] == 200
+    assert [p.name for p in tmp_path.glob("*.json")] == [f"{key}.json"]
+
+
 class _BrokenStore:
     def tx(self):
         raise RuntimeError("db down")
@@ -267,6 +326,8 @@ def test_queue_ops_message_raise_on_error_flag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(alerts.OPS_ALERT_TARGET_ENV, "discord/1/2")
+    # An uncopied database: the old message write is the path under test.
+    monkeypatch.setattr(alerts, "stood_down", lambda store: False)
     with pytest.raises(RuntimeError):
         alerts.queue_ops_message(
             cast(Any, _BrokenStore()), "t", "b", raise_on_error=True

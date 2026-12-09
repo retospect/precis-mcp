@@ -21,7 +21,7 @@ from mcp_dispatch_pg import Content, read
 
 from precis import jobapi
 from precis.alert_ids import RULES_BY_ID
-from precis.alerts import _flip_resolved, raise_alert
+from precis.alerts import _flip_resolved, raise_alert, stood_down_on
 from precis.jobrows import results as jobrow_results
 from precis.store.types import Tag
 from precis.todorows import data as todorow_data
@@ -259,6 +259,13 @@ def _release(
 
 
 def _open_breaker(conn: Connection) -> tuple[int, dict[str, Any]] | None:
+    # The breaker's state lives on its alert row. Once the alert tables
+    # are frozen (alerts.stood_down) no breaker can be advanced or
+    # released, so an open one left from before the copy must not hold
+    # the lane: there is no breaker. Only a confirmed copy counts: a
+    # failed ledger read keeps the breaker.
+    if stood_down_on(conn, unreadable=False):
+        return None
     row = todorow_data.latest_open_alert(conn, source=SOURCE, fingerprint=FINGERPRINT)
     return (int(row[0]), dict(row[1])) if row else None
 
@@ -327,6 +334,11 @@ def _trip(
         severity="critical",
         extra_meta=state,
     )
+    if alert_id is None:
+        # Stood down: the alert was logged, but no row holds the breaker
+        # state, so tripping would park the cohort under a breaker that
+        # can never probe or close. Leave the lane to per-todo retries.
+        return None
     return alert_id, state
 
 
@@ -436,12 +448,16 @@ def advance_halt_recovery(store: Store) -> None:
         active = _open_breaker(conn) or _trip(store, conn, now)
         rows = _park_rows(conn)
         if active is None:
+            # A cohort parked under a breaker from before the copy waits
+            # on an alert that can no longer resolve: release it. A failed
+            # ledger read is not a copy: those cohorts keep waiting.
+            frozen = stood_down_on(conn, unreadable=False)
             for parent_id, raw_halt, tag in rows:
                 halt = dict(raw_halt) if isinstance(raw_halt, dict) else {}
                 due = _time(halt.get("retry_at"))
                 if tag.startswith("waiting-for:outage-"):
                     alert_id = tag.removeprefix("waiting-for:outage-")
-                    resolved = todorow_data.resolved_alert_marker(
+                    resolved = frozen or todorow_data.resolved_alert_marker(
                         conn, ref_id=alert_id, source=SOURCE
                     )
                     if resolved:

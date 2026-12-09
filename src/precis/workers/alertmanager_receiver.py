@@ -47,6 +47,7 @@ from precis.alerts import (
     queue_ops_message,
     remove_spooled_ops_message,
     spool_ops_message,
+    stood_down,
 )
 from precis.store import Store
 
@@ -168,26 +169,38 @@ def handle_payload(
     target = _ops_alert_target().strip()
     if not target:
         return 503, "PRECIS_OPS_ALERT_TARGET unset: nothing would be delivered"
+    why = ""
     try:
-        queue_ops_message(
-            get_store(),
-            title,
-            body,
-            reason=f"prometheus {key[:12]}",
-            raise_on_error=True,
-        )
+        store = get_store()
+        if stood_down(store):
+            # The alert tables are frozen after the copy, or the copy
+            # ledger is unreadable (the database is down). queue_ops_message
+            # would spool under a key of its own, which the removal below
+            # cannot find once the queue works again; spool under the
+            # group key here instead.
+            why = "alert tables frozen or ledger unreadable"
+        else:
+            queue_ops_message(
+                store,
+                title,
+                body,
+                reason=f"prometheus {key[:12]}",
+                raise_on_error=True,
+            )
     except Exception:
         log.exception("alertmanager receiver: queue failed")
         # Postgres is the exact resource a full-volume alert reports on, so
         # the DB write can fail on the nights the alert matters most — drop
         # the group on the shared spool for asa_bot's DB-free drain instead.
+        why = "db queue failed"
+    if why:
         try:
             spool_ops_message(title, _ops_post_body(body), target=target, key=key)
         except Exception:
             log.exception("alertmanager receiver: spool fallback failed")
             return 500, "queueing the ops message failed"
         dedupe.mark(key)
-        return 200, "spooled to the ops-alert spool (db queue failed)"
+        return 200, f"spooled to the ops-alert spool ({why})"
     dedupe.mark(key)
     # The group reached the DB queue: any spool drop an earlier failed
     # window left for this key would otherwise be posted a second time.

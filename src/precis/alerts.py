@@ -56,10 +56,13 @@ chunk_keywords workers skip them and they never reach semantic search.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import threading
 import time
+import weakref
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -110,6 +113,143 @@ def _throttle_seconds() -> int:
 
 def _norm_severity(sev: str) -> str:
     return sev if sev in SEVERITIES else "warn"
+
+
+# ── stood down: the database was copied to the new layout ──────────
+#
+# The ``alert`` kind lives in the old ``refs`` / ``ref_tags`` tables and has
+# no core implementation (``precis.content.CORE_HANDLERS``). The kind gate
+# (``precis.kind_gate.gate``) closes such a kind once the copy ledger says
+# the database was copied, whatever ``PRECIS_CORE_KINDS`` holds: from then on
+# those tables are frozen and every write here would raise, so a health pass
+# failed exactly when it had something to report. The same rule stands the
+# producer down: it keeps an in-process ledger instead. A raise logs at
+# warning (throttled like the old dedup write) and returns no id, a resolve
+# drops the entry, and an ops push goes to the database-free spool when one
+# is configured. Nothing writes the database.
+
+#: ``(source, fingerprint)`` -> ``(severity, title, detail, logged_at)``,
+#: ``logged_at`` on the :func:`time.monotonic` clock.
+_LEDGER: dict[tuple[str, str], tuple[str, str, str, float]] = {}
+_LEDGER_LOCK = threading.Lock()
+
+#: store -> ``(copied, read_at)``, held weakly: a store's answer dies with
+#: it, so a later store (another database) is never read through an old
+#: one's entry. A copy never reverts, so a copied answer is kept for the
+#: store's life; an uncopied one is read again after this many seconds.
+_COPIED: weakref.WeakKeyDictionary[Any, tuple[bool, float]] = (
+    weakref.WeakKeyDictionary()
+)
+_COPIED_RECHECK_S = 60.0
+_WARNED: set[str] = set()
+
+
+def _warn_once(key: str, message: str, *args: Any) -> None:
+    with _LEDGER_LOCK:
+        if key in _WARNED:
+            return
+        _WARNED.add(key)
+    log.warning(message, *args)
+
+
+def stood_down(store: Any) -> bool:
+    """Whether the old alert tables are frozen for ``store``'s database.
+
+    The kind gate's rule for a kind with no core implementation: frozen
+    once the copy ledger reports a completed copy
+    (:func:`precis.content.is_copied`). An unreadable ledger counts as
+    frozen (warned once): writing frozen tables is the outcome to avoid.
+    """
+    from precis import content
+
+    now = time.monotonic()
+    try:
+        cached = _COPIED.get(store)
+    except TypeError:  # not weakly referable: read the ledger every time
+        cached = None
+    if cached is not None and (cached[0] or now - cached[1] < _COPIED_RECHECK_S):
+        return cached[0]
+    try:
+        copied = content.is_copied(store)
+    except Exception as error:
+        _warn_once(
+            "ledger",
+            "alerts: copy ledger unreadable (%s); old alert tables left alone",
+            type(error).__name__,
+        )
+        return True
+    try:
+        _COPIED[store] = (copied, now)
+    except TypeError:
+        pass
+    return copied
+
+
+def stood_down_on(conn: Any, *, unreadable: bool = True) -> bool:
+    """:func:`stood_down` for a caller holding only a connection: reads the
+    copy ledger on ``conn`` inside a savepoint, uncached.
+
+    ``unreadable`` is the answer when the ledger read fails. A writer
+    keeps the default (frozen: leave the old tables alone); a caller that
+    would release something on a frozen answer passes False, so a
+    statement timeout keeps its state instead of letting it go.
+    """
+    from precis.port.runner import Runner
+
+    try:
+        with conn.transaction():
+            return bool(Runner().copied(conn))
+    except Exception as error:
+        _warn_once(
+            f"ledger-on:{unreadable}",
+            "alerts: copy ledger unreadable (%s); %s",
+            type(error).__name__,
+            "old alert tables left alone"
+            if unreadable
+            else "read as not copied, state kept",
+        )
+        return unreadable
+
+
+def _ledger_raise(
+    source: str, fingerprint: str, title: str, detail: str, severity: str
+) -> tuple[int | None, bool]:
+    """Stood-down :func:`raise_alert`: log, remember, never raise.
+
+    ``is_new`` is the first sighting in this process; the id is ``None``
+    because no row exists, so a caller that needs a row must check it.
+    """
+    key = (source, fingerprint)
+    now = time.monotonic()
+    with _LEDGER_LOCK:
+        prior = _LEDGER.get(key)
+        changed = prior is None or prior[:3] != (severity, title, detail)
+        stale = prior is not None and now - prior[3] >= _throttle_seconds()
+        write = changed or stale
+        logged = now if write or prior is None else prior[3]
+        _LEDGER[key] = (severity, title, detail, logged)
+    if write:
+        log.warning(
+            "alert %s/%s [%s] %s%s (alert tables frozen after the copy: logged only)",
+            source,
+            fingerprint,
+            severity,
+            title,
+            f" — {detail}" if detail else "",
+        )
+    return None, prior is None
+
+
+def _ledger_resolve(source: str, live: set[str]) -> int:
+    """Drop ledger entries of ``source`` whose fingerprint is not in
+    ``live``; returns how many were dropped."""
+    with _LEDGER_LOCK:
+        gone = [k for k in _LEDGER if k[0] == source and k[1] not in live]
+        for k in gone:
+            del _LEDGER[k]
+    for src, fp in gone:
+        log.info("alert %s/%s resolved (logged only)", src, fp)
+    return len(gone)
 
 
 def _ensure_subject_link(
@@ -172,7 +312,7 @@ def raise_alert(
     severity: str = "warn",
     subject_ref_id: int | None = None,
     extra_meta: dict[str, Any] | None = None,
-) -> tuple[int, bool]:
+) -> tuple[int | None, bool]:
     """Raise (or refresh) an alert. Returns ``(alert_ref_id, is_new)``.
 
     ``is_new`` is ``True`` only on the first sighting (a fresh INSERT),
@@ -180,6 +320,14 @@ def raise_alert(
     to fire a one-shot side effect — e.g. a Discord push for a *new*
     ``critical`` condition — exactly once per condition rather than every
     pass while it stays open (see :func:`notify_critical_alert`).
+
+    When :func:`stood_down` (the database was copied to the new layout)
+    nothing is written: the condition is logged at warning, throttled like
+    the dedup write below, and remembered in this process. The return is
+    ``(None, first sighting in this process)``: there is no row, so a
+    caller that keeps state on the alert row must not proceed. A push
+    still goes through the caller's :func:`notify_critical_alert`, which
+    spools it.
 
     Dedup is on ``(source, fingerprint)`` among *open* alerts: a repeat
     sighting bumps ``seen_count`` + ``updated_at`` and refreshes the
@@ -230,6 +378,8 @@ def raise_alert(
             source,
             fingerprint,
         )
+    if stood_down(store):
+        return _ledger_raise(source, fingerprint, title, detail, severity)
 
     def _do() -> tuple[int, bool]:
         with store.tx() as conn:
@@ -372,8 +522,12 @@ def open_alert_severity(store: Store, *, source: str, fingerprint: str) -> str |
     know the *prior* severity before calling ``raise_alert`` (e.g. to
     detect a warn→critical escalation, which bumps an existing open row
     rather than inserting a fresh one, so ``is_new`` alone can't signal
-    it) reads it here first.
+    it) reads it here first. Stood down, it reads this process's ledger.
     """
+    if stood_down(store):
+        with _LEDGER_LOCK:
+            entry = _LEDGER.get((source, fingerprint))
+        return entry[0] if entry is not None else None
     with store.tx() as conn:
         row = conn.execute(
             """
@@ -411,8 +565,15 @@ def resolve_alert_by_fingerprint(
     alert): a caller that only knows about one condition must not have
     the authority to silently resolve the other by omission. Same
     dedup lookup as :func:`raise_alert` / :func:`open_alert_severity`,
-    same flip as :func:`resolve_alert`.
+    same flip as :func:`resolve_alert`. Stood down, it drops the ledger
+    entry and writes nothing.
     """
+    if stood_down(store):
+        with _LEDGER_LOCK:
+            had = _LEDGER.pop((source, fingerprint), None) is not None
+        if had:
+            log.info("alert %s/%s resolved (logged only)", source, fingerprint)
+        return had
     with store.tx() as conn:
         row = conn.execute(
             """
@@ -555,9 +716,11 @@ def resolve_stale_alerts(
     tag flip and the ``resolved_at`` column write happen in the same
     transaction — the invariant is that they flip together, since the
     partial unique index (0099) keys off ``resolved_at IS NULL``, not
-    the tag.
+    the tag. Stood down, it drops this process's ledger entries instead.
     """
     live = set(live_fingerprints)
+    if stood_down(store):
+        return _ledger_resolve(source, live)
     resolved = 0
     with store.tx() as conn:
         # Rolling-deploy transition shim (same as raise_alert's dedup
@@ -621,7 +784,12 @@ def resolve_quiet_alerts(
     ``quiet_s`` is resolved with ``resolved_by=QUIET_RESOLVED_BY`` and the
     resolve is logged. Alerts still firing are never touched. Returns the
     number resolved.
+
+    Stood down (:func:`stood_down`) it resolves nothing: the alert tables
+    are frozen, and a pre-copy open alert would only fail the UPDATE.
     """
+    if stood_down(store):
+        return 0
     resolved = 0
     for source, like, quiet_s in windows:
         cutoff = datetime.now(UTC) - timedelta(seconds=quiet_s)
@@ -954,12 +1122,20 @@ def queue_ops_message(
     The shared push primitive behind :func:`notify_critical_alert` (a new
     critical nursery finding) and ``health_digest``'s daily/on-degradation
     digest (§D) — one delivery path, two callers.
+
+    When :func:`stood_down`, a ``kind='message'`` row would be a frozen
+    write, so the push goes to the database-free ops spool
+    (:func:`spool_ops_message`) instead, keyed on the whole page so only an
+    identical repeat before the drain rewrites one file. With no spool
+    configured it is logged and dropped (``False``).
     """
     from precis.store.types import ChunkInsert
 
     target = _ops_alert_target().strip()
     if not target:
         return False
+    if stood_down(store):
+        return _spool_stood_down(title, body, target, reason, raise_on_error)
     try:
         with store.tx() as conn:
             meta = {
@@ -1075,6 +1251,34 @@ def spool_ops_message(title: str, body: str, *, target: str, key: str) -> Path:
     return final
 
 
+def _spool_stood_down(
+    title: str, body: str, target: str, reason: str, raise_on_error: bool
+) -> bool:
+    """:func:`queue_ops_message` with the alert kind stood down: spool or drop."""
+    if ops_spool_dir() is None:
+        log.warning(
+            "ops push dropped (no ops spool, alert tables frozen after the copy): %s",
+            title[:200],
+        )
+        if raise_on_error:
+            raise RuntimeError(f"{OPS_SPOOL_DIR_ENV} unset and not derivable")
+        return False
+    # The reason alone names a fingerprint but not its source, so two
+    # sources sharing a fingerprint would overwrite each other's drop
+    # before the drain. Keying on the whole page keeps distinct pages
+    # apart; only an identical page repeated before the drain collapses.
+    page = "\0".join((reason, title, body))
+    key = "ops-" + hashlib.sha256(page.encode()).hexdigest()[:16]
+    try:
+        spool_ops_message(title[:200], _ops_post_body(body), target=target, key=key)
+    except Exception:
+        if raise_on_error:
+            raise
+        log.warning("queue_ops_message: spool push failed", exc_info=True)
+        return False
+    return True
+
+
 def remove_spooled_ops_message(key: str) -> None:
     """Drop ``key``'s spool file when the DB queue accepted the group —
     else the drain would post it a second time. Best-effort and silent on
@@ -1133,6 +1337,8 @@ __all__ = [
     "resolve_alert",
     "resolve_stale_alerts",
     "spool_ops_message",
+    "stood_down",
+    "stood_down_on",
     "sync_resolved_at_with_tags",
     "unack_alert",
 ]
