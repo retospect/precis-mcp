@@ -11153,9 +11153,12 @@ def test_second_preland_stop_on_a_slice_notes_the_open_ask(store: Store) -> None
 
 
 _REJECTED = "6" * 40
+# gr8887550: the FIX names a non-governed file — ``reconsolidate.md`` is a
+# ``governs: factory`` skill, so a review FIX on it now routes to the
+# coordinator before this test's dating logic is reached.
 _REJECTED_FIX = (
-    "review: FIX — reconsolidate.md::The pass still opens with cached-export "
-    f"lint; verified head {_REJECTED}\n\nanchors: reconsolidate.md::The pass"
+    "review: FIX — digest.py::The pass still opens with cached-export "
+    f"lint; verified head {_REJECTED}\n\nanchors: digest.py::The pass"
 )
 
 
@@ -11216,7 +11219,7 @@ def test_park_ask_quotes_the_verdict_as_written(store: Store) -> None:
     pd.run_pass(store)
     (ask,) = _blocked_by_ids(store, build)
     body = "\n".join(str(c.text) for c in store.chunks.list_chunks_for_ref(ask))
-    assert "FIX — reconsolidate.md::The pass still opens with cached-export" in body
+    assert "FIX — digest.py::The pass still opens with cached-export" in body
     assert f"verified head {_REJECTED}" in body
 
 
@@ -11240,8 +11243,8 @@ def test_validated_rebuttal_buys_one_review_then_parks(store: Store) -> None:
     _todo_comment(
         store,
         review,
-        f"review: FIX — remember.md::See also still routes to the cache; "
-        f"verified head {_REJECTED}\n\nanchors: remember.md::See also",
+        f"review: FIX — digest.py::See also still routes to the cache; "
+        f"verified head {_REJECTED}\n\nanchors: digest.py::See also",
     )
     res = pd.run_pass(store)
     assert res.asks == 1
@@ -11404,9 +11407,9 @@ def test_new_finding_from_a_brief_bought_review_sends_the_builder_back(
     _todo_comment(
         store,
         review,
-        f"review: FIX — whatneedsdoing-scans.md::Structural scans still "
+        f"review: FIX — digest.py::Structural scans still "
         f"prescribes --currency; verified head {_REJECTED}\n\n"
-        "anchors: whatneedsdoing-scans.md::Structural scans",
+        "anchors: digest.py::Structural scans",
     )
     res = pd.run_pass(store)
     assert res.asks == 0
@@ -11441,8 +11444,8 @@ def test_old_review_brief_never_exempts_a_head_rejected_after_it(
         store,
         build,
         review,
-        f"review: FIX — remember.md::See also still points at the old pass; "
-        f"verified head {h2}\n\nanchors: remember.md::See also",
+        f"review: FIX — digest.py::See also still points at the old pass; "
+        f"verified head {h2}\n\nanchors: digest.py::See also",
         head=h2,
     )
     assert res.asks == 0
@@ -11494,8 +11497,8 @@ def test_new_head_after_an_answer_is_reviewed_and_counts_from_one(
         store,
         build,
         review,
-        f"review: FIX — remember.md::See also still points at the old pass; "
-        f"verified head {h2}\n\nanchors: remember.md::See also",
+        f"review: FIX — digest.py::See also still points at the old pass; "
+        f"verified head {h2}\n\nanchors: digest.py::See also",
         head=h2,
     )
     assert len(_jobs_under(store, review)) == reviews + 1

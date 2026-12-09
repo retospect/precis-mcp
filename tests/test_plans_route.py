@@ -669,3 +669,83 @@ def test_write_set_inside_evidence_fence_never_routes(
 )
 def test_prose_without_declared_write_never_routes(text: str) -> None:
     assert route.coordinator_route(text, _DENY) is None
+
+
+_SKILL_DENY = _DENY + route._governs.governed_skill_paths()
+
+
+def test_governed_skill_named_by_id_routes_to_coordinator() -> None:
+    """gr8887550 (gr833125): the report names two governed skills by id
+    with no path; the build burned two codex runs before the ask."""
+    text = "asks for a rule in the gripe-fleet/fleet skills"
+    why = route.coordinator_route(text, _SKILL_DENY)
+    assert why is not None and "gripe-fleet" in why
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Fix: add a rule to the fleet skill",
+        "Fix: add a rule to the skill fleet",
+        "Fix: edit `bug` so it names the tree",
+        'Fix: add a rule to {"path": "skill/get", "id": "fleet"}',
+        "Fix: edit precis-gripe-loop-help so the loop stops",
+        "Fix: update fleet.md with the new rule",
+        "File set: fleet",
+    ],
+)
+def test_governed_skill_mention_forms_route(text: str) -> None:
+    why = route.coordinator_route(text, _SKILL_DENY)
+    assert why is not None and "names deny path" in why
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # a plain (non-governed) skill is a builder's to write
+        "Fix: add a rule to the precis-md-help skill",
+        "Fix: add a rule to the md-help skill",
+        "Fix: add tests/fixtures/fleet.md",
+        # a governed id that is only an English word names no skill
+        "Fix: the bug in the parser drops empty rows",
+        "Fix: repair the land step in worker.py",
+        "Fix: the fleet is slow when the queue is full",
+        # a cited or negated mention is no write
+        "Fix: widen the timeout in worker.py. See the fleet skill for the rule.",
+        "Fix: widen the timeout; do not touch the gripe-fleet skills",
+    ],
+)
+def test_non_governed_or_unasked_skill_word_never_routes(text: str) -> None:
+    assert route.coordinator_route(text, _SKILL_DENY) is None
+
+
+def test_governed_id_needs_a_deny_set() -> None:
+    """gripe_dispatch's route:builder override passes an empty deny set:
+    the id leg follows the path leg's gate and stays off with it."""
+    text = "Fix: add a rule to the gripe-fleet/fleet skills"
+    assert route.coordinator_route(text, ()) is None
+
+
+def test_governed_skill_names_do_not_leak_into_a_second_repo() -> None:
+    profile = lanes.repo_profile("catpath")
+    assert profile is not None and profile.deny_paths == (".github/**",)
+    assert route.coordinator_route("fix: update fleet.md", profile.deny_paths) is None
+
+
+def test_governed_ids_follow_the_current_governs_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = "src/precis/data/skills/brand-new-rule.md"
+    deny = (*_SKILL_DENY, path)
+    text = "Fix: add a rule to the brand-new-rule skill"
+    assert route.coordinator_route(text, deny) is None
+
+    monkeypatch.setattr(route._governs, "governed_skill_paths", lambda: (path,))
+    why = route.coordinator_route(text, deny)
+    assert why is not None and path in why
+
+
+def test_real_governed_scan_covers_the_named_skills() -> None:
+    ids = route._governed_ids(_SKILL_DENY)
+    assert {"gripe-fleet", "fleet.md", "fleet", "bug", "land"} <= ids.keys()
+    assert "precis-md-help" not in ids

@@ -348,10 +348,10 @@ def _todo_text(store: Store, todo_id: int, title: str) -> str:
 
 def _governed_slug(text: str) -> tuple[str, str] | None:
     """``(slug, path)`` of a skill that governs the factory and that
-    ``text`` names by its slug (the file's stem) as a whole token. The route
-    reads path-shaped tokens only, so a bare slug never reaches it. Only a
-    hyphenated stem is matched: a one-word stem (``bug``, ``land``) is an
-    ordinary word, and such a skill is caught by its path alone. A neighbour
+    ``text`` names by its slug (the file's stem) as a whole token. The
+    shared router checks declared writes and edit requests for denied
+    paths and governed skill names. This fallback matches hyphenated
+    slugs independently of write intent. A neighbour
     that is a word character, ``/`` or ``-`` (or a ``.`` that starts an
     extension) makes it part of a longer token or a path, not a mention."""
     for path in _governs.governed_skill_paths():

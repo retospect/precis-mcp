@@ -30,6 +30,11 @@ Two signals:
   saves builds with explicitly declared forbidden writes. A declared
   ``File set:`` takes precedence within its document. Body and newest
   brief retain independent scopes. The route reason quotes the match.
+  A governed skill (``governs: factory``) named by its bare id — ``gripe-fleet``,
+  ``fleet skills``, ``fleet.md`` — counts as a deny target under the same
+  write gate (gr8887550). A bare id needs a hyphen, a file name, a
+  ``skill``/``skills`` neighbour or quotes to read as a skill, so a plain
+  English word such as ``bug`` or ``land`` never routes on its own.
 - ``graph-only`` — every non-empty token is a well-formed graph handle
   (``td<id>``/``gr<id>``/``me<id>``/…), bare punctuation, graph
   vocabulary or grammar glue, and at least one handle appears. A
@@ -51,6 +56,7 @@ import fnmatch
 import re
 from collections.abc import Iterable
 
+from precis.plans import governs as _governs
 from precis.plans import templates as _templates
 from precis.utils import handle_registry
 
@@ -759,6 +765,86 @@ def deny_path_hit(
     return None
 
 
+#: A bare name a skill id or a skill file name can take (``gripe-fleet``,
+#: ``fleet``, ``fleet.md``). A slash beside a name does not hide it, so
+#: ``gripe-fleet/fleet skills`` yields both ids; a dot-suffix is a file
+#: name, not a sentence stop.
+_BARE_NAME = re.compile(
+    r"(?<![\w.-])[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z]{1,5})?(?![\w-])"
+)
+
+_SKILL_WORDS = frozenset(["skill", "skills"])
+_QUOTES = ("`", '"', "'")
+
+
+_SKILL_RULE_REQUEST = re.compile(
+    r"^asks? for (?:a|an|the) rule (?:in|for|to)\b", re.IGNORECASE
+)
+
+
+def _governed_ids(deny: tuple[str, ...]) -> dict[str, str]:
+    """Map skill names to governed paths present in this build's deny set."""
+    denied = {path.lower() for path in deny}
+    names: dict[str, str] = {}
+    for path in _governs.governed_skill_paths():
+        if path.lower() in denied:
+            base = path.rsplit("/", 1)[-1].lower()
+            names.update({base: path, base.removesuffix(".md"): path})
+    return names
+
+
+def _named_as_skill(text: str, start: int, end: int, token: str) -> bool:
+    """True when a bare governed name reads as a skill reference: a
+    hyphenated id or a file name (unambiguous), or a word beside
+    ``skill``/``skills``, or a quoted id (``"id": "fleet"``, or a
+    backticked ``bug``). A plain English word (``fix the bug``, ``the
+    fleet is down``) names no skill, so it never routes on its own."""
+    if "-" in token or "." in token:
+        return True
+    if text[start - 1 : start] in _QUOTES and text[end : end + 1] in _QUOTES:
+        return True
+    before = _cue_words(text[max(0, start - 24) : start])[-1:]
+    after = _cue_words(text[end : end + 24])[:1]
+    return bool(_SKILL_WORDS.intersection(before + after))
+
+
+def governed_id_hit(
+    text: str, names: dict[str, str], *, write_intent: bool = True
+) -> tuple[str, str, str] | None:
+    """``(token, path, sentence)`` of the first bare governed-skill name
+    the text asks to write, ``None`` when none does (gr8887550).
+    :func:`deny_path_hit` matches path-shaped tokens only, so a gripe
+    naming ``gripe-fleet`` or ``fleet skills`` burned a build. The same
+    gates apply here: a negated or cited mention is no hit, and — unless
+    ``write_intent`` is off — the sentence needs a write verb."""
+    if not names:
+        return None
+    fixtures = [
+        match.span()
+        for match in _PATH_TOKEN.finditer(text)
+        if "/" in match[0]
+        and match[0].removeprefix("./").split("/", 1)[0].lower() in _FIXTURE_DIRS
+    ]
+    for m in _BARE_NAME.finditer(text):
+        token = m.group(0).lower()
+        if token not in names or _discounted(text, m.start(), m.end()):
+            continue
+        if any(start <= m.start() < end for start, end in fixtures):
+            continue
+        if write_intent and not _named_as_skill(text, m.start(), m.end(), token):
+            continue
+        span = _sentence_span(text, m.start(), m.end())
+        sentence = text[span[0] : span[1]].strip()
+        if (
+            write_intent
+            and not _SKILL_RULE_REQUEST.match(sentence)
+            and not _write_intent(text, m.start(), m.end(), span)
+        ):
+            continue
+        return m.group(0), names[token], " ".join(sentence.split())
+    return None
+
+
 def graph_only(text: str) -> bool:
     """True when every non-empty token is a well-formed graph handle,
     carries no letter, or is graph vocabulary or grammar glue, and at
@@ -776,10 +862,10 @@ def graph_only(text: str) -> bool:
     )
 
 
-def _change_intent(text: str) -> str:
+def _change_intent(text: str, *, skill_requests: bool = False) -> str:
     """Select explicit intent paragraphs, excluding citation and log evidence.
 
-    Only deny-path matching uses this selection; graph-only classification
+    Deny-target matching uses this selection; graph-only classification
     must still account for every word in the report.
     """
     out: list[str] = []
@@ -810,6 +896,8 @@ def _change_intent(text: str) -> str:
             content = line[match.end() :]
             awaiting_content = not content.strip()
             out.append(content)
+        elif skill_requests and _SKILL_RULE_REQUEST.match(line):
+            out.append(line)
         elif _EVIDENCE_START.match(line) or line.startswith("#"):
             active = awaiting_content = False
         elif not line:
@@ -882,14 +970,19 @@ def coordinator_route(
         if part and part.strip()
     ]
     deny = tuple(deny_paths)
+    governed = _governed_ids(deny) if deny and parts else {}
     for body in parts:
         declared = _write_set_lines(body)
         file_set = _FILE_SET.search(declared)
         judged = file_set.group(1) if file_set else declared
         hit = deny_path_hit(judged, deny, write_intent=False)
         if hit is None and not file_set:
-            intent = _change_intent(_RUN_LIST.sub(" ", _RUN_INVOCATION.sub(" ", body)))
-            hit = deny_path_hit(intent, deny)
+            prose = _RUN_LIST.sub(" ", _RUN_INVOCATION.sub(" ", body))
+            hit = deny_path_hit(_change_intent(prose), deny)
+        if hit is None:
+            hit = governed_id_hit(judged, governed, write_intent=False)
+        if hit is None and governed and not file_set:
+            hit = governed_id_hit(_change_intent(prose, skill_requests=True), governed)
         if hit is not None:
             token, glob, sentence = hit
             quote = sentence.replace('"', "'")[:160]
