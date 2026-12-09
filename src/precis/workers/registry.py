@@ -204,7 +204,7 @@ SERVICES: tuple[ServiceSpec, ...] = (
         kind=ServiceKind.PASS,
         log_name="embed:bge-m3",
         one_line="Fill chunk_embeddings for chunks that lack a vector "
-        "(manual/rollback only — materializer drains this in prod).",
+        "(manual/rollback only on the legacy layout).",
         doc_skill="precis-overview",
     ),
     ServiceSpec(
@@ -387,7 +387,7 @@ SERVICES: tuple[ServiceSpec, ...] = (
         # scheduler.py, 300s) — same shape as `health_digest` just above:
         # NOT `default_profiles`, so this registration is for a manual
         # `--only materialize` run only; the standing trigger is the
-        # cadence's lease claim. DARK unless PRECIS_MATERIALIZE_EMBED=1 —
+        # cadence's lease claim. ON by default; stands down for core memory —
         # see workers/materialize.py's module docstring.
         name="materialize",
         label="Demand materializer (§F)",
@@ -395,7 +395,7 @@ SERVICES: tuple[ServiceSpec, ...] = (
         kind=ServiceKind.PASS,
         ref_pass=True,
         one_line="Mints bounded embed_batch jobs above the backlog "
-        "high-water mark; dark until PRECIS_MATERIALIZE_EMBED=1.",
+        "high-water mark; on by default, stands down for core memory.",
         doc_skill="precis-job-help",
     ),
     ServiceSpec(
@@ -813,7 +813,7 @@ SERVICES: tuple[ServiceSpec, ...] = (
         kind=ServiceKind.JOB,
         requires=frozenset({"embedder"}),
         one_line="Bounded work order draining the derived embed queue "
-        " — minted by the materialize cadence, dark by default.",
+        " — minted by the default-ON materialize cadence on the legacy layout.",
         doc_skill="precis-job-help",
     ),
     ServiceSpec(

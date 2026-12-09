@@ -23,15 +23,11 @@ Targeted memory embed jobs cover only their pinned revision. The shared
 ``_embed_jobs.targeted_embed_job_sql`` predicate excludes them from bulk
 live counts (capacity, age triggers and warnings) and failure cooldowns.
 
-**ON by default (§F cycle b cutover).** :func:`run_materialize_pass` is
-active unless ``PRECIS_MATERIALIZE_EMBED=0`` (or any non-truthy token) —
-the standing ``embed`` pass has lost its rotation slot in
-``registry.py`` (manual-only via ``--only embed``), so this materializer
-→ ``embed_batch`` → ``job_inproc`` path is now the only thing draining
-the embed queue in prod. Rollback: set ``PRECIS_MATERIALIZE_EMBED=0``
-fleet-wide and run ``precis worker --only embed`` on any node (or revert
-the ship) — the chunk queue is derived, so an outage delays
-embeddings, never loses them.
+**ON by default.** :func:`run_materialize_pass` is active unless
+``PRECIS_MATERIALIZE_EMBED=0`` (or any non-truthy token). It stands down
+when core serves memory, before reading the legacy backlog. On the legacy
+layout, the materializer mints ``embed_batch`` jobs drained by ``job_inproc``.
+The standing ``embed`` pass is manual-only via ``--only embed``.
 
 **One small table, not a rewrite, for a second backlog source.**
 :data:`_BACKLOG_SOURCES` is deliberately generic — `(name, job_type,
@@ -214,11 +210,10 @@ def _classify_backlog_count(store: Store) -> int:
 
 
 def materialize_embed_enabled() -> bool:
-    """``PRECIS_MATERIALIZE_EMBED`` — default-ON as of §F cycle b (the
-    cutover): unset ⇒ active, matching the standing ``embed`` pass losing
-    its rotation slot (``registry.py``). ``PRECIS_MATERIALIZE_EMBED=0``
-    (or any non-truthy token) is the documented opt-out/rollback — see
-    the module docstring's rollback story."""
+    """Return the default-ON switch; ``0`` or a non-truthy token opts out.
+
+    The pass stands down when core serves memory even with this switch on.
+    """
     from precis.utils.env import env_flag
 
     return env_flag(_MATERIALIZE_EMBED_ENV, default=True)
@@ -787,6 +782,12 @@ def run_materialize_pass(store: Store) -> BatchResult:
     :func:`materialize_embed_enabled` — see the module docstring's
     DARK-ship discipline."""
     if not materialize_embed_enabled():
+        return BatchResult(handler=_HANDLER_NAME, claimed=0, ok=0, failed=0)
+
+    from precis.content import stood_down
+
+    if message := stood_down("memory", "run materialize pass"):
+        log.info(message)
         return BatchResult(handler=_HANDLER_NAME, claimed=0, ok=0, failed=0)
 
     minted_total = 0

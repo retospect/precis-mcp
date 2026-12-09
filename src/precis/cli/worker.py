@@ -10,8 +10,8 @@ up-to-date as new chunks land. Two modes:
 
 By default ``summarize:rake-lemma`` runs. ``embed:bge-m3`` is
 manual-only as of §F cycle b — the demand materializer's
-``embed_batch``/``job_inproc`` path drains the embed queue in prod now
-— so it only builds via an explicit ``--only embed`` (a one-off local
+``embed_batch``/``job_inproc`` path is on by default and stands down when
+core serves memory. The embed handler only builds via an explicit ``--only embed`` (a one-off local
 drain, or the ``PRECIS_MATERIALIZE_EMBED=0`` rollback). For CI / tests,
 ``--embedder mock`` swaps the heavy sentence-transformers model for the
 deterministic :class:`precis.embedder.MockEmbedder` so the worker can be
@@ -1387,8 +1387,8 @@ def _build_handlers(
     Summarize belongs to the ``system`` profile by default; ``agent`` is
     purely ref-pass driven (LLM reviewers + dream) and skips the heavy
     embedder load when unneeded. ``embed`` is manual-only as of §F cycle
-    b (materializer→embed_batch→job_inproc is now the standing drain of
-    the embed queue in prod — ``workers/registry.py``/
+    b (materializer→embed_batch→job_inproc is on by default and stands down
+    when core serves memory — ``workers/registry.py``/
     ``workers/materialize.py``): it builds only on explicit ``--only
     embed`` (a one-off local drain, or the rollback
     ``PRECIS_MATERIALIZE_EMBED=0`` + ``precis worker --only embed``).

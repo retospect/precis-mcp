@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -213,6 +214,7 @@ def _set_all_status(store: Store, job_type: str, status: str) -> None:
 
 @pytest.fixture(autouse=True)
 def _enable_materialize(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "")
     monkeypatch.setenv("PRECIS_MATERIALIZE_EMBED", "1")
     monkeypatch.delenv("PRECIS_EMBED_BACKLOG_HIGH", raising=False)
     monkeypatch.delenv("PRECIS_EMBED_BACKLOG_AGE_MINUTES", raising=False)
@@ -241,6 +243,44 @@ def test_unset_flag_is_active_by_default(
 
     assert result.claimed == 4
     assert _queued_job_count(store, "fake_batch") == 4
+
+
+def test_core_memory_stands_down_before_backlog_or_mint(
+    store: Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory")
+
+    def refuse_backlog(_store: Store) -> int:
+        pytest.fail("core memory must not read the legacy backlog")
+
+    source = _fake_source({"n": 999_999}, job_type="embed_batch")
+    source = m._BacklogSource(
+        name=source.name,
+        job_type=source.job_type,
+        executor=source.executor,
+        count_fn=refuse_backlog,
+        batch_limit=source.batch_limit,
+        params_fn=source.params_fn,
+    )
+    monkeypatch.setattr(m, "_BACKLOG_SOURCES", (source,))
+    before = _queued_job_count(store, "embed_batch")
+    with (
+        caplog.at_level("INFO", logger="precis.workers.materialize"),
+        patch.object(store, "insert_ref") as insert_ref,
+    ):
+        result = m.run_materialize_pass(store)
+    insert_ref.assert_not_called()
+
+    assert (result.handler, result.claimed, result.ok, result.failed) == (
+        "materialize",
+        0,
+        0,
+        0,
+    )
+    assert _queued_job_count(store, "embed_batch") == before
+    assert [record.getMessage() for record in caplog.records] == [
+        "memory: run materialize pass has not moved to the new layout; stood down."
+    ]
 
 
 def test_explicit_off_is_a_pure_noop(
