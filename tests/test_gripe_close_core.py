@@ -28,6 +28,7 @@ from precis.content.handler import ConnectionSource
 from precis.content.kinds.gripe import GripeHandler
 from precis.store import Store
 from precis.testing.content import ACTOR, register_type, registry_rows
+from precis.testing.jobrun import seed_actor
 from precis.todocore import comments, read, status
 from precis.todocore import verify as core_verify
 from precis.workers.job_types import gripe_validate as gv
@@ -287,10 +288,7 @@ def test_a_blocker_hidden_from_the_closer_keeps_the_todo_blocked(
     core.put("gripe_comment", under=gid, text="resolved: abc (r1) — verified")
     tid = core.put("todo", title="t", text="t", tags=["STATUS:blocked"], owner=ACTOR).id
     core.link(tid, "blocked-by", gid)
-    content_db.execute(
-        "INSERT INTO core.actor (slug) VALUES (%s) ON CONFLICT DO NOTHING",
-        ("someone-else",),
-    )
+    seed_actor(content_db, "someone-else")
     hidden = Content(content_db, actor="someone-else").put(
         "gripe", title="hidden", text="hidden", tags=["STATUS:open"]
     )
