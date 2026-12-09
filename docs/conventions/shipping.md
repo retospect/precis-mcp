@@ -138,7 +138,14 @@ timeout; every handle's calls are journaled to
 `scratch/land-notify-pending/<sha9>-<handle>.json` before they run and
 deleted once posted, so a failed (or killed) notify leaves the unsent
 calls replayable — `scripts/ship --replay-notes` drains the dir
-(gr543833). The land emits `SHIP_STATUS: shipped` before these notifies,
+(gr543833). Notes are idempotent: a read-only `precis gripes
+--comments-naming <sha9> --ids …` runs before any write, and a handle whose
+note for that sha is already on the record is left `already noted,
+unchanged`; if that read fails nothing posts (the notes stay journaled), so
+rerunning `land_notify.py --sha … --subject …` or a replay never doubles a
+note. `--dry-run` runs the same reads and prints what would move. A failed
+call's line shows the `[error:…]` cause, not the `next:` hint
+(gr8888574). The land emits `SHIP_STATUS: shipped` before these notifies,
 so a dead notify cannot take the status token with it; the notify call
 itself is alarm-bounded (`PRECIS_LAND_NOTIFY_BUDGET`, 600 s). Ship owns
 this close — after a land, check the

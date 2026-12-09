@@ -31,6 +31,24 @@ gr2)``, ``(gr1, part gr2)`` — and, per handle:
   ``STATUS:done`` (the todo handler releases every ``claimed-by:`` lease
   on a terminal STATUS).
 
+Idempotent (coordinator ruling, 9 Dec 2026): before any write, one
+read-only ``precis gripes --comments-naming <sha9> --ids …`` names the
+handles whose note for this sha is already on the record (a comment
+starting ``resolved: <sha9>`` / ``landed (partial): <sha9>`` / ``landed:
+<sha9>``); those are left unchanged and the summary says ``already noted,
+unchanged``. A todo's note is two calls (comment, then ``STATUS:done``):
+it counts as noted only when the record is also at that status; with the
+comment alone a rerun runs just the tag, labelled ``(resumed)``. A second run, a replay or a hand rerun for the same sha
+writes nothing twice. The read fails CLOSED: if it fails nothing is
+posted, every handle stays journaled and the line carries the cause.
+``--dry-run`` runs both reads (open builds, already noted) and prints what
+a real run would move, so a replay can be previewed.
+
+The kinds: production is on the new layout, so scripts/prod-precis names
+``memory,gripe,todo`` by default (gr8888574: it named memory only, and
+every gripe write refused). A failed call's summary shows its
+``[error:…]`` cause, not the trailing ``next:`` hint.
+
 Each write is one ``scripts/prod-precis tools put|tag`` call, run from the
 first tree that contains origin/prod (scripts/gripe-note's ``write_tree``;
 prod-precis refuses writes from a stale tree). Best-effort by contract: it
@@ -185,8 +203,21 @@ def _gripe_note() -> ModuleType:
 
 
 def _tail(text: str) -> str:
-    last = (text.strip().splitlines() or [""])[-1]
-    return re.sub(r"[a-z]+://\S+", "<url>", last)[:160]
+    """The failed call's CAUSE, on one line (gr8888574).
+
+    A refusal renders ``[error:Kind] cause`` then indented ``next:`` /
+    ``options:`` hint lines, and the CLI logs to the same stderr, so the
+    last line is a hint or a log line, never the cause: every land note
+    since the copy failed showing only ``next: …``. Prefer the newest
+    ``[error:`` line, else the newest line that is not a hint."""
+    lines = [s.strip() for s in text.strip().splitlines() if s.strip()]
+    errors = [s for s in lines if s.startswith("[error:")]
+    if errors:
+        pick = errors[-1]
+    else:
+        body = [s for s in lines if not s.startswith(("next:", "options:"))]
+        pick = (body or lines or [""])[-1]
+    return re.sub(r"[a-z]+://\S+", "<url>", pick)[:240]
 
 
 def _post(
@@ -270,12 +301,109 @@ def open_build_gripes(
         }
     except Exception as e:  # fail open — the guard must never block a note
         print(
-            f"land-notify: open-build read failed ({type(e).__name__}) — "
-            "resolving as before",
+            f"land-notify: open-build read failed ({type(e).__name__}: "
+            f"{str(e)[:240]}) — resolving as before",
             file=sys.stderr,
         )
         return set()
     return found & set(ids)
+
+
+class NotedReadFailed(RuntimeError):
+    """The idempotency read failed: nothing may be posted (fail closed)."""
+
+
+def note_prefix(sha: str, calls: list[list[str]]) -> str:
+    """The head of the note a handle's calls write, through the sha9 —
+    ``resolved: <sha9>``, ``landed (partial): <sha9>`` or ``landed:
+    <sha9>``. A comment starting with it means the note is already posted.
+    Derived from the call's own ``--text`` so a journaled note (replay)
+    and a fresh plan match the same way."""
+    short = sha[:9]
+    text = calls[0][calls[0].index("--text") + 1]
+    return text[: text.index(short) + len(short)]
+
+
+def _target_status(call: list[str]) -> str | None:
+    """The STATUS a follow-up ``tools tag --add`` call sets, else None."""
+    if "--add" not in call:
+        return None
+    tags = json.loads(call[call.index("--add") + 1])
+    found = [t.removeprefix("STATUS:") for t in tags if t.startswith("STATUS:")]
+    return found[0] if found else None
+
+
+Plan = list[tuple[str, list[list[str]]]]
+
+
+def already_noted(
+    sha: str,
+    plan: Plan,
+    *,
+    base: list[str],
+    run: Runner,
+    timeout: float,
+) -> tuple[dict[str, str], Plan]:
+    """Split ``plan`` into the handles whose note for ``sha`` is complete
+    on the record — ``{handle: comment handle}``, left unchanged (the
+    coordinator's idempotency rule, 9 Dec 2026: a second run for the same
+    sha changes nothing and says so) — and what is still to run.
+
+    Complete means EVERY call of the handle took effect. A gripe's note and
+    STATUS go in one put, so its comment is enough (its STATUS may have
+    moved on since: auto_verify → done must not be undone). A todo is two
+    calls, the comment then ``tag STATUS:done``: with the comment there but
+    the record not at that status (a run that died between the two), only
+    the tag call is left to run, labelled ``(resumed)``.
+
+    One read-only ``precis gripes --comments-naming <sha9> --ids …`` call
+    through prod-precis. Fails CLOSED: a failed or unparseable read raises
+    :class:`NotedReadFailed` with the cause — posting blind could write a
+    note twice, and an unposted note stays journaled for replay."""
+    if not plan:
+        return {}, []
+    ids = {int(label.split()[0][2:]): label.split()[0] for label, _ in plan}
+    cmd = [
+        *base, "gripes", "--comments-naming", sha[:9],
+        "--ids", ",".join(map(str, sorted(ids))),
+    ]  # fmt: skip
+    try:
+        cp = _post(run, cmd, timeout)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise NotedReadFailed(type(e).__name__) from e
+    if cp.returncode != 0:
+        raise NotedReadFailed(f"exit {cp.returncode}: {_tail(cp.stderr)}")
+    heads: dict[int, list[tuple[str, str]]] = {}
+    statuses: dict[int, str | None] = {}
+    try:
+        for line in cp.stdout.splitlines():
+            if line.strip().startswith("{"):
+                row = json.loads(line)
+                rid = int(row["id"])
+                heads.setdefault(rid, []).append(
+                    (str(row["comment"]), str(row["text"]))
+                )
+                statuses[rid] = row.get("status")
+    except (ValueError, KeyError, TypeError) as e:
+        raise NotedReadFailed(f"unparseable read ({type(e).__name__})") from e
+    noted: dict[str, str] = {}
+    rest: Plan = []
+    for label, calls in plan:
+        handle = label.split()[0]
+        rid = int(handle[2:])
+        prefix = note_prefix(sha, calls)
+        comment = next(
+            (c for c, text in heads.get(rid, []) if text.startswith(prefix)), None
+        )
+        if comment is None:
+            rest.append((label, calls))
+            continue
+        left = [c for c in calls[1:] if _target_status(c) != statuses.get(rid)]
+        if left:
+            rest.append((f"{label} (resumed)", left))
+        else:
+            noted[handle] = comment
+    return noted, rest
 
 
 def notify(
@@ -294,6 +422,12 @@ def notify(
     held = open_build_gripes(subject, base=base, run=run, timeout=timeout)
     plan = payloads(sha, subject, verify_kind=verify_kind, open_builds=held)
     over = len(parse_handles(subject)) - len(plan) - len(held)
+    blocked = ""
+    noted: dict[str, str] = {}
+    try:
+        noted, plan = already_noted(sha, plan, base=base, run=run, timeout=timeout)
+    except NotedReadFailed as e:
+        blocked = str(e)
     # Journal EVERY handle before the first call runs — a kill mid-notify
     # then leaves each unposted handle's calls replayable (gr543833).
     pending = (
@@ -311,7 +445,10 @@ def notify(
         handle = label.split()[0]
         why = ""
         failure: dict[str, Any] | None = None
-        for call in calls:
+        if blocked:
+            why = f"{handle} (not posted: already-noted read failed: {blocked})"
+            failure = {"error": f"already-noted read failed: {blocked}"}
+        for call in [] if blocked else calls:
             try:
                 cp = _post(run, [*base, *call], timeout)
             except (OSError, subprocess.SubprocessError) as e:
@@ -341,6 +478,11 @@ def notify(
         parts.append(" · ".join(ok))
     if failed:
         parts.append("failed: " + "; ".join(failed))
+    if noted:
+        parts.append(
+            "already noted, unchanged: "
+            + " ".join(f"{h} ({c})" for h, c in noted.items())
+        )
     if held:
         parts.append(
             "skipped (open fix build): " + " ".join(f"gr{n}" for n in sorted(held))
@@ -356,7 +498,9 @@ def replay(
     pending_dir: Path, *, base: list[str], run: Runner, timeout: float
 ) -> tuple[int, int]:
     """Post every journaled note under ``pending_dir``; a file is deleted
-    only once its calls all succeeded. Returns ``(posted, left)``."""
+    only once its calls all succeeded, or when its note is already on the
+    record (posted elsewhere: nothing is written twice). Returns ``(posted,
+    left)``; an already-noted file counts in neither."""
     posted = left = 0
     for path in sorted(pending_dir.glob("*.json")):
         try:
@@ -371,6 +515,24 @@ def replay(
         label = str(note.get("label") or path.stem)
         why = ""
         failure: dict[str, Any] | None = None
+        try:
+            noted, rest = already_noted(
+                str(note["sha"]), [(label, calls)], base=base, run=run, timeout=timeout
+            )
+        except (NotedReadFailed, KeyError, ValueError, IndexError) as e:
+            why = f"not posted: already-noted read failed: {e}"
+            failure = {"error": why}
+            calls = []
+        else:
+            if noted:
+                path.unlink()
+                print(
+                    f"land-notify replay: {label} already noted "
+                    f"({noted[label.split()[0]]}), unchanged — deleted {path.name}"
+                )
+                continue
+            # A half-done todo runs only what is left (its tag).
+            label, calls = rest[0]
         for call in calls:
             try:
                 cp = _post(run, [*base, *call], timeout)
@@ -405,6 +567,49 @@ def _transport() -> tuple[list[str] | None, Runner]:
     return [
         str(note.write_tree(SCRIPTS.parent) / "scripts" / "prod-precis")
     ], note.run_capped
+
+
+def _preview(
+    sha: str,
+    subject: str,
+    verify_kind: str,
+    plan: list[tuple[str, list[list[str]]]],
+    *,
+    reads: bool,
+) -> str:
+    """``--dry-run``: what a run would move, writing nothing. With a
+    transport it runs the two READ-ONLY prod reads a real run makes first
+    (open builds, already-noted), so a replay can be previewed exactly;
+    without one it lists the subject's plan."""
+    if not reads:
+        return f"land-notify: would move {' · '.join(lbl for lbl, _ in plan)}"
+    base, run = _transport()
+    if base is None:
+        raise RuntimeError("no prod transport on this host")
+    timeout = float(os.environ.get("PRECIS_LAND_NOTIFY_TIMEOUT") or TIMEOUT_S)
+    held = open_build_gripes(subject, base=base, run=run, timeout=timeout)
+    plan = payloads(sha, subject, verify_kind=verify_kind, open_builds=held)
+    parts: list[str] = []
+    try:
+        noted, rest = already_noted(sha, plan, base=base, run=run, timeout=timeout)
+    except NotedReadFailed as e:
+        return (
+            f"land-notify {sha[:9]} (dry run): already-noted read failed: {e} — "
+            "a real run would post nothing"
+        )
+    move = [lbl for lbl, _ in rest]
+    if move:
+        parts.append("would move " + " · ".join(move))
+    if noted:
+        parts.append(
+            "already noted, unchanged: "
+            + " ".join(f"{h} ({c})" for h, c in noted.items())
+        )
+    if held:
+        parts.append(
+            "skipped (open fix build): " + " ".join(f"gr{n}" for n in sorted(held))
+        )
+    return f"land-notify {sha[:9]} (dry run): " + (" · ".join(parts) or "nothing to do")
 
 
 def _replay(args: argparse.Namespace) -> int:
@@ -473,13 +678,27 @@ def main(argv: list[str] | None = None) -> int:
     if not plan:
         return 0
     named = " ".join(label.split()[0] for label, _ in plan)
+    cli = os.environ.get("PRECIS_LAND_NOTIFY_CLI", "").strip()
     if args.dry_run:
-        print(f"land-notify: would move {' · '.join(lbl for lbl, _ in plan)}")
+        try:
+            print(
+                _preview(
+                    args.sha,
+                    args.subject,
+                    verify_kind,
+                    plan,
+                    reads=bool(cli) or DSN_FILE.is_file(),
+                )
+            )
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
+            # The faults a preview's transport and reads raise: a missing
+            # or unreadable tree/CLI, a bad timeout, a failed prod call. Named,
+            # not blind (the blind-except ratchet pins main at one).
+            print(f"land-notify (dry run): {type(e).__name__}: {str(e)[:240]}")
         return 0
     if os.environ.get("PRECIS_LAND_NOTIFY", "1") == "0":
         print(f"land-notify: PRECIS_LAND_NOTIFY=0 — skipped {named}")
         return 0
-    cli = os.environ.get("PRECIS_LAND_NOTIFY_CLI", "").strip()
     if not cli and not DSN_FILE.is_file():
         print(f"land-notify: no prod DSN on this host — skipped {named}")
         return 0

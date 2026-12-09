@@ -89,6 +89,61 @@ def test_wrapper_syncs_the_paper_extra() -> None:
 
 _WRAPPER = Path(__file__).resolve().parents[1] / "scripts" / "prod-precis"
 
+#: The kinds every prod-precis writer needs on the copied database: memory
+#: (the session hook), gripe and todo (land_notify, gripe-note,
+#: gripe-validate, fleet-wave, factory_review; open_build_roots needs core
+#: todos beside core gripes). gr8888574: memory alone refused every land note.
+WRAPPER_DEFAULT_KINDS = "memory,gripe,todo"
+
+
+def wrapper_core_kinds(tmp_path: Path, provided: str | None) -> str:
+    """The PRECIS_CORE_KINDS the wrapper hands its child CLI."""
+    secret_dir = tmp_path / "home" / ".secrets" / "pw"
+    secret_dir.mkdir(parents=True)
+    (secret_dir / "PRECIS_DATABASE_URL").write_text(
+        "postgresql://fixture@host.docker.internal:1/fixture\n", encoding="utf-8"
+    )
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_uv = fake_bin / "uv"
+    fake_uv.write_text(
+        '#!/bin/sh\nprintf "kinds=%s\\n" "${PRECIS_CORE_KINDS-unset}"\n',
+        encoding="utf-8",
+    )
+    fake_uv.chmod(0o755)
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "home"),
+        "PATH": str(fake_bin) + ":" + os.environ["PATH"],
+        "PRECIS_ALLOW_STALE_PROD_TREE": "1",
+    }
+    env.pop("PRECIS_CORE_KINDS", None)
+    if provided is not None:
+        env["PRECIS_CORE_KINDS"] = provided
+    result = subprocess.run(
+        ["bash", str(_WRAPPER), "tools", "put", "--kind", "gripe", "--id", "1"],
+        env=env,
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        timeout=10,
+        check=True,
+    )
+    (line,) = [s for s in result.stdout.splitlines() if s.startswith("kinds=")]
+    return line.removeprefix("kinds=")
+
+
+@pytest.mark.parametrize(
+    ("provided", "expected"),
+    [(None, WRAPPER_DEFAULT_KINDS), ("memory", "memory"), ("", "")],
+)
+def test_wrapper_names_the_core_kinds_its_writers_need(
+    tmp_path: Path, provided: str | None, expected: str
+) -> None:
+    """Unset, the switch names memory, gripe and todo; a caller's own value,
+    empty included, is kept."""
+    assert wrapper_core_kinds(tmp_path, provided) == expected
+
 
 def _git(cwd: Path, *args: str) -> None:
     subprocess.run(

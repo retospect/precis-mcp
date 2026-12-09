@@ -365,9 +365,9 @@ def test_the_old_tables_are_gone_for_the_test(
 def test_a_copied_database_refuses_the_old_gripe_tables(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """scripts/prod-precis defaults the kind switch to memory: on a copied
-    database the pass and the CLI's verify calls must refuse, not read stale
-    old rows and fail on frozen writes."""
+    """A caller that names memory alone (scripts/prod-precis's default before
+    gr8888574): on a copied database the pass and the CLI's verify calls
+    must refuse, not read stale old rows and fail on frozen writes."""
     import precis.content as content_api
 
     monkeypatch.setenv("PRECIS_CORE_KINDS", "memory")

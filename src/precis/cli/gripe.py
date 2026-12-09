@@ -23,7 +23,9 @@ calls (gr541800): list the STATUS:verify gripes with their resolved sha,
 then close the ones whose sha reached origin/prod.
 ``--fix-open --ids N,M`` is the pre-resolve read for
 scripts/lib/land_notify.py (gr686283): one
-JSON line per named gripe whose fix build is still in flight. ``--shorten-titles``
+JSON line per named gripe whose fix build is still in flight.
+``--comments-naming SHA9 --ids N,M`` is its idempotency read: one JSON line per
+comment under a named gripe or todo that names the sha. ``--shorten-titles``
 is the one-time short-title gardening pass (:func:`shorten_titles`); it
 only lists unless ``--apply`` is given.
 """
@@ -168,6 +170,19 @@ def add_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
         ),
     )
     dp.add_argument(
+        "--comments-naming",
+        default=None,
+        metavar="TEXT",
+        help=(
+            'With --ids (gripe or todo ids): print one JSON line {"id": N, '
+            '"comment": "<handle>", "text": "<first line>", "status": '
+            '"<the record\'s STATUS or null>"} per comment under '
+            "a named record whose text contains TEXT. The idempotency read "
+            "for scripts/lib/land_notify.py (TEXT = the landed sha9): a note "
+            "already posted is not posted again. Read-only; core layout only."
+        ),
+    )
+    dp.add_argument(
         "--shorten-titles",
         action="store_true",
         help=(
@@ -204,6 +219,7 @@ def run(args: argparse.Namespace) -> None:
         or args.spec_list
         or args.spec_done is not None
         or getattr(args, "fix_open", False)
+        or getattr(args, "comments_naming", None) is not None
     ):
         store = Store.connect(resolve_dsn(args.database_url, cfg=load_config()))
         bind_process_store(store)
@@ -220,6 +236,29 @@ def run(args: argparse.Namespace) -> None:
                     sys.exit(2)
                 for gid, roots in sorted(fix_open(store, ids).items()):
                     print(json.dumps({"id": gid, "builds": roots}))
+            elif getattr(args, "comments_naming", None) is not None:
+                needle = args.comments_naming.strip()
+                if not ids or not needle:
+                    print("--comments-naming needs TEXT and --ids N,M", file=sys.stderr)
+                    sys.exit(2)
+                if not _on_core():
+                    print(
+                        "--comments-naming reads core comments: PRECIS_CORE_KINDS "
+                        "must include gripe",
+                        file=sys.stderr,
+                    )
+                    sys.exit(2)
+                for rid, handle, head, state in comments_naming(store, ids, needle):
+                    print(
+                        json.dumps(
+                            {
+                                "id": rid,
+                                "comment": handle,
+                                "text": head,
+                                "status": state,
+                            }
+                        )
+                    )
             elif args.verify_list:
                 vrows = verify_list(store)
                 held = hold_set(store, [g for g, _st, _s in vrows])
@@ -546,6 +585,39 @@ def fix_open(store: Any, ids: list[int]) -> dict[int, list[int]]:
     from precis.workers.gripe_dispatch import open_build_roots
 
     return open_build_roots(store, ids)
+
+
+#: The comment types a land note is written as (scripts/lib/land_notify.py).
+NOTE_COMMENT_TYPES = ("gripe_comment", "todo_comment")
+
+
+def comments_naming(
+    store: Any, ids: list[int], needle: str
+) -> list[tuple[int, str, str, str | None]]:
+    """``(record id, comment handle, first line, record STATUS)`` of every
+    live comment under ``ids`` whose text contains ``needle``, in document
+    order — the idempotency read for scripts/lib/land_notify.py: a land
+    note for a sha already on the record is not written again. The record's
+    STATUS rides along because a todo's note is two calls (comment, then
+    ``STATUS:done``): the comment alone is a half-done note."""
+    from precis.todocore import read as todocore_read
+    from precis.todocore import status as todocore_status
+    from precis.todocore.comments import pieces
+
+    out: list[tuple[int, str, str, str | None]] = []
+    with store.pool.connection() as conn:
+        content = todocore_read.reader(conn)
+        records = todocore_read.records(content, ids)
+        for rid in ids:
+            record = records.get(rid)
+            state = todocore_status.status(record) if record is not None else None
+            for kind in NOTE_COMMENT_TYPES:
+                for row in pieces(content, rid, kind):
+                    text = row.text or ""
+                    if needle in text:
+                        head = (text.strip().splitlines() or [""])[0][:200]
+                        out.append((rid, row.handle, head, state))
+    return out
 
 
 #: The never-close mark (gr547015): a gripe carrying this (open) tag is

@@ -200,7 +200,12 @@ def test_notify_resolves_when_the_guard_read_fails(
 
     line = mod.notify(SHA, "x: y (gr7)", base=["cli"], run=run, timeout=1.0)
     assert line == f"land-notify {SHA[:9]}: gr7 auto_verify"
-    assert [c[1] for c in seen] == ["gripes", "tools"]
+    # The guard read, the already-noted read (nothing noted), the write.
+    assert [c[1:3] for c in seen] == [
+        ["gripes", "--fix-open"],
+        ["gripes", "--comments-naming"],
+        ["tools", "put"],
+    ]
     err = capsys.readouterr().err
     assert len(err.splitlines()) == 1 and "resolving as before" in err
 
@@ -224,11 +229,13 @@ def test_payloads_user_verify_kind(mod: ModuleType) -> None:
 def _no_open_builds(
     run: Callable[[list[str], float], subprocess.CompletedProcess[str]],
 ) -> Callable[[list[str], float], subprocess.CompletedProcess[str]]:
-    """``run`` with the gr686283 ``gripes --fix-open`` read answered
-    "nothing in flight" (and not recorded) — for tests of the write path."""
+    """``run`` with the two pre-write reads answered and not recorded — the
+    gr686283 ``gripes --fix-open`` read "nothing in flight" and the
+    idempotency ``gripes --comments-naming`` read "nothing noted yet" — for
+    tests of the write path."""
 
     def wrapped(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
-        if "--fix-open" in cmd:
+        if "--fix-open" in cmd or "--comments-naming" in cmd:
             return subprocess.CompletedProcess(cmd, 0, "", "")
         return run(cmd, timeout)
 
@@ -260,7 +267,9 @@ def test_notify_survives_a_timeout(mod: ModuleType) -> None:
     def run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
         raise subprocess.TimeoutExpired(cmd, timeout)
 
-    line = mod.notify(SHA, "x: y (gr7)", base=["cli"], run=run, timeout=1.0)
+    line = mod.notify(
+        SHA, "x: y (gr7)", base=["cli"], run=_no_open_builds(run), timeout=1.0
+    )
     assert line.endswith("failed: gr7 (TimeoutExpired)")
 
 
@@ -328,9 +337,15 @@ def test_pending_note_keeps_full_stderr(mod: ModuleType, tmp_path: Path) -> None
         return subprocess.CompletedProcess(cmd, 3, "", stderr)
 
     line = mod.notify(
-        SHA, "x: y (gr7)", base=["cli"], run=run, timeout=1.0, pending_dir=tmp_path
+        SHA,
+        "x: y (gr7)",
+        base=["cli"],
+        run=_no_open_builds(run),
+        timeout=1.0,
+        pending_dir=tmp_path,
     )
-    assert "failed: gr7 (exit 3:" in line
+    # The cause, not the trailing hint (gr8888574).
+    assert "failed: gr7 (exit 3: [error:Internal] boom)" in line
     (pending,) = tmp_path.glob("*.json")
     note = json.loads(pending.read_text(encoding="utf-8"))
     assert note["failure"] == {
@@ -366,7 +381,11 @@ def test_replay_posts_and_deletes(mod: ModuleType, tmp_path: Path) -> None:
     posted, left = mod.replay(tmp_path, base=["cli"], run=run, timeout=1.0)
     assert (posted, left) == (2, 0)
     assert list(tmp_path.glob("*.json")) == []
-    assert [c[2] for c in seen] == ["put", "put", "tag"]
+    # Each note: the already-noted read (nothing noted), then its writes.
+    assert [c[2] for c in seen] == [
+        "--comments-naming", "put",
+        "--comments-naming", "put", "tag",
+    ]  # fmt: skip
 
 
 def test_replay_keeps_a_failed_note(mod: ModuleType, tmp_path: Path) -> None:
@@ -385,7 +404,9 @@ def test_replay_keeps_a_failed_note(mod: ModuleType, tmp_path: Path) -> None:
     def run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(cmd, 3, "", "refused")
 
-    posted, left = mod.replay(tmp_path, base=["cli"], run=run, timeout=1.0)
+    posted, left = mod.replay(
+        tmp_path, base=["cli"], run=_no_open_builds(run), timeout=1.0
+    )
     assert (posted, left) == (0, 1)
     pending = tmp_path / f"{SHA[:9]}-gr7.json"
     assert pending.exists()
@@ -426,14 +447,16 @@ def test_epilogue_still_reports_shipped_when_notify_died(tmp_path: Path) -> None
     assert proc.stdout.rstrip().endswith("SHIP_STATUS: shipped"), proc.stdout
 
 
-def _fake_cli(tmp_path: Path, rc: int) -> tuple[str, Path]:
+def _fake_cli(tmp_path: Path, rc: int, read_rc: int = 0) -> tuple[str, Path]:
+    """A CLI that logs its argv; ``gripes`` reads exit ``read_rc`` with no
+    rows (nothing in flight, nothing noted), writes exit ``rc``."""
     log = tmp_path / "calls.jsonl"
     fake = tmp_path / "fake_cli.py"
     fake.write_text(
         "import json, sys\n"
         f"with open({str(log)!r}, 'a', encoding='utf-8') as f:\n"
         "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-        f"sys.exit({rc})\n",
+        f"sys.exit({read_rc} if sys.argv[1:2] == ['gripes'] else {rc})\n",
         encoding="utf-8",
     )
     return f"{sys.executable} {fake}", log
@@ -470,9 +493,11 @@ def test_main_posts_through_the_cli(tmp_path: Path) -> None:
     assert out.stdout.strip() == f"land-notify {SHA[:9]}: gr7 auto_verify · td8 done"
     lines = log.read_text(encoding="utf-8").splitlines()
     calls = [json.loads(line) for line in lines]
-    # gr686283: the guard's read comes first, then the three writes.
+    # gr686283: the guard's read comes first, then the already-noted read
+    # over every named handle, then the three writes.
     assert calls[0] == ["gripes", "--fix-open", "--ids", "7"]
-    assert [c[:2] + c[3:4] + c[5:6] for c in calls[1:]] == [
+    assert calls[1] == ["gripes", "--comments-naming", SHA[:9], "--ids", "7,8"]
+    assert [c[:2] + c[3:4] + c[5:6] for c in calls[2:]] == [
         ["tools", "put", "gripe", "7"],
         ["tools", "put", "todo", "8"],
         ["tools", "tag", "todo", "8"],
@@ -491,3 +516,242 @@ def test_main_without_handles_is_silent(tmp_path: Path) -> None:
     out = _main(cli, "feat(x): y", tmp_path)
     assert out.returncode == 0 and out.stdout == ""
     assert not log.exists()
+
+
+# ── Idempotency (coordinator ruling, 9 Dec 2026) and the cause (gr8888574) ──
+
+
+class _Prod:
+    """A stateful stand-in for prod-precis: puts append comments under
+    their record, tags land on it, ``gripes --comments-naming`` reads the
+    comments back the way the real CLI prints them."""
+
+    def __init__(self) -> None:
+        self.comments: dict[int, list[str]] = {}
+        self.tags: dict[int, list[str]] = {}
+        self.writes: list[list[str]] = []
+
+    def status(self, rid: int) -> str | None:
+        """The newest STATUS tag on the record (one STATUS at a time)."""
+        found = [t for t in self.tags.get(rid, []) if t.startswith("STATUS:")]
+        return found[-1].removeprefix("STATUS:") if found else None
+
+    def __call__(
+        self, cmd: list[str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        args = cmd[1:]
+        if args[:2] == ["gripes", "--fix-open"]:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if args[:2] == ["gripes", "--comments-naming"]:
+            needle = args[2]
+            ids = [int(i) for i in args[args.index("--ids") + 1].split(",")]
+            out = "".join(
+                json.dumps(
+                    {
+                        "id": i,
+                        "comment": f"c{i}.{n}",
+                        "text": text,
+                        "status": self.status(i),
+                    }
+                )
+                + "\n"
+                for i in ids
+                for n, text in enumerate(self.comments.get(i, []))
+                if needle in text
+            )
+            return subprocess.CompletedProcess(cmd, 0, out, "log line\n")
+        self.writes.append(args)
+        rid = int(args[args.index("--id") + 1])
+        if args[1] == "put":
+            self.comments.setdefault(rid, []).append(args[args.index("--text") + 1])
+            if "--tags" in args:
+                self.tags.setdefault(rid, []).extend(
+                    json.loads(args[args.index("--tags") + 1])
+                )
+        else:
+            self.tags.setdefault(rid, []).extend(
+                json.loads(args[args.index("--add") + 1])
+            )
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+
+def test_a_second_run_for_the_same_sha_changes_nothing_and_says_so(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    prod = _Prod()
+    subject = "fix(x): y (gr7, part gr9, td8)"
+    first = mod.notify(
+        SHA, subject, base=["cli"], run=prod, timeout=1.0, pending_dir=tmp_path
+    )
+    assert first == (f"land-notify {SHA[:9]}: gr7 auto_verify · gr9 partial · td8 done")
+    writes, comments, tags = (
+        list(prod.writes),
+        {k: list(v) for k, v in prod.comments.items()},
+        {k: list(v) for k, v in prod.tags.items()},
+    )
+    assert len(writes) == 4
+    second = mod.notify(
+        SHA, subject, base=["cli"], run=prod, timeout=1.0, pending_dir=tmp_path
+    )
+    assert prod.writes == writes  # no write at all
+    assert prod.comments == comments and prod.tags == tags
+    assert second == (
+        f"land-notify {SHA[:9]}: already noted, unchanged: "
+        "gr7 (c7.0) gr9 (c9.0) td8 (c8.0)"
+    )
+    assert list(tmp_path.glob("*.json")) == []
+    # The user-verify pick is the same note: still unchanged.
+    third = mod.notify(
+        SHA, subject, base=["cli"], run=prod, timeout=1.0, verify_kind="user"
+    )
+    assert prod.writes == writes and "already noted, unchanged" in third
+
+
+def test_a_half_done_todo_is_completed_not_skipped(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    """Review round 1: a todo's note is two calls (comment, then tag
+    STATUS:done). A run that died between them left the comment alone; a
+    rerun must run the tag only — no second comment — and the run after
+    that changes nothing."""
+    prod = _Prod()
+    prod.comments[8] = [f"landed: {SHA[:9]} — x: y (td8)"]
+    prod.tags[8] = ["STATUS:open"]
+    line = mod.notify(
+        SHA, "x: y (td8)", base=["cli"], run=prod, timeout=1.0, pending_dir=tmp_path
+    )
+    assert line == f"land-notify {SHA[:9]}: td8 done (resumed)"
+    assert [w[:2] for w in prod.writes] == [["tools", "tag"]]
+    assert prod.comments[8] == [f"landed: {SHA[:9]} — x: y (td8)"]
+    assert prod.status(8) == "done"
+    assert list(tmp_path.glob("*.json")) == []
+    again = mod.notify(SHA, "x: y (td8)", base=["cli"], run=prod, timeout=1.0)
+    assert again == f"land-notify {SHA[:9]}: already noted, unchanged: td8 (c8.0)"
+    assert len(prod.writes) == 1
+
+
+def test_replay_of_a_half_done_todo_runs_only_the_tag(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    prod = _Prod()
+    prod.comments[8] = [f"landed: {SHA[:9]} — x: y (td8)"]
+    ((label, calls),) = mod.payloads(SHA, "x: y (td8)")
+    (tmp_path / f"{SHA[:9]}-td8.json").write_text(
+        json.dumps(
+            {"sha": SHA, "subject": "x: y (td8)", "label": label, "calls": calls}
+        ),
+        encoding="utf-8",
+    )
+    assert mod.replay(tmp_path, base=["cli"], run=prod, timeout=1.0) == (1, 0)
+    assert [w[:2] for w in prod.writes] == [["tools", "tag"]]
+    assert prod.status(8) == "done"
+
+
+def test_a_gripe_whose_status_moved_on_stays_noted(mod: ModuleType) -> None:
+    """A gripe's note and STATUS go in one put; once validated (done) a
+    rerun must not drag it back to auto_verify."""
+    prod = _Prod()
+    mod.notify(SHA, "x: y (gr7)", base=["cli"], run=prod, timeout=1.0)
+    prod.tags[7].append("STATUS:done")
+    line = mod.notify(SHA, "x: y (gr7)", base=["cli"], run=prod, timeout=1.0)
+    assert line == f"land-notify {SHA[:9]}: already noted, unchanged: gr7 (c7.0)"
+    assert len(prod.writes) == 1
+
+
+def test_other_notes_naming_the_sha_do_not_count(mod: ModuleType) -> None:
+    """gripe-note's ``landed <sha> on main`` and a note for another sha
+    are not this land note: the resolve is still written."""
+    prod = _Prod()
+    prod.comments[7] = [f"landed {SHA[:9]} on main", "resolved: 999999999 — other"]
+    line = mod.notify(SHA, "x: y (gr7)", base=["cli"], run=prod, timeout=1.0)
+    assert line == f"land-notify {SHA[:9]}: gr7 auto_verify"
+    assert len(prod.writes) == 1
+
+
+def test_a_failed_noted_read_posts_nothing_and_keeps_the_cause(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    """Fail closed: posting blind could double a note. The handle stays
+    journaled for replay and the line names the read's real cause."""
+    prod = _Prod()
+    stderr = (
+        "INFO precis boot\n"
+        "this database was copied to the new layout but PRECIS_CORE_KINDS "
+        "does not include gripe\n"
+    )
+
+    def run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        if "--comments-naming" in cmd:
+            return subprocess.CompletedProcess(cmd, 2, "", stderr)
+        return prod(cmd, timeout)
+
+    line = mod.notify(
+        SHA, "x: y (gr7)", base=["cli"], run=run, timeout=1.0, pending_dir=tmp_path
+    )
+    assert prod.writes == []
+    assert "failed: gr7 (not posted: already-noted read failed: exit 2: " in line
+    assert "does not include gripe" in line
+    assert f"{SHA[:9]}-gr7.json" in line
+
+
+def test_replay_of_an_already_posted_note_writes_nothing(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    prod = _Prod()
+    mod.notify(SHA, "x: y (gr7)", base=["cli"], run=prod, timeout=1.0)
+    ((label, calls),) = mod.payloads(SHA, "x: y (gr7)")
+    pending = tmp_path / f"{SHA[:9]}-gr7.json"
+    pending.write_text(
+        json.dumps(
+            {"sha": SHA, "subject": "x: y (gr7)", "label": label, "calls": calls}
+        ),
+        encoding="utf-8",
+    )
+    before = list(prod.writes)
+    assert mod.replay(tmp_path, base=["cli"], run=prod, timeout=1.0) == (0, 0)
+    assert prod.writes == before
+    assert not pending.exists()
+
+
+@pytest.mark.parametrize(
+    ("stderr", "cause"),
+    [
+        (
+            "[error:Unavailable] gripe is not on the new layout yet\n"
+            "  next: set PRECIS_CORE_KINDS\n",
+            "[error:Unavailable] gripe is not on the new layout yet",
+        ),
+        (
+            "INFO boot\n[error:Exception] OldLayoutFrozen: copied\nINFO closed\n",
+            "[error:Exception] OldLayoutFrozen: copied",
+        ),
+        ("plain cause\n  next: do this\n", "plain cause"),
+        ("refused", "refused"),
+        ("", ""),
+    ],
+)
+def test_the_failure_text_is_the_cause_not_the_hint(
+    mod: ModuleType, stderr: str, cause: str
+) -> None:
+    assert mod._tail(stderr) == cause
+
+
+def test_dry_run_previews_with_the_reads_and_writes_nothing(tmp_path: Path) -> None:
+    cli, log = _fake_cli(tmp_path, 0)
+    env = {**os.environ, "PRECIS_LAND_NOTIFY_CLI": cli}
+    out = subprocess.run(
+        [
+            sys.executable, str(SCRIPT), "--sha", SHA,
+            "--subject", "feat(x): y (gr7, td8)", "--dry-run",
+            "--pending-dir", str(tmp_path / "pending"),
+        ],
+        capture_output=True, text=True, encoding="utf-8", env=env,
+        check=False, timeout=60,
+    )  # fmt: skip
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == (
+        f"land-notify {SHA[:9]} (dry run): would move gr7 auto_verify · td8 done"
+    )
+    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert all(c[0] == "gripes" for c in calls)  # reads only
+    assert not (tmp_path / "pending").exists()
