@@ -796,6 +796,14 @@ class ContentHandler(Handler):
                         )
                 if target is not None:
                     content.link(source.id, rel or "related-to", target.id)
+                if parent is not None and _relations.closing(self, new_tags):
+                    # After the link: a referrer linked in this call hears it.
+                    _relations.cascade(
+                        self,
+                        content,
+                        content.get([parent.id], follow=False),
+                        new_tags,
+                    )
             if parent is not None:
                 response = Response(
                     body=f"Created {row.handle} under {parent.handle} — {row.title}",

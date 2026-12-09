@@ -778,6 +778,46 @@ def verify_done(
 #: ``meta.digest`` marker on the live user-verify ask todo — at most one
 #: at a time (the gripe_triage ``reto:ask`` digest's shape, td541979).
 _UV_DIGEST_META = "gripe_validate:user_verify"
+#: Tag on the core user-verify ask, so a pass reads it with one tag-indexed
+#: find instead of paging every todo for ``meta.digest`` (gr8887632). Asks
+#: minted before it carry only ``ask-user``: the first pass tags them and
+#: records :data:`UV_RECONCILED_KEY`, after which only the tag is read.
+UV_DIGEST_TAG = "user-verify-digest"
+#: ``app_settings`` key set once the untagged legacy asks are tagged.
+UV_RECONCILED_KEY = "gripe_validate.uv_digest_tagged"
+
+
+def uv_digest_asks(store: Any, content: Any) -> list[Any]:
+    """The core user-verify asks, live, newest first (gr8887632).
+
+    Until :data:`UV_RECONCILED_KEY` is set, untagged asks found by their
+    ``ask-user`` tag are tagged here and the key is set after them, so the
+    legacy read runs until it has succeeded once, whatever the asks' state.
+    """
+    from precis import settings
+    from precis.todocore import verify as core_verify
+
+    reconciled = bool(settings.get_str(UV_RECONCILED_KEY, store=store))
+    rows = core_verify.tagged_todos(
+        content,
+        UV_DIGEST_TAG,
+        "digest",
+        _UV_DIGEST_META,
+        legacy=None if reconciled else "ask-user",
+    )
+    if not reconciled:
+        for row in rows:
+            if UV_DIGEST_TAG not in row.tags:
+                content.tag(row.id, add=[UV_DIGEST_TAG])
+        settings.set_setting(
+            UV_RECONCILED_KEY,
+            "1",
+            store=store,
+            reason="gr8887632: legacy user-verify asks tagged",
+        )
+    return rows
+
+
 #: ``meta.verify_gripes`` — the gripe ids the ask currently covers; a
 #: pass closes the still-``user_verify`` ones once the todo is answered.
 _UV_ASK_OPTIONS: tuple[str, ...] = (
@@ -1013,7 +1053,7 @@ def _user_verify_sync_core(store: Any, *, head: str | None) -> str:
     with store.pool.connection() as conn:
         content = todocore_read.reader(conn)
         digests: list[tuple[int, dict[str, Any], str, datetime | None]] = []
-        for row in core_verify.todos_with(content, "digest", _UV_DIGEST_META):
+        for row in uv_digest_asks(store, content):
             status = todocore_status.status(row) or ""
             notes = core_verify.comment_rows(content, row.id, "todo_comment")
             answered_at: datetime | None = None
@@ -1092,7 +1132,7 @@ def _user_verify_sync_core(store: Any, *, head: str | None) -> str:
                 tid,
                 {"ask": ask, "verify_gripes": ids, "verify_head": head9},
             )
-            content.tag(tid, add=["ask-user"])
+            content.tag(tid, add=["ask-user", UV_DIGEST_TAG])
         parts.append(f"ask td{tid} refreshed ({len(ids)})")
         return " · ".join(parts)
     meta = {
@@ -1108,7 +1148,7 @@ def _user_verify_sync_core(store: Any, *, head: str | None) -> str:
             text=body,
             parent_id=None,
             meta=meta,
-            tags=["STATUS:open", "ask-user"],
+            tags=["STATUS:open", "ask-user", UV_DIGEST_TAG],
         )
     parts.append(f"ask td{new_id} minted ({len(ids)})")
     return " · ".join(parts)

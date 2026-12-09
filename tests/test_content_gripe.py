@@ -33,6 +33,7 @@ from precis.testing.content import (
     register_type,
     registry_rows,
 )
+from precis.todocore import gripe_close
 
 
 @pytest.fixture
@@ -497,13 +498,20 @@ def test_comment_composition_borrows_one_transaction(
     pool.connection.return_value = nullcontext(SimpleNamespace(transaction=transaction))
     content = Mock(spec=Content)
     parent, target, piece = _row(1), _row(2), _row(3, "gripe_comment")
-    content.get.side_effect = [[parent], [target]]
+    closed = _row(1, tags=["STATUS:done"])
+    content.get.side_effect = [[parent], [target], [closed]]
     content.put.return_value = piece
+    content._connection = connection = object()
     monkeypatch.setattr(api, "bind", Mock(return_value=content))
+    cascade = Mock()
+    monkeypatch.setattr(gripe_close, "cascade", cascade)
     handler = GripeHandler(pool, actor=ACTOR)
     # A comment that closes starts with resolved: (the closing gate reads it).
     text = "resolved: Comment"
     response = handler.put(id=1, text=text, tags=["STATUS:done"], link=2, rel="cites")
+    # The close cascade runs on the same borrowed connection, after the
+    # link, with the stored status (gr8887631).
+    cascade.assert_called_once_with(connection, 1, "done")
     pool.connection.assert_called_once_with()
     transaction.assert_called_once_with()
     content.put.assert_called_once_with(

@@ -6,11 +6,16 @@ without introducing a separate close workflow or changing its discussion.
 Closing and the verify states need the discussion to end on a resolved: comment,
 and a claim is a lease. A run that may not write can still file a gripe and
 comment on one: text only, stamped with the run, a few per hour.
+Adding a closing status through ``tag`` or a comment's tags runs the core
+close cascade (``precis.todocore.gripe_close``) in the same transaction.
 """
+
+from typing import ClassVar
 
 from precis.content import gate
 from precis.content.handler import ContentHandler
 from precis.protocol import KindSpec
+from precis.todocore import gripe_close
 
 #: Openings of a line that the gripe workflow reads as its own words: the
 #: closing gate and gripe_validate (resolved, fix-sha, validate, shipped in),
@@ -48,6 +53,8 @@ class GripeHandler(ContentHandler):
     comment_type = "gripe_comment"
     log_puts = True
     terminal_statuses = ("done", "wontfix")
+    #: Statuses whose addition runs the close cascade (``_relations.cascade``).
+    cascade_statuses: ClassVar[tuple[str, ...]] = gripe_close.CLOSE_STATUSES
     tag_rules = (
         gate.ResolvedBeforeClosing(
             statuses=(*terminal_statuses, "verify", "auto_verify", "user_verify"),

@@ -34,7 +34,7 @@ from precis.testing.content import (
     registry_rows,
 )
 from precis.todo import TERMINAL_TODO_STATUSES
-from precis.todocore import read
+from precis.todocore import gripe_close, read
 
 
 @pytest.fixture
@@ -317,8 +317,13 @@ def test_lander_tool_calls_append_a_comment_then_close_and_release(
     ],
 )
 def test_other_statuses_and_kinds_preserve_claims(
-    backend: tuple[TodoHandler, Mock, Mock], cls: type[ContentHandler], status: str
+    backend: tuple[TodoHandler, Mock, Mock],
+    cls: type[ContentHandler],
+    status: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # A gripe close also runs the cascade (tests/test_gripe_close_core.py).
+    monkeypatch.setattr(gripe_close, "cascade", Mock())
     todo, content, _ = backend
     handler = cls(todo._pool, actor=ACTOR)
     row = _row(1, type=handler.type, tags=["claimed-by:worker-one"])

@@ -142,6 +142,42 @@ def release(
     return released
 
 
+def closing(handler: ContentHandler, additions: Sequence[str]) -> bool:
+    """Whether the kind has a close cascade and a STATUS tag is being added."""
+    return bool(getattr(handler, "cascade_statuses", ())) and any(
+        name.startswith("STATUS:") for name in additions
+    )
+
+
+def cascade(
+    handler: ContentHandler,
+    content: Content,
+    rows: Iterable[Record],
+    additions: Sequence[str],
+) -> None:
+    """Run the core gripe close cascade on each record a STATUS add closed.
+
+    ``rows`` are the records as they stand after every write of the
+    operation: the trigger is the stored status, not the requested one
+    (``add=["STATUS:done", "STATUS:open"]`` leaves a gripe open). The kind
+    declares ``cascade_statuses`` (only gripe does); every other kind does
+    nothing. The cascade reads authoritatively on the door's connection
+    (``precis.todocore.gripe_close``), inside the door's transaction.
+    """
+    if not closing(handler, additions):
+        return
+    statuses = getattr(handler, "cascade_statuses", ())
+    from precis.todocore import gripe_close
+    from precis.todocore import status as todocore_status
+
+    for row in rows:
+        current = todocore_status.status(row)
+        if current is not None and current in statuses:
+            # Content keeps its connection private; the cascade must share
+            # this transaction, so it borrows the same one.
+            gripe_close.cascade(content._connection, row.id, current)
+
+
 def tag(
     handler: ContentHandler,
     id: str | int | list[str | int] | None,
@@ -177,6 +213,7 @@ def tag(
         released = release(handler, content, after.values(), additions)
         if released:
             after = {row.id: row for row in content.get(list(subjects), follow=False)}
+        cascade(handler, content, after.values(), additions)
         for key, before in subjects.items():
             current = after[key]
             lines = [f"Tagged {current.handle}"]

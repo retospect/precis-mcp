@@ -381,7 +381,7 @@ def run_pass(store: Any, *, dry_run: bool = False) -> ValidateResult:
 
 def _has_live_ask(store: Any) -> bool:
     """Whether a live user-verify digest todo exists (retire check)."""
-    from precis.cli.gripe import _UV_DIGEST_META, _uv_digest_rows
+    from precis.cli.gripe import _uv_digest_rows, uv_digest_asks
     from precis.todo import TERMINAL_TODO_STATUSES
     from precis.todocore import read as todocore_read
 
@@ -392,12 +392,9 @@ def _has_live_ask(store: Any) -> bool:
         if not todocore_read.on_core("todo"):
             return False
         from precis.todocore import status as todocore_status
-        from precis.todocore import verify as core_verify
 
         with store.pool.connection() as conn:
-            found = core_verify.todos_with(
-                todocore_read.reader(conn), "digest", _UV_DIGEST_META
-            )
+            found = uv_digest_asks(store, todocore_read.reader(conn))
         return any(
             todocore_status.status(row) not in TERMINAL_TODO_STATUSES for row in found
         )

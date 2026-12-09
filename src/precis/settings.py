@@ -527,6 +527,16 @@ REGISTRY: dict[str, SettingSpec] = {
             "meta.until condition is re-evaluated. Read live at claim time.",
         ),
         SettingSpec(
+            key="gripe_validate.uv_digest_tagged",
+            type="str",
+            env_var=None,
+            default=None,
+            doc="Set once gripe_validate has tagged the user-verify asks "
+            "minted before the user-verify-digest tag (gr8887632); from then "
+            "on the ask is read by that tag alone. DB-only, written by "
+            "precis.cli.gripe.uv_digest_asks.",
+        ),
+        SettingSpec(
             key="contact.edgar_user_agent",
             type="str",
             env_var="PRECIS_EDGAR_USER_AGENT",

@@ -3,10 +3,8 @@
 ``precis.cli.gripe``'s verify helpers and ``gripe_validate`` take these
 branches while the gripe kind is on core: list a status cohort, read a
 gripe's comments and tags, append a deduplicated note, and move a gripe
-to a new STATUS with a comment. The old branches went through the old
-gripe handler, whose close also ran the referrer cascade; core gripes
-have no cascade yet, so a close here notifies nothing that links to the
-gripe.
+to a new STATUS with a comment. A move to a closing status runs
+``gripe_close.cascade`` in the same transaction, as every core close does.
 """
 
 from __future__ import annotations
@@ -18,7 +16,7 @@ from typing import Any
 from mcp_dispatch_pg import Content, Record
 from psycopg import Connection
 
-from precis.todocore import comments, read, status, write
+from precis.todocore import comments, gripe_close, read, status, write
 
 GRIPE_COMMENT = "gripe_comment"
 
@@ -140,10 +138,24 @@ def move(
         write.put_status(content, id, to, connection=connection, event=False)
         if to != "parked" and isinstance(row.data, dict) and "until" in row.data:
             content.edit(id, data={"until": None})
+        # Last: the cascade runs after every write of the close.
+        if to in gripe_close.CLOSE_STATUSES:
+            gripe_close.cascade(connection, id, to)
     return "moved"
 
 
-def todos_with(content: Content, key: str, value: Any) -> list[Record]:
-    """Live todos whose metadata ``key`` equals ``value``, newest first."""
-    rows = [row for row in _all(content, types="todo") if read.value(row, key) == value]
-    return sorted(rows, key=lambda row: row.id, reverse=True)
+def tagged_todos(
+    content: Content, tag: str, key: str, value: Any, *, legacy: str | None = None
+) -> list[Record]:
+    """Live todos carrying ``tag`` whose metadata ``key`` equals ``value``.
+
+    One tag-indexed ``find``. With ``legacy``, todos carrying that tag
+    instead (minted before ``tag`` existed) are read too, so the caller can
+    tag them. Newest first.
+    """
+    rows = {row.id: row for row in _all(content, types="todo", tags=[tag])}
+    if legacy is not None:
+        for row in _all(content, types="todo", tags=[legacy], without=[tag]):
+            rows.setdefault(row.id, row)
+    found = [row for row in rows.values() if read.value(row, key) == value]
+    return sorted(found, key=lambda row: row.id, reverse=True)
