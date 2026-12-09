@@ -81,7 +81,13 @@ Operational, **not corpus** — never embedded (peer to
 :class:`~precis.store.Store` (whatever the runtime already has bound —
 this module carries no process-global store of its own); any write
 failure is swallowed so a ledger problem can never break the tool call it
-is measuring.
+is measuring, and reported as one throttled WARNING so it is not silent.
+
+**On a copied database** (gr8887526) ``tool_calls`` stays in ``public``:
+it is operational, not content, and is not one of the frozen tables. No
+reader here joins a content table, ``agentlog_id`` has no foreign key, and
+``result_ids`` are core record ids because the copy kept the old ids
+(``tests/test_tool_ledger_core.py``).
 
 **Mining example** — "which verb/kind/arg-shape confuses agents", the
 motivating query, replacing a forensic transcript-mining pass::
@@ -233,20 +239,58 @@ class ToolCallRecord:
     error_next_kind: str | None = None
 
 
+#: Seconds between two WARNINGs about refused ledger writes (gr8887526).
+#: The write runs once per verb call, so a dead ledger would otherwise
+#: warn on every call.
+WRITE_WARN_INTERVAL_S = 300.0
+
+#: When the last write-failure WARNING went out (``time.monotonic``), and
+#: how many failures the window has kept quiet since.
+_WRITE_WARN: dict[str, Any] = {"at": None, "quiet": 0}
+_WRITE_WARN_LOCK = threading.Lock()
+
+
+def _warn_write_failed(exc: Exception) -> None:
+    """One WARNING per :data:`WRITE_WARN_INTERVAL_S`; the next one counts
+    the failures in between. The traceback stays at DEBUG."""
+    now = time.monotonic()
+    with _WRITE_WARN_LOCK:
+        at = _WRITE_WARN["at"]
+        if at is not None and now - at < WRITE_WARN_INTERVAL_S:
+            _WRITE_WARN["quiet"] += 1
+            return
+        quiet = int(_WRITE_WARN["quiet"])
+        _WRITE_WARN["at"] = now
+        _WRITE_WARN["quiet"] = 0
+    log.warning(
+        "tool_ledger: tool-call row not written (%s: %s)%s",
+        type(exc).__name__,
+        error_head(str(exc)) or "",
+        f"; {quiet} more since the last warning" if quiet else "",
+    )
+
+
 def record_call(store: Store | None, rec: ToolCallRecord) -> None:
     """Write one ledger row — best-effort, never raises.
 
     No-op when ``store`` is ``None`` (stateless runtime, DB-free tests).
-    Any write failure (missing table on a pre-0133 DB, connection hiccup)
-    is caught and logged at debug — the ledger is diagnostic, never
-    load-bearing for the call it is measuring.
+    Any write failure (missing table on a pre-0133 DB, a refused grant,
+    connection hiccup) is caught — the ledger is diagnostic, never
+    load-bearing for the call it is measuring — and logged as one
+    throttled WARNING (traceback at DEBUG), so a dead ledger is seen.
     """
     if store is None:
         return
     try:
         _write(store, rec)
-    except Exception:
+    except Exception as exc:
         log.debug("tool_ledger: record_call failed", exc_info=True)
+        try:
+            _warn_write_failed(exc)
+        except Exception:
+            # The report must not break the call either; keep its own
+            # failure visible at the ledger's DEBUG level.
+            log.debug("tool_ledger: write-failure warning failed", exc_info=True)
 
 
 def _write(store: Store, rec: ToolCallRecord) -> None:
