@@ -46,7 +46,17 @@ from precis.todocore import score as core_score
 from precis.todocore import slices as core_slices
 from precis.todocore import status as core_status
 from precis.todocore import tick as core_tick
-from precis.todorows import activity, body, data, diff, identity, queues, status, tree
+from precis.todorows import (
+    activity,
+    body,
+    data,
+    diff,
+    identity,
+    queues,
+    schedule_candidates,
+    status,
+    tree,
+)
 from precis.todorows import tags as old_tags
 from precis.utils import dispatch_score
 from precis.utils.db import with_tcp_keepalive
@@ -3256,3 +3266,105 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     print(f"report: {args.report}")
     return 0 if all(o.clean for o in outcomes) else 1
+
+
+# ── the schedule pass (todocore.schedule) ─────────────────────────────────
+
+
+def _schedule_calls(inputs: Inputs) -> list[Call]:
+    return [{"limit": 1000}]
+
+
+def _core_schedule() -> Any:
+    from precis.todocore import schedule
+
+    return schedule
+
+
+def _old_recurring(conn: Connection[Any], call: Call) -> list[int]:
+    return [
+        int(row[0])
+        for row in schedule_candidates.eligible_recurring_ids(conn, limit=call["limit"])
+    ]
+
+
+def _new_recurring(content: Content, call: Call) -> list[int]:
+    rows = _core_schedule().eligible_ids(
+        content,
+        content._connection,
+        excluded_builtin=schedule_candidates.WATCHES_BUILTIN,
+        one_shot_ineligible=schedule_candidates.ONE_SHOT_INELIGIBLE_STATUSES,
+        cron_ineligible=schedule_candidates.CRON_INELIGIBLE_STATUSES,
+    )
+    return [int(row.id) for row in rows][: call["limit"]]
+
+
+def _meta_text(item: Any) -> str | None:
+    """The old ``meta->>key`` of a value already read."""
+    return item if item is None or isinstance(item, str) else read._jsonb_text(item)
+
+
+def _old_claimed(conn: Connection[Any], call: Call) -> dict[int, tuple[Any, ...]]:
+    """What ``locks.eligible_recurring_todo`` reads per eligible recurring.
+
+    Without its row lock: the comparison snapshot is read-only. The last tick
+    is the newest ``schedule:spawn`` event's time.
+    """
+    out: dict[int, tuple[Any, ...]] = {}
+    for id in _old_recurring(conn, call):
+        title = identity.title(conn, ref_id=id)
+        found = data.metadata(conn, ref_id=id)
+        meta = dict((found[0] if found else None) or {})
+        spawned = activity.newest_event_time(
+            conn, ref_id=id, source="schedule", event="spawn"
+        )
+        out[id] = (
+            title[0] if title else None,
+            meta.get("schedule"),
+            _meta_text(meta.get("executor")),
+            _meta_text(meta.get("job_type")),
+            meta.get("params"),
+            meta.get("deliver"),
+            spawned,
+        )
+    return out
+
+
+def _new_claimed(content: Content, call: Call) -> dict[int, tuple[Any, ...]]:
+    """The same fields per eligible recurring, as ``schedule.claim`` reads them.
+
+    The last tick is the ``schedule.last_fired`` watermark content migration
+    0005 seeded from the old spawn events, or a core mint moved since.
+    """
+    out: dict[int, tuple[Any, ...]] = {}
+    rows = read.records(content, _new_recurring(content, call))
+    for id, row in sorted(rows.items()):
+        out[id] = (
+            row.title,
+            read.value(row, "schedule"),
+            read.text(row, "executor"),
+            read.text(row, "job_type"),
+            read.value(row, "params"),
+            read.value(row, "deliver"),
+            _core_schedule().last_fired(content, id),
+        )
+    return out
+
+
+SCHEDULE_READS = (
+    Check(
+        "queues.eligible_recurring_todo_ids",
+        _schedule_calls,
+        _old_recurring,
+        _new_recurring,
+    ),
+    # The last tick is compared as a time, not as the tick it leads to: two
+    # monthly histories a week-bounded next tick cannot tell apart still differ.
+    Check(
+        "locks.eligible_recurring_todo",
+        _schedule_calls,
+        _old_claimed,
+        _new_claimed,
+    ),
+)
+CHECKS.update((c.name, c) for c in SCHEDULE_READS)

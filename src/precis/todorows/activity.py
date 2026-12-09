@@ -635,6 +635,18 @@ def schedule_delivery_marker(
     ).fetchone()
 
 
+def newest_event_time(
+    conn: Connection[Any] | Cursor[Any], *, ref_id: int, source: str, event: str
+) -> Any:
+    """The time of a record's newest event of one source and name, or None."""
+    row = conn.execute(
+        "SELECT ts FROM ref_events WHERE ref_id = %s AND source = %s AND event = %s "
+        "ORDER BY ts DESC, event_id DESC LIMIT 1",
+        (ref_id, source, event),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def open_auto_check_count(
     conn: Connection[Any] | Cursor[Any], *, open_statuses: list[str]
 ) -> tuple[Any, ...] | None:

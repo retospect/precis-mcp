@@ -1248,3 +1248,48 @@ def check_declared(
         with revision_context(actor=ACTOR):
             body, failed = runtime.dispatch_with_status("get", {"kind": kind, "id": 1})
         assert failed, f"{kind}: a request was answered with no handler: {body}"
+
+
+def seed_copied(
+    connection: psycopg.Connection[Any],
+    ids: list[int],
+    *,
+    spawns: dict[int, datetime] | None = None,
+    open_tags: dict[int, str] | None = None,
+) -> None:
+    """Stand-ins for a copied installation's leftovers, for one transaction.
+
+    ``port.thing_source`` names the copied ids (a copied thing keeps its old
+    id on core); ``public.ref_events`` holds each id's old ``schedule:spawn``
+    events (the given time and one an hour earlier) and ``public.ref_tags``
+    with ``public.tags`` an OPEN tag per id. The real ``ref_events`` is
+    renamed away; the caller's rollback restores everything.
+    """
+    found = connection.execute("SELECT to_regclass('public.ref_events')").fetchone()
+    if found != (None,):
+        connection.execute(
+            "ALTER TABLE public.ref_events RENAME TO ref_events_frozen_test"
+        )
+    connection.execute("CREATE SCHEMA IF NOT EXISTS port")
+    connection.execute("CREATE TABLE port.thing_source (ref_id bigint PRIMARY KEY)")
+    connection.execute(
+        "CREATE TABLE public.ref_events (ref_id bigint, source text, event text, "
+        "ts timestamptz)"
+    )
+    connection.execute(
+        "CREATE TABLE public.tags (tag_id bigint, namespace text, value text)"
+    )
+    connection.execute("CREATE TABLE public.ref_tags (ref_id bigint, tag_id bigint)")
+    for id in ids:
+        connection.execute("INSERT INTO port.thing_source VALUES (%s)", (id,))
+    for id, ts in (spawns or {}).items():
+        for at in (ts - timedelta(hours=1), ts):
+            connection.execute(
+                "INSERT INTO public.ref_events VALUES (%s, 'schedule', 'spawn', %s)",
+                (id, at),
+            )
+    for n, (id, value) in enumerate((open_tags or {}).items()):
+        connection.execute(
+            "INSERT INTO public.tags VALUES (%s, 'OPEN', %s)", (n, value)
+        )
+        connection.execute("INSERT INTO public.ref_tags VALUES (%s, %s)", (id, n))

@@ -27,15 +27,11 @@ from typing import TYPE_CHECKING
 
 from precis.todorows import data as todorow_data
 from precis.todorows import locks as todorow_locks
+from precis.todorows.schedule_candidates import WATCHES_BUILTIN
 
 if TYPE_CHECKING:
     from precis.store import Store
 
-#: Meta marker for the Watches umbrella. The handler's
-#: ``check_not_builtin`` rejects ``delete`` on refs carrying any
-#: ``meta.builtin`` value, so deleting Watches takes an explicit DB
-#: write — the umbrella can't be lost to a stray agent call.
-WATCHES_BUILTIN = "watches-root"
 WATCHES_TITLE = "Watches"
 
 

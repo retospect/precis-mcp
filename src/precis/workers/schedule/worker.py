@@ -101,6 +101,19 @@ Postgres rolls the tx back and releases the lock at the next
 deadlock-check / connection-cleanup cycle. No heartbeat, no TTL
 reaper, no stale-row sweeper. Same property the ingest claim
 (``ingest/claim.py``) relies on, scaled down to per-row.
+
+The pass on core
+================
+
+With todos on core and jobs on ``job.run`` the pass reads and writes
+through :mod:`precis.todocore.schedule` (:func:`_run_core_pass`): the
+claim is ``Content.lock`` without waiting, held for the transaction that
+checks the stamp and mints; the tick child is a todo mint with the
+``spawned_for_tick`` data key, under the recurring in the tree. Cron
+ticks only, for now: one-shots, push deliveries, deliverable retries and
+the settled-tick close are not on core yet and each skip leaves a line in
+``extra['notes']`` (a recurring with ``deliver`` still gets its tick
+minted). Todos and jobs on different layouts refuse the pass.
 """
 
 from __future__ import annotations
@@ -109,13 +122,24 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from precis import jobapi
 from precis.errors import BadInput
 from precis.jobrows.history import planning as jobrow_history
 from precis.store import Store
+from precis.todocore import read as core_read
+from precis.todocore import schedule as core_schedule
 from precis.todorows import activity as todorow_activity
 from precis.todorows import data as todorow_data
 from precis.todorows import locks as todorow_locks
-from precis.todorows import queues as todorow_queues
+from precis.todorows.schedule_candidates import (
+    CRON_INELIGIBLE_STATUSES,
+    CRON_INELIGIBLE_STATUSES_SQL,
+    IS_ONE_SHOT_SQL,
+    ONE_SHOT_INELIGIBLE_STATUSES,
+    ONE_SHOT_INELIGIBLE_STATUSES_SQL,
+    WATCHES_BUILTIN,
+    eligible_recurring_ids,
+)
 from precis.workers._mint import JOB_TERMINAL_STATUSES
 from precis.workers.runner import BatchResult
 from precis.workers.schedule.parse import (
@@ -125,38 +149,20 @@ from precis.workers.schedule.parse import (
     tick_gap_before,
     ticks_since,
 )
-from precis.workers.schedule.seed import (
-    WATCHES_BUILTIN,
-    ensure_watches_root,
-)
+from precis.workers.schedule.seed import ensure_watches_root
 from precis.workers.sweeper import STUCK_JOB_HOURS
 
 log = logging.getLogger(__name__)
 
-#: STATUS values that make a **one-shot** (``meta.schedule.at``) recurring
-#: root ineligible for the next sweep: paused (operator opt-out), or one of
-#: the done-class terminals :func:`_process_one_shot` self-tags after
-#: firing/expiring.
-_ONE_SHOT_INELIGIBLE_STATUSES_SQL = "('paused', 'done', 'won''t-do', 'auto-timeout')"
 
-#: STATUS values that make a **cron** (``meta.schedule.cron``) recurring
-#: root ineligible for the next sweep: paused only. A cron recurring never
-#: self-tags a done-class terminal — its ``STATUS`` is fully operator-owned
-#: (or, historically, a stale tag from before the schedule kind existed) —
-#: so excluding it on ``done``/``won't-do``/``auto-timeout`` would silently
-#: and permanently stop the cadence (the news_poll / cast-watch outage this
-#: guards against: a cron-shaped recurring picked up a stray ``STATUS:done``
-#: and vanished from the candidate set for good).
-_CRON_INELIGIBLE_STATUSES_SQL = "('paused')"
-
-#: Both branches share the "is this the one-shot shape" test: a JSONB
-#: ``?`` key-exists check against ``meta.schedule`` (already available on
-#: both the enumeration and per-row queries below).
-_IS_ONE_SHOT_SQL = "r.meta->'schedule' ? 'at'"
-
-
-def run_schedule_pass(store: Store, *, limit: int = 50) -> BatchResult:
+def run_schedule_pass(
+    store: Store, *, limit: int = 50, now: datetime | None = None
+) -> BatchResult:
     """One sweep of the recurring queue.
+
+    With todos on core (``PRECIS_CORE_KINDS``) and jobs on ``job.run``
+    (``PRECIS_JOB_RUN``) the pass runs :func:`_run_core_pass`; with exactly
+    one of the two it refuses (:func:`_require_one_layout`).
 
     Returns a :class:`BatchResult` where:
 
@@ -172,6 +178,8 @@ def run_schedule_pass(store: Store, *, limit: int = 50) -> BatchResult:
     here is not a software failure but the "didn't spawn this tick"
     counter that the operator may want to see in metrics.
     """
+    if _require_one_layout():
+        return _run_core_pass(store, limit=limit, now=now or datetime.now(UTC))
     # Seed the umbrella first so the panel renders even before the
     # operator creates any explicit recurrings.
     try:
@@ -182,7 +190,7 @@ def run_schedule_pass(store: Store, *, limit: int = 50) -> BatchResult:
         # tick. Log loudly so a persistent failure gets noticed.
         log.exception("schedule: ensure_watches_root failed")
 
-    now = datetime.now(UTC)
+    now = now or datetime.now(UTC)
     try:
         n_retried = mint_deliverable_retries(store, now=now)
     except Exception:
@@ -232,6 +240,153 @@ def run_schedule_pass(store: Store, *, limit: int = 50) -> BatchResult:
         failed=n_skipped,
         extra={"ticks_closed": n_closed},
     )
+
+
+# ── the pass on core (first half: recurring ticks) ────────────────
+
+
+class MixedLayout(RuntimeError):
+    """Todos and jobs are on different layouts; the pass refuses to run."""
+
+
+def _require_one_layout() -> bool:
+    """True when todos and jobs are both on core, False when neither is.
+
+    The pass reads a tick's runs to decide whether it is settled and mints
+    the todos dispatch turns into runs, so one layout must hold both.
+    """
+    todos = core_read.on_core("todo")
+    jobs = jobapi.on_run()
+    if todos != jobs:
+        raise MixedLayout(
+            "schedule: todos and jobs are on different layouts "
+            f"(todo on core: {todos}, job.run: {jobs}); set PRECIS_CORE_KINDS "
+            "to include todo and PRECIS_JOB_RUN=1 together, or neither"
+        )
+    return todos
+
+
+#: Pass-result lines naming work this slice leaves to the second half.
+NOTES_KEY = "notes"
+
+
+def _run_core_pass(store: Store, *, limit: int, now: datetime) -> BatchResult:
+    """The schedule pass on core: mint due ticks of cron recurrings.
+
+    One-shot schedules, push deliveries, deliverable retries and the
+    settled-tick close are not on core yet: each is skipped with a line in
+    ``extra['notes']``; one-shots are neither claimed nor counted against
+    ``limit``. A recurring with ``deliver`` still gets its tick
+    minted. The Watches umbrella is not seeded: the copy carries it.
+    """
+    with store.pool.connection() as conn:
+        content = core_read.reader(conn)
+        found = core_schedule.candidates(
+            content,
+            conn,
+            excluded_builtin=WATCHES_BUILTIN,
+            one_shot_ineligible=ONE_SHOT_INELIGIBLE_STATUSES,
+            cron_ineligible=CRON_INELIGIBLE_STATUSES,
+            limit=limit,
+        )
+    n_claimed = n_spawned = n_skipped = 0
+    notes = [_one_shot_note(rec_id) for rec_id in found.one_shot]
+    for rec_id in found.cron:
+        try:
+            claimed, spawned, skipped, note = _claim_and_process_core(
+                store, rec_id, now=now
+            )
+        except Exception:
+            log.exception("schedule: failed to process recurring id=%d", rec_id)
+            n_skipped += 1
+            continue
+        n_claimed += claimed
+        n_spawned += spawned
+        n_skipped += skipped
+        if note:
+            notes.append(note)
+    return BatchResult(
+        handler="schedule",
+        claimed=n_claimed,
+        ok=n_spawned,
+        failed=n_skipped,
+        extra={"ticks_closed": 0, NOTES_KEY: notes},
+    )
+
+
+def _one_shot_note(rec_id: int) -> str:
+    return f"td{rec_id}: one-shot schedule not on core yet; skipped"
+
+
+def _claim_and_process_core(
+    store: Store, rec_id: int, *, now: datetime
+) -> tuple[int, int, int, str | None]:
+    """Claim one recurring on core and mint its due ticks in one transaction.
+
+    Returns ``(claimed, spawned, skipped, note)``. The claim is
+    ``Content.lock`` without waiting: a recurring another worker holds is
+    skipped, and that worker's stamped child makes the next pass a no-op.
+    """
+    with store.pool.connection() as conn, conn.transaction():
+        content = core_read.reader(conn)
+        rec = core_schedule.claim(
+            content,
+            rec_id,
+            excluded_builtin=WATCHES_BUILTIN,
+            one_shot_ineligible=ONE_SHOT_INELIGIBLE_STATUSES,
+            cron_ineligible=CRON_INELIGIBLE_STATUSES,
+        )
+        if rec is None:
+            return (0, 0, 0, None)
+        if not rec.schedule:
+            return (1, 0, 0, None)
+        schedule = parse_schedule(rec.schedule)
+        if schedule.at is not None:
+            # Turned into a one-shot since the candidate read.
+            return (1, 0, 0, _one_shot_note(rec.id))
+        ticks = ticks_since(rec.last_fired, schedule, now=now)
+        spawned = skipped = 0
+        for tick in ticks:
+            stamp = tick.isoformat(timespec="minutes")
+            if core_schedule.stamped(content, rec.id, stamp, tick=tick):
+                skipped += 1
+                continue
+            if core_schedule.open_previous_tick(
+                content,
+                conn,
+                rec.id,
+                since=now - timedelta(hours=STUCK_JOB_HOURS),
+                settled_job_statuses=_TICK_SETTLED_JOB_STATUSES,
+            ):
+                log.info(
+                    "schedule: rec id=%d skipping tick %s (previous still open)",
+                    rec.id,
+                    stamp,
+                )
+                skipped += 1
+                continue
+            child = core_schedule.mint_tick(
+                content,
+                conn,
+                rec,
+                title=_render_child_title({"title": rec.title}, tick),
+                stamp=stamp,
+                fired_at=now,
+            )
+            log.info(
+                "schedule: rec id=%d spawned child id=%d for tick %s",
+                rec.id,
+                child,
+                stamp,
+            )
+            spawned += 1
+        note = None
+        if rec.deliver and spawned:
+            note = (
+                f"td{rec.id}: delivery to {rec.deliver.get('target')} skipped, "
+                "not on core yet; tick minted"
+            )
+        return (1, spawned, skipped, note)
 
 
 #: Meta key a deliverable job stamps on its tick todo to ask for one more
@@ -306,23 +461,16 @@ def _candidate_recurring_ids(store: Store, *, limit: int) -> list[int]:
       presence check IS "recurring" now (redundant with the tag, so the
       tag was retired)
     * not ineligible by ``STATUS`` — the excluded set depends on the
-      schedule shape (:data:`_IS_ONE_SHOT_SQL`): a one-shot excludes
-      :data:`_ONE_SHOT_INELIGIBLE_STATUSES_SQL` (paused + the done-class
+      schedule shape (:data:`IS_ONE_SHOT_SQL`): a one-shot excludes
+      :data:`ONE_SHOT_INELIGIBLE_STATUSES_SQL` (paused + the done-class
       terminals it self-tags on resolve); a cron excludes only
-      :data:`_CRON_INELIGIBLE_STATUSES_SQL` (``paused``) — a cron never
+      :data:`CRON_INELIGIBLE_STATUSES_SQL` (``paused``) — a cron never
       self-resolves, so a stray ``STATUS:done`` must not silently retire
       its cadence forever
     * not the umbrella folder (``meta.builtin = 'watches-root'``)
     """
     with store.pool.connection() as conn:
-        rows = todorow_queues.eligible_recurring_todo_ids(
-            conn,
-            is_one_shot_sql=_IS_ONE_SHOT_SQL,
-            one_shot_ineligible_statuses_sql=_ONE_SHOT_INELIGIBLE_STATUSES_SQL,
-            cron_ineligible_statuses_sql=_CRON_INELIGIBLE_STATUSES_SQL,
-            excluded_builtin=WATCHES_BUILTIN,
-            limit=limit,
-        )
+        rows = eligible_recurring_ids(conn, limit=limit)
     return [int(r[0]) for r in rows]
 
 
@@ -360,9 +508,9 @@ def _claim_and_process(
     with store.tx() as conn:
         row = todorow_locks.eligible_recurring_todo(
             conn,
-            is_one_shot_sql=_IS_ONE_SHOT_SQL,
-            one_shot_ineligible_statuses_sql=_ONE_SHOT_INELIGIBLE_STATUSES_SQL,
-            cron_ineligible_statuses_sql=_CRON_INELIGIBLE_STATUSES_SQL,
+            is_one_shot_sql=IS_ONE_SHOT_SQL,
+            one_shot_ineligible_statuses_sql=ONE_SHOT_INELIGIBLE_STATUSES_SQL,
+            cron_ineligible_statuses_sql=CRON_INELIGIBLE_STATUSES_SQL,
             ref_id=rec_id,
             excluded_builtin=WATCHES_BUILTIN,
         )

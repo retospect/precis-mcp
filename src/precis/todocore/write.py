@@ -110,7 +110,7 @@ def mint_ask(
     content: Content,
     *,
     title: str,
-    text: str,
+    text: str | None,
     parent_id: int | None,
     meta: dict[str, Any],
     tags: Sequence[str],
