@@ -2,8 +2,8 @@
 
 Derived-queue core
 -----------------------------
-Derived artifact tables are the queue. Chunks missing a ``bge-m3`` embedding
-remain claimable through outages, without a separate ``block_jobs`` table.
+Derived artifact tables keep chunks missing ``bge-m3`` embeddings claimable
+through outages without ``block_jobs``.
 
 Each :class:`WorkerHandler` owns one ``(output_table, model)`` pair.
 :meth:`claim_batch` uses ``FOR UPDATE OF c SKIP LOCKED``; pure :meth:`process`
@@ -57,9 +57,9 @@ Profiles + service registry
 ---------------------------
 ``--profile`` selects ``system`` (every node), ``agent`` (OAuth/MCP gateway
 for ``job_claude_inproc`` and ``quota_check``) or ``all`` (union).
-``registry.py`` owns each frozen :class:`~precis.workers.registry.ServiceSpec`.
-``cli/worker.py`` uses ``service_names_for_profile()``; ``/env`` reads
-``AgentIntrospect``. See ``deploy/README.md``.
+``registry.py`` owns the frozen :class:`~precis.workers.registry.ServiceSpec` entries.
+``cli/worker.py`` uses ``service_names_for_profile()``; ``/env`` reads ``AgentIntrospect``.
+:mod:`.quota_check` keeps recording quota when core freezes alert refs.
 
 Run control — ``service_config`` is live, env is deploy-time only
 -----------------------------------------------------------------

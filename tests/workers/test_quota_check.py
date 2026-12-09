@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from psycopg.errors import InsufficientPrivilege, ReadOnlySqlTransaction
 
 from precis.alerts import list_open_alerts
 from precis.store import Store
@@ -78,16 +79,44 @@ def test_unavailable_does_not_touch_alert(
     assert len(_auth_alerts(store)) == 1
 
 
+def test_frozen_refs_log_auth_alert(
+    store: Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("PRECIS_HOST_NAME", "testhost")
+    monkeypatch.setattr(
+        qc, "refresh_snapshot", lambda s: (None, RefreshOutcome.AUTH_FAILED)
+    )
+
+    def reject_insert(**kwargs: Any) -> None:
+        assert kwargs["kind"] == "alert"
+        raise InsufficientPrivilege("permission denied for table refs")
+
+    monkeypatch.setattr(store, "insert_ref", reject_insert)
+    result = qc.run_quota_check_pass(store)
+
+    assert (result.claimed, result.ok, result.failed) == (1, 0, 1)
+    assert (
+        "quota_check: quota_check:auth alert write refused on testhost" in caplog.text
+    )
+
+
 @pytest.mark.usefixtures("restore_seeded_pools")
+@pytest.mark.parametrize("frozen_refs", [False, True])
 def test_probe_reports_both_pools(
-    store: Store, monkeypatch: pytest.MonkeyPatch
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    frozen_refs: bool,
 ) -> None:
     from precis.utils.llm.accounts import list_pools
 
     snap = QuotaSnapshot(
         ts=datetime.now(UTC),
         windows={
-            "five_hour": {"used_percentage": 55.0, "resets_at": "2026-11-07T00:00:00Z"},
+            "five_hour": {
+                "used_percentage": 100.0,
+                "resets_at": "2026-11-07T00:00:00Z",
+            },
             "seven_day": {"used_percentage": 50.0, "resets_at": "2026-11-10T00:00:00Z"},
             "seven_day_sonnet": {"used_percentage": 12.0},
         },
@@ -95,15 +124,28 @@ def test_probe_reports_both_pools(
     )
 
     def refresh(target: Store) -> tuple[QuotaSnapshot, RefreshOutcome]:
+        target.record_claude_quota(scope=DEFAULT_SCOPE, data={"windows": snap.windows})
         return snap, RefreshOutcome.OK
+
+    def reject_resolve(*args: Any, **kwargs: Any) -> None:
+        raise ReadOnlySqlTransaction("cannot update frozen refs")
+
+    if frozen_refs:
+        monkeypatch.setattr(qc, "resolve_stale_alerts", reject_resolve)
 
     monkeypatch.setattr(qc, "refresh_snapshot", refresh)
     result = qc.run_quota_check_pass(store)
-    assert result.ok == 1
+    assert (result.claimed, result.ok, result.failed) == (1, 1, 0)
+    row = store.read_claude_quota(scope=DEFAULT_SCOPE)
+    assert row is not None
+    assert row.data["windows"] == snap.windows
+    assert (
+        "quota_check: quota_check:auth alert write refused" in caplog.text
+    ) == frozen_refs
     pools = {pool.provider: pool for pool in list_pools(store)}
-    assert pools["llm:claude-sub:5h"].used_reported == 55.0
+    assert pools["llm:claude-sub:5h"].used_reported == 100.0
     assert pools["llm:claude-sub:7d"].used_reported == 50.0
-    assert pools["llm:claude-sub:5h"].remaining_reported == 45.0
+    assert pools["llm:claude-sub:5h"].remaining_reported == 0.0
     assert pools["llm:claude-sub:7d"].reported_at == snap.ts
     assert pools["llm:claude-sub:7d"].source == "provider"
 
@@ -137,6 +179,7 @@ def test_pool_report_failure_does_not_fail_the_pass(
         "run_claude",
         lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=stream, stderr=""),
     )
+    monkeypatch.setattr(cq, "token_resolvable", lambda: True)
 
     def boom(*args: Any, **kwargs: Any) -> bool:
         raise RuntimeError("pool ledger down")

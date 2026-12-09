@@ -18,6 +18,8 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime, timedelta
 
+from psycopg.errors import InsufficientPrivilege, ReadOnlySqlTransaction
+
 from precis.alert_ids import RULES_BY_ID
 from precis.alerts import resolve_stale_alerts
 from precis.store import Store
@@ -79,11 +81,21 @@ def run_quota_check_pass(store: Store, *, limit: int = 1) -> BatchResult:
     # Auth-alert side channel: raise on a genuine auth failure, clear when
     # auth is healthy again, leave untouched on a transient/unknown blip.
     host = _resolve_host_name()
-    if outcome is RefreshOutcome.AUTH_FAILED:
-        raise_auth_alert(store, host=host)
-    elif outcome in (RefreshOutcome.OK, RefreshOutcome.NO_LIMITS):
-        # claude -p authenticated — resolve any open auth alert for this host.
-        resolve_stale_alerts(store, source=_AUTH_ALERT_SOURCE, live_fingerprints=set())
+    try:
+        if outcome is RefreshOutcome.AUTH_FAILED:
+            raise_auth_alert(store, host=host)
+        elif outcome in (RefreshOutcome.OK, RefreshOutcome.NO_LIMITS):
+            resolve_stale_alerts(
+                store, source=_AUTH_ALERT_SOURCE, live_fingerprints=set()
+            )
+    except (InsufficientPrivilege, ReadOnlySqlTransaction) as exc:
+        log.warning(
+            "quota_check: %s alert write refused on %s (outcome=%s): %s",
+            _AUTH_ALERT_SOURCE,
+            host,
+            outcome,
+            exc,
+        )
 
     if snapshot is None:
         log.info("quota_check: refresh returned no snapshot (outcome=%s)", outcome)
