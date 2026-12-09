@@ -15,7 +15,7 @@ from mcp_dispatch_pg.content import Link
 import precis.content as api
 from precis.content._relations import render_links
 from precis.content.handler import ConnectionSource, ContentHandler
-from precis.content.memory import MemoryHandler
+from precis.content.kinds.memory import MemoryHandler
 from precis.errors import BadInput, Gone, NotFound
 from precis.protocol import KindSpec
 from precis.testing.content import ACTOR, data_counts, register_type

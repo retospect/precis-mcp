@@ -28,6 +28,7 @@ from precis.mcpd._inventory import (
     argument_differences,
     argument_set,
     content_handlers,
+    content_kinds,
     kind_spec_facts,
     supported_verbs,
     wrapper_handlers,
@@ -356,7 +357,13 @@ def render_content_module(kind: str, cls: type[ContentHandler]) -> str:
                 "" if arg.default is inspect.Parameter.empty else f" = {arg.default!r}"
             )
             lines.append(f"        {name}: {hint}{default},")
-            help_text = glossary.get(verb, {}).get(name, glossary["common"].get(name))
+            # A kind documents its own data keys; the glossary holds the doors.
+            own = verb in ("put", "edit") and name in cls.data_keys
+            help_text = cls.data_docs.get(name) if own else None
+            if help_text is None:
+                help_text = glossary.get(verb, {}).get(
+                    name, glossary["common"].get(name)
+                )
             if help_text is None:
                 if name not in cls.data_keys:
                     raise ValueError(
@@ -558,7 +565,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             json.dumps(scan_skill_views(), sort_keys=True, indent=2) + "\n",
         )
         return 0
-    handlers: dict[str, Any] = content_handlers() if opts.core else wrapper_handlers()
+    handlers: dict[str, Any]
+    if opts.core:
+        # Named kinds are the only ones imported: generating or checking one
+        # kind's wrapper must not fail because another kind's module does.
+        known = content_kinds()
+        if unknown := set(opts.kind or ()) - known:
+            parser.error(f"unknown wrapper package(s): {', '.join(sorted(unknown))}")
+        handlers = content_handlers(opts.kind or sorted(known))
+    else:
+        handlers = wrapper_handlers()
     selected = opts.kind or list(handlers)
     if opts.print_stub:
         selected = [opts.print_stub[0]]
@@ -617,7 +633,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if (
                     not path.name.startswith("_")
                     and path not in paths.values()
-                    and path.stem.removesuffix("_core") not in content_handlers()
+                    and path.stem.removesuffix("_core")
+                    not in {kind.replace("-", "_") for kind in content_kinds()}
                 ):
                     differences.append(f"unexpected wrapper {path.name}")
         if not index.exists() or existing_index != render_index(

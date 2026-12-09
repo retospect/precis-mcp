@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from precis.content.memory import MemoryHandler as CoreMemoryHandler
+from precis.content.kinds.memory import MemoryHandler as CoreMemoryHandler
 from precis.runtime import PrecisRuntime
 from precis.utils import kind_facts
 

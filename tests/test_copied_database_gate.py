@@ -1,28 +1,32 @@
-"""A completed copy closes every runtime route into frozen content tables."""
+"""A completed copy closes every runtime route into frozen content tables.
+
+The tests that are generic about a core kind run for every kind in the
+registry; where one needs a second kind it takes a fixed partner, so a new kind
+is covered with no edit here and a kind landing changes no other kind's test.
+A kind that is registered but not yet served (see ``kind_state``) has its own
+state asserted where a test is about the old-to-core swap.
+"""
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterator
-from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
 import psycopg
 import pytest
-from mcp_dispatch_pg import Content
 from psycopg import sql
 
 import precis.content as api
-import precis.dispatch as registry
 from precis import principal
 from precis.config import PrecisConfig
-from precis.content.memory import MemoryHandler
-from precis.dispatch import Hub, boot
+from precis.content import registry
+from precis.dispatch import Hub
 from precis.errors import Denied
-from precis.handlers.memory import MemoryHandler as OldMemoryHandler
 from precis.kind_gate import Loadability, format_unavailable, gate
+from precis.mcpd import _inventory as inventory
+from precis.mcpd.kinds import KINDS
 from precis.port.runner import Runner
 from precis.protocol import KindSpec
 from precis.response import Response
@@ -30,60 +34,51 @@ from precis.runtime import PrecisRuntime
 from precis.runtime.dispatch import _ref_carries_ns
 from precis.store import Store
 from precis.store.revision_context import revision_context
-from precis.testing.content import ACTOR, register_type
+from precis.testing.content import (
+    ACTOR,
+    NOT_ON_NEW_LAYOUT,
+    RecordingConnection,
+    assert_no_old_tables,
+    boot_hub,
+    check_declared,
+    copied_ledger,
+    kind_state,
+    legacy_handler,
+    old_handler,
+    prepare_boot,
+    seed_for,
+    seed_words,
+)
 
-REASON = "not on the new layout yet"
-
-
-class RecordingCursor:
-    """Record statements sent through a cursor, including context-manager use."""
-
-    def __init__(self, cursor: Any, statements: list[str]) -> None:
-        self._cursor = cursor
-        self._statements = statements
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._cursor, name)
-
-    def __enter__(self) -> RecordingCursor:
-        self._cursor.__enter__()
-        return self
-
-    def __exit__(self, *args: Any) -> Any:
-        return self._cursor.__exit__(*args)
-
-    def execute(self, query: Any, *args: Any, **kwargs: Any) -> RecordingCursor:
-        self._statements.append(_statement(query, self._cursor.connection))
-        self._cursor.execute(query, *args, **kwargs)
-        return self
+#: Every core kind the registry finds, in sorted order; the only registry work
+#: done at import.
+CORE_KINDS = sorted(registry.entries())
+#: The kind the tests that are not about a kind serve; fixed, not CORE_KINDS[0].
+FIRST = "memory"
 
 
-def _statement(query: Any, connection: psycopg.Connection[Any]) -> str:
-    if isinstance(query, sql.Composable):
-        return query.as_string(connection)
-    if isinstance(query, bytes):
-        return query.decode("utf-8")
-    return str(query)
+def partner_of(kind: str) -> str:
+    # Fixed on purpose, not the next kind in sorted order: a kind landing must
+    # never change what another kind's test means.
+    return "gripe" if kind == "memory" else "memory"
 
 
-class RecordingConnection:
-    """Forward the fixture connection while recording both SQL entry points."""
+def code_of(kind: str) -> str:
+    return registry.entries()[kind].code
 
-    def __init__(self, connection: psycopg.Connection[Any]) -> None:
-        self._connection = connection
-        self.statements: list[str] = []
 
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._connection, name)
+def legacy_content_kinds() -> set[str]:
+    """Every built-in kind whose old handler stores in the old content tables.
 
-    def execute(self, query: Any, *args: Any, **kwargs: Any) -> Any:
-        self.statements.append(_statement(query, self._connection))
-        return self._connection.execute(query, *args, **kwargs)
-
-    def cursor(self, *args: Any, **kwargs: Any) -> RecordingCursor:
-        return RecordingCursor(
-            self._connection.cursor(*args, **kwargs), self.statements
-        )
+    Read from the handler inventory (the modules of ``precis.handlers``), so
+    it does not depend on which kinds a boot reached.
+    """
+    return {
+        name
+        for name, cls in inventory.handler_kinds().items()
+        if cls.spec.uses_legacy_content
+        and cls.__module__.startswith("precis.handlers.")
+    }
 
 
 @pytest.fixture
@@ -91,45 +86,6 @@ def store(store: Store, monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
     yield store
     # The store fixture closes its pool after this one: give the real one back.
     monkeypatch.undo()
-
-
-def _prepare(
-    monkeypatch: pytest.MonkeyPatch,
-    store: Store,
-    connection: Any,
-    *,
-    enabled: str = "memory",
-) -> None:
-    """Borrow the existing content fixture and omit unrelated plugin discovery."""
-    monkeypatch.setenv("PRECIS_CORE_KINDS", enabled)
-    monkeypatch.setenv("PRECIS_DEFAULT_TAGS", "")
-    monkeypatch.setenv("PRECIS_SEARCH_TRACES", "0")
-    monkeypatch.setattr(
-        store, "pool", SimpleNamespace(connection=lambda: nullcontext(connection))
-    )
-    monkeypatch.setattr(api, "_configured_embedder", lambda connection: None)
-    monkeypatch.setattr(registry, "_load_plugins", lambda *args, **kwargs: None)
-
-
-def _boot(store: Store) -> Hub:
-    return boot(store=store, embedder=Mock(), boot_writes=False)
-
-
-def _ledger(connection: psycopg.Connection[Any], *, complete: bool) -> None:
-    """Seed the real runner's immutable file identities in the fixture transaction."""
-    connection.execute("CREATE SCHEMA IF NOT EXISTS port")
-    connection.execute(
-        "CREATE TABLE IF NOT EXISTS port.step (step integer PRIMARY KEY, "
-        "started timestamptz NOT NULL, finished timestamptz, rows_written bigint, "
-        "checksum text NOT NULL)"
-    )
-    steps = Runner().steps
-    for step in steps if complete else steps[:-1]:
-        connection.execute(
-            "INSERT INTO port.step(step, checksum, started, finished, rows_written) "
-            "VALUES (%s, %s, clock_timestamp(), clock_timestamp(), 0)",
-            (step.step, step.checksum),
-        )
 
 
 @pytest.mark.db
@@ -140,8 +96,8 @@ def test_the_last_installed_copy_step_decides_activation(
     monkeypatch: pytest.MonkeyPatch,
     complete: bool,
 ) -> None:
-    _prepare(monkeypatch, store, content_db)
-    _ledger(content_db, complete=complete)
+    prepare_boot(monkeypatch, store, content_db, enabled=FIRST)
+    copied_ledger(content_db, complete=complete)
     assert api.is_copied(store) is complete
 
 
@@ -151,8 +107,8 @@ def test_an_unreadable_copy_ledger_stops_the_boot_instead_of_reading_as_absent(
     content_db: psycopg.Connection[Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _prepare(monkeypatch, store, content_db)
-    _ledger(content_db, complete=True)
+    prepare_boot(monkeypatch, store, content_db, enabled=FIRST)
+    copied_ledger(content_db)
 
     def denied(self: Runner, connection: psycopg.Connection[Any]) -> bool:
         raise psycopg.errors.InsufficientPrivilege("permission denied for schema port")
@@ -170,8 +126,8 @@ def test_the_grants_step_lets_service_roles_read_the_ledger_and_nothing_else_in_
 ) -> None:
     from precis.modules import grant_service_roles
 
-    _prepare(monkeypatch, store, content_db)
-    _ledger(content_db, complete=True)
+    prepare_boot(monkeypatch, store, content_db, enabled=FIRST)
+    copied_ledger(content_db)
     for role in ("agent_rw", "agent_ro"):
         content_db.execute(
             sql.SQL(
@@ -200,8 +156,8 @@ def test_missing_copy_ledger_is_not_activation(
     monkeypatch: pytest.MonkeyPatch,
     missing: str,
 ) -> None:
-    _prepare(monkeypatch, store, content_db)
-    _ledger(content_db, complete=True)
+    prepare_boot(monkeypatch, store, content_db, enabled=FIRST)
+    copied_ledger(content_db)
     if missing == "schema":
         content_db.execute("DROP SCHEMA port CASCADE")
     else:
@@ -210,29 +166,40 @@ def test_missing_copy_ledger_is_not_activation(
 
 
 @pytest.mark.db
+@pytest.mark.parametrize("kind", CORE_KINDS)
 def test_an_uncopied_database_loads_the_same_kinds_with_a_false_predicate(
     store: Store,
     content_db: psycopg.Connection[Any],
     monkeypatch: pytest.MonkeyPatch,
+    kind: str,
 ) -> None:
-    _prepare(monkeypatch, store, content_db, enabled="")
+    if kind_state(kind) == "declared":
+        check_declared(kind, store, content_db)
+        return
+    prepare_boot(monkeypatch, store, content_db, enabled="")
     assert not api.is_copied(store)
-    ordinary = _boot(store)
+    ordinary = boot_hub(store)
     monkeypatch.setattr(api, "is_copied", lambda store: False)
-    unchanged = _boot(store)
+    unchanged = boot_hub(store)
     assert ordinary.kinds == unchanged.kinds
     assert ordinary.loadabilities == unchanged.loadabilities
-    assert isinstance(unchanged.handler_for("memory"), OldMemoryHandler)
+    assert isinstance(unchanged.handler_for(kind), legacy_handler(kind))
 
 
 @pytest.mark.db
+@pytest.mark.parametrize("kind", CORE_KINDS)
 def test_copied_boot_constructs_only_core_and_content_free_handlers(
     store: Store,
     content_db: psycopg.Connection[Any],
     monkeypatch: pytest.MonkeyPatch,
+    kind: str,
 ) -> None:
-    _prepare(monkeypatch, store, content_db)
-    _ledger(content_db, complete=True)
+    if kind_state(kind) == "declared":
+        check_declared(kind, store, content_db)
+        return
+    handler_cls = registry.handler_class(kind)
+    prepare_boot(monkeypatch, store, content_db, enabled=kind)
+    copied_ledger(content_db)
     probe = Mock(wraps=api.is_copied)
     monkeypatch.setattr(api, "is_copied", probe)
     specs: dict[str, KindSpec] = {}
@@ -242,178 +209,210 @@ def test_copied_boot_constructs_only_core_and_content_free_handlers(
         return gate(spec, **kwargs)
 
     monkeypatch.setattr("precis.kind_gate.gate", record_spec)
-    hub = _boot(store)
+    hub = boot_hub(store)
     assert hub.copied_database
     probe.assert_called_once_with(store)
-    assert isinstance(hub.handler_for("memory"), MemoryHandler)
+    assert isinstance(hub.handler_for(kind), handler_cls)
     old_kinds = {
-        kind
-        for kind, spec in specs.items()
-        if spec.uses_legacy_content and kind != "memory"
+        name
+        for name, spec in specs.items()
+        if spec.uses_legacy_content and name != kind
     }
-    assert {"paper", "todo", "random"} <= old_kinds
-    for kind in old_kinds:
-        assert hub.handler_for(kind) is None
-        assert hub.loadabilities[kind] == Loadability(kind, False, REASON)
+    # What must be closed is read from the handler inventory, not from the
+    # gate calls this boot happened to make: a kind that boot stopped listing
+    # would otherwise leave the set unnoticed.
+    expected = legacy_content_kinds() - {kind}
+    assert partner_of(kind) in expected
+    assert expected - set(registry.entries())
+    missing = sorted(
+        name
+        for name in expected
+        if hub.loadabilities.get(name) != Loadability(name, False, NOT_ON_NEW_LAYOUT)
+    )
+    assert not missing, f"copied boot left no unavailable verdict for {missing}"
+    assert expected <= old_kinds
+    for name in old_kinds:
+        assert hub.handler_for(name) is None
+        assert hub.loadabilities[name] == Loadability(name, False, NOT_ON_NEW_LAYOUT)
+    # Provenance stores nothing in the old tables: a copied boot serves it.
+    assert "provenance" not in old_kinds
+    assert "provenance" in hub.kinds
     content_free = {
-        kind for kind, spec in specs.items() if not spec.uses_legacy_content
+        name for name, spec in specs.items() if not spec.uses_legacy_content
     }
     assert len(content_free & hub.kinds) >= 2
     assert all(
-        not handler.spec.uses_legacy_content or isinstance(handler, MemoryHandler)
+        not handler.spec.uses_legacy_content or isinstance(handler, handler_cls)
         for handler in hub.handlers.values()
     )
     # Repeated accesses consume only the verdict cached at boot.
-    hub.handler_for("memory")
-    hub.handler_for("paper")
+    hub.handler_for(kind)
+    hub.handler_for(sorted(old_kinds)[0])
     probe.assert_called_once_with(store)
 
 
 @pytest.mark.db
-def test_empty_core_setting_never_constructs_the_old_memory_handler(
+@pytest.mark.parametrize("kind", CORE_KINDS)
+def test_empty_core_setting_never_constructs_the_old_handler(
     store: Store,
     content_db: psycopg.Connection[Any],
     monkeypatch: pytest.MonkeyPatch,
+    kind: str,
 ) -> None:
-    _prepare(monkeypatch, store, content_db, enabled="")
-    _ledger(content_db, complete=True)
-    old_constructor = Mock(side_effect=AssertionError("old memory constructed"))
-    monkeypatch.setattr(OldMemoryHandler, "__init__", old_constructor)
-    hub = _boot(store)
-    assert "memory" not in hub.handlers
-    assert hub.handler_for("memory") is None
-    assert not hub.verbs_for("memory")
-    assert hub.loadabilities["memory"] == Loadability("memory", False, REASON)
+    if kind_state(kind) == "declared":
+        check_declared(kind, store, content_db)
+        return
+    prepare_boot(monkeypatch, store, content_db, enabled="")
+    copied_ledger(content_db)
+    old_constructor = Mock(side_effect=AssertionError(f"old {kind} constructed"))
+    monkeypatch.setattr(legacy_handler(kind), "__init__", old_constructor)
+    hub = boot_hub(store)
+    assert kind not in hub.handlers
+    assert hub.handler_for(kind) is None
+    assert not hub.verbs_for(kind)
+    assert hub.loadabilities[kind] == Loadability(kind, False, NOT_ON_NEW_LAYOUT)
     old_constructor.assert_not_called()
 
 
 @pytest.mark.db
 @pytest.mark.parametrize("as_text", [False, True])
+@pytest.mark.parametrize("kind", CORE_KINDS)
 def test_bare_numeric_unavailable_kind_never_queries_frozen_tables(
     store: Store,
     content_db: psycopg.Connection[Any],
-    content: Content,
     monkeypatch: pytest.MonkeyPatch,
     as_text: bool,
+    kind: str,
 ) -> None:
-    register_type(content_db, type="todo", code="td")
-    row = content.put("todo", title="Unavailable task", text="Frozen content")
+    if kind_state(kind) == "declared":
+        check_declared(kind, store, content_db)
+        return
+    # ``kind`` is the unavailable one; its fixed partner is served.
+    row = seed_for(kind)(content_db)
     recording = RecordingConnection(content_db)
-    _prepare(monkeypatch, store, recording)
-    _ledger(content_db, complete=True)
-    hub = _boot(store)
-    runtime = PrecisRuntime(config=PrecisConfig(), hub=hub)
+    prepare_boot(monkeypatch, store, recording, enabled=partner_of(kind))
+    copied_ledger(content_db)
+    runtime = PrecisRuntime(config=PrecisConfig(), hub=boot_hub(store))
     recording.statements.clear()
     with revision_context(actor=ACTOR):
         body, failed = runtime.dispatch_with_status(
             "get", {"id": str(row.id) if as_text else row.id}
         )
-    assert failed and "todo" in body and REASON in body
+    assert failed and kind in body and NOT_ON_NEW_LAYOUT in body
     assert recording.statements
-    assert not any(
-        re.search(r"\b(?:refs|chunks)\b", statement, re.IGNORECASE)
-        for statement in recording.statements
-    ), recording.statements
+    assert_no_old_tables(recording.statements)
 
 
 @pytest.mark.db
+@pytest.mark.parametrize("kind", CORE_KINDS)
 def test_unqualified_get_and_search_use_core_and_disclose_unavailable_kinds(
     store: Store,
     content_db: psycopg.Connection[Any],
-    content: Content,
     monkeypatch: pytest.MonkeyPatch,
+    kind: str,
 ) -> None:
-    row = content.put("memory", title="Saffron", text="Saffron knowledge")
+    if kind_state(kind) == "declared":
+        check_declared(kind, store, content_db)
+        return
+    row = seed_for(kind)(content_db)
     recording = RecordingConnection(content_db)
-    _prepare(monkeypatch, store, recording)
-    _ledger(content_db, complete=True)
-    runtime = PrecisRuntime(config=PrecisConfig(), hub=_boot(store))
+    prepare_boot(monkeypatch, store, recording, enabled=kind)
+    copied_ledger(content_db)
+    runtime = PrecisRuntime(config=PrecisConfig(), hub=boot_hub(store))
     recording.statements.clear()
     with revision_context(actor=ACTOR):
         body, failed = runtime.dispatch_with_status("get", {"id": row.id})
-        assert not failed and "Saffron knowledge" in body
+        assert not failed and row.handle in body, body
         body, failed = runtime.dispatch_with_status(
-            "search", {"q": "saffron", "mode": "words"}
+            "search", {"q": seed_words(row), "mode": "words"}
         )
         assert not failed and row.handle in body
-        assert REASON in body
-    assert not any(
-        re.search(r"\b(?:refs|chunks)\b", statement, re.IGNORECASE)
-        for statement in recording.statements
-    ), recording.statements
+        assert NOT_ON_NEW_LAYOUT in body
+    assert_no_old_tables(recording.statements)
 
 
 @pytest.mark.db
-@pytest.mark.parametrize("enabled", ["memory", ""])
+@pytest.mark.parametrize("serving", [True, False], ids=["served", "none-served"])
+@pytest.mark.parametrize("kind", CORE_KINDS)
 def test_unavailable_explicit_and_coded_doors_cannot_use_frozen_tables(
     store: Store,
     content_db: psycopg.Connection[Any],
-    content: Content,
     monkeypatch: pytest.MonkeyPatch,
-    enabled: str,
+    kind: str,
+    serving: bool,
 ) -> None:
-    register_type(content_db, type="todo", code="td")
-    row = content.put("todo", title="Unavailable task", text="Frozen content")
+    if kind_state(kind) == "declared":
+        check_declared(kind, store, content_db)
+        return
+    # ``kind`` is unavailable; with ``serving`` its fixed partner is served,
+    # without it no core kind is.
+    served = partner_of(kind)
+    row = seed_for(kind)(content_db)
     recording = RecordingConnection(content_db)
-    _prepare(monkeypatch, store, recording, enabled=enabled)
-    _ledger(content_db, complete=True)
-    runtime = PrecisRuntime(config=PrecisConfig(), hub=_boot(store))
+    prepare_boot(monkeypatch, store, recording, enabled=served if serving else "")
+    copied_ledger(content_db)
+    runtime = PrecisRuntime(config=PrecisConfig(), hub=boot_hub(store))
     recording.statements.clear()
+    served_id = f"{code_of(served)}1"
     requests: list[tuple[str, dict[str, Any]]] = [
         ("get", {"id": row.id}),
         ("get", {"id": row.handle}),
-        ("get", {"kind": "todo", "id": row.id}),
-        ("get", {"kind": "td", "id": row.id}),
-        ("search", {"kind": "todo", "q": "frozen"}),
-        ("put", {"kind": "todo", "text": "A task"}),
-        ("edit", {"kind": "todo", "id": row.id, "text": {"$ref": "me1"}}),
+        ("get", {"kind": kind, "id": row.id}),
+        ("get", {"kind": code_of(kind), "id": row.id}),
+        ("search", {"kind": kind, "q": seed_words(row)}),
+        ("put", {"kind": kind, "text": "A record"}),
+        ("edit", {"kind": kind, "id": row.id, "text": {"$ref": served_id}}),
     ]
-    if not enabled:
+    if not serving:
         requests.extend(
             [
-                ("get", {"id": "me1"}),
-                ("get", {"kind": "memory", "id": "me1"}),
-                ("search", {"q": "frozen"}),
+                ("get", {"id": served_id}),
+                ("get", {"kind": served, "id": served_id}),
+                ("search", {"q": seed_words(row)}),
             ]
         )
     with revision_context(actor=ACTOR):
         for verb, arguments in requests:
             body, failed = runtime.dispatch_with_status(verb, arguments)
-            assert failed and REASON in body, (verb, arguments, body)
-    assert not any(
-        re.search(r"\b(?:refs|chunks)\b", statement, re.IGNORECASE)
-        for statement in recording.statements
-    ), recording.statements
+            assert failed and NOT_ON_NEW_LAYOUT in body, (verb, arguments, body)
+    assert_no_old_tables(recording.statements)
 
 
 @pytest.mark.db
+@pytest.mark.parametrize("kind", CORE_KINDS)
 def test_the_banner_names_each_unavailable_kind_once(
     store: Store,
     content_db: psycopg.Connection[Any],
     monkeypatch: pytest.MonkeyPatch,
+    kind: str,
 ) -> None:
-    _prepare(monkeypatch, store, content_db)
-    _ledger(content_db, complete=True)
-    hub = _boot(store)
+    if kind_state(kind) == "declared":
+        check_declared(kind, store, content_db)
+        return
+    prepare_boot(monkeypatch, store, content_db, enabled=kind)
+    copied_ledger(content_db)
+    hub = boot_hub(store)
     banner = format_unavailable(hub.loadabilities)
     assert banner.startswith("Kinds unavailable:")
-    for kind, verdict in hub.loadabilities.items():
+    for name, verdict in hub.loadabilities.items():
         if not verdict.loaded:
-            assert banner.count(f"{kind} ({verdict.reason})") == 1
+            assert banner.count(f"{name} ({verdict.reason})") == 1
 
 
 def test_undeclared_handler_storage_is_closed_after_a_copy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # About one undeclared plugin kind, not a core kind.
     monkeypatch.setenv("PRECIS_CORE_KINDS", "")
     spec = KindSpec(kind="external", title="External", description="A plugin")
     assert spec.uses_legacy_content
     assert gate(spec, disabled=frozenset(), copied_database=True) == Loadability(
-        "external", False, REASON
+        "external", False, NOT_ON_NEW_LAYOUT
     )
 
 
 def test_explicit_content_free_handler_passes_the_copied_gate() -> None:
+    # About one content-free plugin kind, not a core kind.
     spec = KindSpec(
         kind="external",
         title="External",
@@ -430,11 +429,12 @@ def test_explicit_content_free_handler_passes_the_copied_gate() -> None:
 def test_copied_namespace_exemptions_read_current_core_tags(
     monkeypatch: pytest.MonkeyPatch, tags: list[str], expected: bool
 ) -> None:
+    # About memory's DREAM namespace: the kind name is typed on purpose.
     monkeypatch.setenv("PRECIS_CORE_KINDS", "memory")
     store = Mock(spec=Store)
     store.get_ref.side_effect = AssertionError("frozen refs read")
     store.tags_for.side_effect = AssertionError("frozen tags read")
-    handler = Mock(spec=MemoryHandler)
+    handler = Mock(spec=registry.handler_class("memory"))
     handler.records.return_value = [
         SimpleNamespace(type="memory", tags=tags, retired_at=None)
     ]
@@ -450,6 +450,7 @@ def test_copied_namespace_exemptions_read_current_core_tags(
 def test_unselected_namespace_exemption_has_no_old_table_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # About memory's DREAM namespace: the kind name is typed on purpose.
     monkeypatch.setenv("PRECIS_CORE_KINDS", "")
     store = Mock(spec=Store)
     store.get_ref.side_effect = AssertionError("frozen refs read")
@@ -461,10 +462,11 @@ def test_unselected_namespace_exemption_has_no_old_table_fallback(
     store.tags_for.assert_not_called()
 
 
+@pytest.mark.parametrize("kind", CORE_KINDS)
 @pytest.mark.parametrize("role", ["builder", "generator", "triage"])
 @pytest.mark.parametrize("verb", ["put", "edit", "delete", "tag", "link"])
 def test_copied_slice_writes_refuse_before_mode_or_target_lookups(
-    monkeypatch: pytest.MonkeyPatch, role: str, verb: str
+    monkeypatch: pytest.MonkeyPatch, role: str, verb: str, kind: str
 ) -> None:
     store = Mock(spec=Store)
     store.get_ref.side_effect = AssertionError("frozen refs read")
@@ -477,7 +479,7 @@ def test_copied_slice_writes_refuse_before_mode_or_target_lookups(
     monkeypatch.setattr(principal, "slice_scope_verdict", verdict)
     with principal.bind(principal.for_slice("td42j7", role)):
         with pytest.raises(Denied):
-            principal.check(runtime, verb, {"kind": "memory", "id": "me1"})
+            principal.check(runtime, verb, {"kind": kind, "id": f"{code_of(kind)}1"})
     mode.assert_not_called()
     verdict.assert_not_called()
     store.get_ref.assert_not_called()
@@ -485,21 +487,24 @@ def test_copied_slice_writes_refuse_before_mode_or_target_lookups(
     store.fetch_refs_by_ids.assert_not_called()
 
 
+@pytest.mark.parametrize("kind", CORE_KINDS)
 @pytest.mark.parametrize("verb", ["get", "search"])
 def test_copied_slice_reads_do_not_need_old_scope_records(
-    monkeypatch: pytest.MonkeyPatch, verb: str
+    monkeypatch: pytest.MonkeyPatch, verb: str, kind: str
 ) -> None:
     mode = Mock(side_effect=AssertionError("scope mode read for a read verb"))
     monkeypatch.setattr(principal, "slice_scope_mode", mode)
     runtime = SimpleNamespace(hub=SimpleNamespace(copied_database=True), store=Mock())
     with principal.bind(principal.for_slice("td42j7", "triage")):
-        assert principal.check(runtime, verb, {"kind": "memory", "id": "me1"}) is None
+        arguments = {"kind": kind, "id": f"{code_of(kind)}1"}
+        assert principal.check(runtime, verb, arguments) is None
     mode.assert_not_called()
 
 
+@pytest.mark.parametrize("kind", CORE_KINDS)
 @pytest.mark.parametrize("boundary", ["server", "dispatch"])
 def test_copied_triage_boundaries_never_read_frozen_grant_links(
-    monkeypatch: pytest.MonkeyPatch, boundary: str
+    monkeypatch: pytest.MonkeyPatch, boundary: str, kind: str
 ) -> None:
     from mcp import types
 
@@ -513,7 +518,7 @@ def test_copied_triage_boundaries_never_read_frozen_grant_links(
     )
     lookup = Mock(side_effect=AssertionError("frozen grant links read"))
     monkeypatch.setattr(slice_reader_scope, "fixes_targets", lookup)
-    payload = {"kind": "memory", "text": "A claim"}
+    payload = {"kind": kind, "text": "A claim"}
     if boundary == "server":
         request = types.CallToolRequest(
             method="tools/call",
@@ -523,9 +528,9 @@ def test_copied_triage_boundaries_never_read_frozen_grant_links(
             server, "_request_calls", lambda request: [("put", payload)]
         )
         refused = server._slice_request_refusal(request, Mock())
-        assert refused is not None and REASON in refused
+        assert refused is not None and NOT_ON_NEW_LAYOUT in refused
     else:
-        with pytest.raises(Denied, match=REASON):
+        with pytest.raises(Denied, match=NOT_ON_NEW_LAYOUT):
             core._require_slice_grant_scope("put", payload, None)
     lookup.assert_not_called()
 
@@ -533,6 +538,7 @@ def test_copied_triage_boundaries_never_read_frozen_grant_links(
 def test_unqualified_tool_search_preserves_core_paging_and_modes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # About the unqualified tool route's paging and modes, not a core kind.
     from precis.tools import core
 
     runtime = PrecisRuntime(config=PrecisConfig(), hub=Hub(copied_database=True))
@@ -546,20 +552,34 @@ def test_unqualified_tool_search_preserves_core_paging_and_modes(
     )
 
 
+@pytest.mark.parametrize("kind", CORE_KINDS)
 def test_mixed_get_keeps_core_results_around_an_unavailable_kind(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory")
+    if kind_state(kind) == "declared":
+        # Nothing routes a request to it, so there is no mixed get to keep.
+        assert kind not in KINDS and old_handler(kind) is None
+        assert inventory.handler_kinds().get(kind) is None
+        return
+    # ``kind`` is served; its fixed partner is the unavailable one.
+    monkeypatch.setenv("PRECIS_CORE_KINDS", kind)
     pool = Mock()
     pool.connection.side_effect = AssertionError("unexpected database read")
-    handler = MemoryHandler(pool, actor=ACTOR)
+    handler = registry.handler_class(kind)(pool, actor=ACTOR)
     read = Mock(side_effect=lambda **kwargs: Response(body=f"Read {kwargs['id']}"))
     monkeypatch.setattr(handler, "get", read)
-    hub = Hub(copied_database=True, handlers={"memory": handler})
+    hub = Hub(copied_database=True, handlers={kind: handler})
     runtime = PrecisRuntime(config=PrecisConfig(), hub=hub)
-    body, failed = runtime.dispatch_with_status("get", {"id": ["me1", "td2", "me3"]})
+    served, unavailable = code_of(kind), code_of(partner_of(kind))
+    body, failed = runtime.dispatch_with_status(
+        "get", {"id": [f"{served}1", f"{unavailable}2", f"{served}3"]}
+    )
     assert not failed, body
-    assert body.index("Read me1") < body.index(REASON) < body.index("Read me3")
+    assert (
+        body.index(f"Read {served}1")
+        < body.index(NOT_ON_NEW_LAYOUT)
+        < body.index(f"Read {served}3")
+    )
     assert read.call_count == 2
     pool.connection.assert_not_called()
 
@@ -568,8 +588,9 @@ def test_mixed_get_keeps_core_results_around_an_unavailable_kind(
 def test_unported_source_search_never_expands_to_memory(
     monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
+    # About ``source`` and memory: the kind name is typed on purpose.
     monkeypatch.setenv("PRECIS_CORE_KINDS", "memory")
-    handler = MemoryHandler(Mock(), actor=ACTOR)
+    handler = registry.handler_class("memory")(Mock(), actor=ACTOR)
     search = Mock(side_effect=AssertionError("source search reached memory"))
     monkeypatch.setattr(handler, "search", search)
     runtime = PrecisRuntime(
@@ -577,12 +598,14 @@ def test_unported_source_search_never_expands_to_memory(
         hub=Hub(copied_database=True, handlers={"memory": handler}),
     )
     body, failed = runtime.dispatch_with_status("search", {"kind": kind, "q": "source"})
-    assert failed and "paper" in body and "finding" in body and REASON in body
+    assert failed and "paper" in body and "finding" in body
+    assert NOT_ON_NEW_LAYOUT in body
     search.assert_not_called()
 
 
+@pytest.mark.parametrize("kind", CORE_KINDS)
 def test_copied_transport_does_not_supply_old_store_to_run_or_role_probes(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     from precis.tools import core
 
@@ -598,6 +621,7 @@ def test_copied_transport_does_not_supply_old_store_to_run_or_role_probes(
     monkeypatch.setattr(
         runtime, "dispatch_with_status", Mock(return_value=("ok", False))
     )
-    assert core._dispatch_as_user("get", {"kind": "memory", "id": "me1"}) == "ok"
+    arguments = {"kind": kind, "id": f"{code_of(kind)}1"}
+    assert core._dispatch_as_user("get", arguments) == "ok"
     run_probe.assert_called_once_with(None, store=None)
     role_probe.assert_called_once_with(None, None, "get")

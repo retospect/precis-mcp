@@ -1,7 +1,6 @@
 """Result policy, independent of queue scheduling and storage declarations."""
 
 from dataclasses import dataclass
-from importlib import import_module
 
 from precis.utils.llm.router import Tier
 
@@ -52,13 +51,10 @@ TYPE_POLICIES = {
 
 def for_type(slug: str) -> DerivePolicy:
     """Prefer a registered handler's declaration, then the explicit skips."""
-    from precis.content import CORE_HANDLERS
+    from precis.content import registry
 
-    if slug in CORE_HANDLERS:
-        module, name = CORE_HANDLERS[slug]
-        handler = getattr(import_module(module), name)
-        policy: DerivePolicy = handler.derive_policy
-        return policy
+    if slug in registry.entries():
+        return registry.handler_class(slug).derive_policy
     return TYPE_POLICIES.get(
         slug, TYPE_POLICIES["card_*"] if slug.startswith("card_") else GENERIC
     )

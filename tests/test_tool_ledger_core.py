@@ -32,8 +32,8 @@ from mcp_dispatch_pg.registry import link_type_put
 import precis.content as api
 from precis import serve_ledger, tool_ledger
 from precis.config import PrecisConfig
-from precis.content.gripe import GripeHandler
-from precis.content.memory import MemoryHandler
+from precis.content.kinds.gripe import GripeHandler
+from precis.content.kinds.memory import MemoryHandler
 from precis.default_tags import parse
 from precis.dispatch import Hub, _try
 from precis.handlers.gripe import GripeHandler as OldGripeHandler

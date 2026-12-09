@@ -678,12 +678,12 @@ def test_the_copy_ledger_decides_on_a_real_database(
 ) -> None:
     """A copied database with the kind switch empty writes no alert row; an
     uncopied one with kinds on core still does (the old tables are live)."""
-    from tests.test_copied_database_gate import _ledger, _prepare
+    from precis.testing.content import copied_ledger, prepare_boot
 
     # A local patch, undone before the store fixture closes its real pool.
     with pytest.MonkeyPatch.context() as local:
-        _prepare(local, store, content_db, enabled=kinds)
-        _ledger(content_db, complete=complete)
+        prepare_boot(local, store, content_db, enabled=kinds)
+        copied_ledger(content_db, complete=complete)
         ref_id, is_new = alerts.raise_alert(
             store, source="probe", fingerprint="f", title="probe alert"
         )
@@ -703,9 +703,9 @@ def test_stood_down_on_reads_the_real_ledger_and_a_timeout(
     one is not, and a statement timeout answers what the caller asked for,
     leaving the caller's transaction usable."""
     from precis.port.runner import Runner
-    from tests.test_copied_database_gate import _ledger
+    from precis.testing.content import copied_ledger
 
-    _ledger(content_db, complete=complete)
+    copied_ledger(content_db, complete=complete)
     assert alerts.stood_down_on(content_db) is complete
     assert alerts.stood_down_on(content_db, unreadable=False) is complete
 

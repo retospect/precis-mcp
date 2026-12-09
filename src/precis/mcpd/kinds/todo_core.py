@@ -1,4 +1,4 @@
-"""Generated Content wrapper for precis.content.todo.TodoHandler.
+"""Generated Content wrapper for precis.content.kinds.todo.TodoHandler.
 
 Regenerate with scripts/gen_mcpd_wrappers.py --core --kind todo.
 """

@@ -15,7 +15,7 @@ from precis.errors import PrecisError
 from precis.utils.secret_scan import mask_secrets
 
 if TYPE_CHECKING:
-    from precis.content.gripe import GripeHandler as CoreGripe
+    from precis.content.kinds.gripe import GripeHandler as CoreGripe
     from precis.handlers.gripe import GripeHandler as LegacyGripe
 
 
@@ -40,7 +40,7 @@ def on_core(store: Any) -> bool:
 
 def _handler(store: Any) -> CoreGripe | LegacyGripe:
     if on_core(store):
-        from precis.content.gripe import GripeHandler as CoreGripe
+        from precis.content.kinds.gripe import GripeHandler as CoreGripe
         from precis.jobapi import WORKER_ACTOR
 
         return CoreGripe(store.pool, actor=WORKER_ACTOR)
@@ -72,7 +72,7 @@ def file_gripe(
     rel: str | None = None,
 ) -> int | None:
     """File a distinct gripe and return its ID, or None on refusal."""
-    from precis.content.gripe import GripeHandler as CoreGripe
+    from precis.content.kinds.gripe import GripeHandler as CoreGripe
     from precis.utils.handle_registry import try_format
 
     handler = _handler(store)
@@ -104,7 +104,7 @@ def _move(
     guard_old: bool = False,
 ) -> bool:
     """Move one gripe. The old layout checks ``only_from`` only with ``guard_old``."""
-    from precis.content.gripe import GripeHandler as CoreGripe
+    from precis.content.kinds.gripe import GripeHandler as CoreGripe
 
     try:
         if isinstance(handler, CoreGripe):

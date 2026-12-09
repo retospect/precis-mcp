@@ -17,14 +17,22 @@ from mcp_dispatch_pg import Content, Record
 
 import precis.content as api
 from precis.config import PrecisConfig
-from precis.content.gripe import GripeHandler
+from precis.content import registry
 from precis.content.handler import ConnectionSource
-from precis.content.memory import MemoryHandler
+from precis.content.kinds.gripe import GripeHandler
+from precis.content.kinds.memory import MemoryHandler
 from precis.dispatch import Hub
 from precis.errors import BadInput, Denied, Gone, NotFound, Unsupported, Upstream
 from precis.protocol import Response
 from precis.runtime import PrecisRuntime
-from precis.testing.content import ACTOR, data_counts, register_type, registry_rows
+from precis.store import Store
+from precis.testing.content import (
+    ACTOR,
+    check_core_kind,
+    data_counts,
+    register_type,
+    registry_rows,
+)
 
 
 @pytest.fixture
@@ -49,7 +57,15 @@ def test_gripe_is_only_declarations_and_has_no_legacy_storage_dependency() -> No
     assert GripeHandler.data_keys == frozenset()
     assert not GripeHandler.spec.uses_legacy_content
     assert "precis.store" not in inspect.getsource(GripeHandler)
-    assert api.CORE_HANDLERS["gripe"] == ("precis.content.gripe", "GripeHandler")
+    assert registry.handler_class("gripe") is GripeHandler
+    assert registry.entries()["gripe"].code == "gr"
+
+
+@pytest.mark.db
+def test_gripe_is_a_core_kind(
+    store: Store, content_db: psycopg.Connection[Any]
+) -> None:
+    check_core_kind("gripe", store, content_db)
 
 
 @pytest.mark.db

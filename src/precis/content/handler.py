@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict
@@ -100,6 +100,8 @@ class ContentHandler(Handler):
     derive_policy: ClassVar[DerivePolicy] = GENERIC
     code: ClassVar[str]
     data_keys: ClassVar[frozenset[str]] = frozenset()
+    #: Help text per ``data_keys`` entry, with its ``e.g.``; the wrapper generator reads it.
+    data_docs: ClassVar[Mapping[str, str]] = {}
     default_tags: ClassVar[tuple[str, ...]] = ()
     comment_type: ClassVar[str | None] = None
     log_puts: ClassVar[bool] = False

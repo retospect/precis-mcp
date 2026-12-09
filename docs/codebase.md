@@ -106,7 +106,10 @@ in `precis.testing.content`.
 edit doors through `Content`, with shared rendering at full, summary, keyword
 and fisheye levels. Kind subclasses declare their type and writable data keys;
 the caller supplies a connection pool and trusted request identity resolvers.
-`PRECIS_CORE_KINDS=memory` selects `precis.content.memory.MemoryHandler` at boot
+`precis.content.registry` finds the core kinds as the modules of
+`precis.content.kinds` and the `precis.content_kinds` entry points; no file
+lists them (`docs/conventions/kind-enablement.md`, "Core kinds are discovered").
+`PRECIS_CORE_KINDS=memory` selects `precis.content.kinds.memory.MemoryHandler` at boot
 and lazy sibling construction. On an uncopied database the default empty
 setting keeps the old handler. After a completed copy it leaves memory
 unavailable, and `KindSpec.uses_legacy_content` closes other old-table handlers.

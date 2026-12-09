@@ -31,14 +31,14 @@ from precis.mcpd.kinds.schema import Schema
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.store.revision_context import revision_context
-from precis.testing.content import ACTOR
-from precis.tools import core
-from tests.test_copied_database_gate import (
+from precis.testing.content import (
+    ACTOR,
     RecordingConnection,
-    _boot,
-    _ledger,
-    _prepare,
+    boot_hub,
+    copied_ledger,
+    prepare_boot,
 )
+from precis.tools import core
 
 pytestmark = pytest.mark.db
 
@@ -150,12 +150,12 @@ def copied(
 ) -> Iterator[Copied]:
     record = content.put("memory", title="Saffron", text="Saffron knowledge")
     recording = RecordingConnection(content_db)
-    _prepare(monkeypatch, store, recording, enabled="memory")
+    prepare_boot(monkeypatch, store, recording, enabled="memory")
     # A paper held on the old layout, in the transaction this test rolls back.
     paper = store.insert_ref(kind="paper", slug="held-2020", title="Held paper")
     store.insert_ref_identifiers(paper.id, [("doi", DOI, "test")])
-    _ledger(content_db, complete=True)
-    hub = _boot(store)
+    copied_ledger(content_db, complete=True)
+    hub = boot_hub(store)
     assert hub.copied_database
     runtime = PrecisRuntime(config=PrecisConfig(), hub=hub)
     monkeypatch.setattr(core, "_get_runtime", lambda: runtime)

@@ -23,7 +23,7 @@ from psycopg import sql
 import precis.content as api
 from precis.config import PrecisConfig
 from precis.content import stood_down
-from precis.content.memory import MemoryHandler
+from precis.content.kinds.memory import MemoryHandler
 from precis.dispatch import Hub, _try
 from precis.errors import BadInput, Unsupported
 from precis.handlers.memory import MemoryHandler as OldMemoryHandler

@@ -1,4 +1,4 @@
-"""Generated Content wrapper for precis.content.alert.AlertHandler.
+"""Generated Content wrapper for precis.content.kinds.alert.AlertHandler.
 
 Regenerate with scripts/gen_mcpd_wrappers.py --core --kind alert.
 """

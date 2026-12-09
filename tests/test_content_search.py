@@ -18,7 +18,7 @@ from mcp_dispatch_pg import Content, Record
 import precis.content as api
 from precis.content._search import FAN_OUT_ONLY
 from precis.content.handler import ConnectionSource
-from precis.content.memory import MemoryHandler
+from precis.content.kinds.memory import MemoryHandler
 from precis.errors import BadInput, Unsupported
 from precis.testing.content import (
     ACTOR,

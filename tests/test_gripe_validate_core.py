@@ -15,7 +15,6 @@ from contextlib import nullcontext
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
 
 import psycopg
 import pytest
@@ -27,7 +26,15 @@ from precis import settings as psettings
 from precis.cli import gripe as cli_gripe
 from precis.plans import gates
 from precis.store import Store
-from precis.testing.content import ACTOR, register_type, registry_rows, seed_age
+from precis.testing.content import (
+    ACTOR,
+    OLD_TABLES,
+    forbid_old_doors,
+    old_tables_renamed,
+    register_type,
+    registry_rows,
+    seed_age,
+)
 from precis.testing.jobrun import seed_actor
 from precis.todocore import comments, read, status
 from precis.utils import gripe_ops
@@ -35,35 +42,8 @@ from precis.workers.job_types import gripe_validate as gv
 
 HEAD = "a" * 40
 LANDED = ["b" * 40]
-#: The old content tables, renamed away for each test's transaction.
-OLD_TABLES = ("refs", "ref_tags", "tags", "chunks", "links")
 
 pytestmark = pytest.mark.db
-
-
-def _forbid_old(store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in (
-        "tx",
-        "get_ref",
-        "insert_ref",
-        "stamp_ref_meta",
-        "retire_ref",
-        "add_tag",
-        "remove_tag",
-        "add_link",
-        "tags_for",
-    ):
-        monkeypatch.setattr(
-            store, name, Mock(side_effect=AssertionError(f"old store call {name}"))
-        )
-    monkeypatch.setattr(
-        store,
-        "chunks",
-        SimpleNamespace(
-            insert_chunks=Mock(side_effect=AssertionError("old chunks")),
-            list_chunks_for_ref=Mock(side_effect=AssertionError("old chunks")),
-        ),
-    )
 
 
 @pytest.fixture
@@ -94,10 +74,8 @@ def content(
     monkeypatch.setenv("PRECIS_CORE_KINDS", "memory,todo,gripe")
     monkeypatch.setattr(read, "reader", lambda conn: Content(conn, actor=ACTOR))
     monkeypatch.setattr(store.pool, "connection", lambda: nullcontext(content_db))
-    _forbid_old(store, monkeypatch)
-    content_db.execute("SET LOCAL lock_timeout = '5s'")
-    for table in OLD_TABLES:
-        content_db.execute(f"ALTER TABLE public.{table} RENAME TO {table}_frozen_test")
+    forbid_old_doors(store, monkeypatch)
+    old_tables_renamed(content_db)
     return Content(content_db, actor=ACTOR)
 
 
@@ -129,7 +107,7 @@ def _todos(content: Content) -> list[Record]:
 def test_worker_filing_is_visible_through_gripe_doors(
     store: Store, content: Content
 ) -> None:
-    from precis.content.gripe import GripeHandler
+    from precis.content.kinds.gripe import GripeHandler
 
     previous = _gripe(content, "done")
     gid = gripe_ops.file_gripe(

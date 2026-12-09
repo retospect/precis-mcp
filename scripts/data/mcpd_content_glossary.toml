@@ -1,4 +1,6 @@
 # Shared Content door semantics; signatures and finite choices live in the handler.
+# A kind's own data keys are documented on its handler (ContentHandler.data_docs),
+# never here: a kind adds no line to this file.
 [common]
 id = 'Existing record handle or numeric id; get/tag also accept ordered lists, e.g. "me12".'
 view = 'Projection to render; omit for the door default, e.g. "summary".'
@@ -9,12 +11,6 @@ meta = 'Writable kind data object; use meta or data, with no duplicate flat keys
 data = 'Alias for meta; copied historical keys survive edits, e.g. {"hook": "Start here"}.'
 rel = 'Alias for relation on link; initial relation on put defaults to related-to, e.g. "cites".'
 mode = 'Operation spelling, e.g. "replace".'
-hook = 'Stored index hook; any JSON value, with no one-line validation, e.g. "Start here".'
-type = 'Stored data type; any JSON value, with no legacy enum validation, e.g. "reference".'
-expires = 'Stored expiry value; no duration normalization or expiry policy, e.g. "2027-01-01T00:00:00Z".'
-order = 'Stored ordering data; any JSON value, e.g. 1.'
-rule = 'Stored argument rule; any JSON value, e.g. "The cited source supports the claim".'
-warrant = 'Stored argument warrant; any JSON value, e.g. "The conditions match".'
 remove = 'Whether to remove this edge; omitted means add, e.g. false.'
 
 [get]

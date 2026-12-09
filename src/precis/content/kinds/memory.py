@@ -5,6 +5,7 @@ the existing user-editable fields, leaving other copied keys intact on edit.
 Stored summaries and keyword terms use the base renderers at every distance.
 """
 
+from collections.abc import Mapping
 from typing import ClassVar
 
 from mcp_dispatch_pg import Record
@@ -26,6 +27,28 @@ class MemoryHandler(ContentHandler):
     data_keys: ClassVar[frozenset[str]] = frozenset(
         {"hook", "type", "expires", "order", "rule", "warrant"}
     )
+    data_docs: ClassVar[Mapping[str, str]] = {
+        "hook": (
+            "Stored index hook; any JSON value, with no one-line validation, "
+            'e.g. "Start here".'
+        ),
+        "type": (
+            "Stored data type; any JSON value, with no legacy enum validation, "
+            'e.g. "reference".'
+        ),
+        "expires": (
+            "Stored expiry value; no duration normalization or expiry policy, "
+            'e.g. "2027-01-01T00:00:00Z".'
+        ),
+        "order": "Stored ordering data; any JSON value, e.g. 1.",
+        "rule": (
+            "Stored argument rule; any JSON value, "
+            'e.g. "The cited source supports the claim".'
+        ),
+        "warrant": (
+            'Stored argument warrant; any JSON value, e.g. "The conditions match".'
+        ),
+    }
     spec = KindSpec(
         kind="memory",
         uses_legacy_content=False,

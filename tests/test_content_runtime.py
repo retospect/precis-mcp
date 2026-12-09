@@ -17,7 +17,7 @@ import precis.content as api
 import precis.dispatch as registry
 from precis.config import PrecisConfig
 from precis.content.handler import ConnectionSource
-from precis.content.memory import MemoryHandler
+from precis.content.kinds.memory import MemoryHandler
 from precis.default_tags import parse
 from precis.dispatch import Hub, _try, boot
 from precis.errors import BadInput

@@ -56,7 +56,7 @@ chunk_keywords workers skip them and they never reach semantic search.
 **Three layouts.** When ``alert`` is selected for core content
 (``PRECIS_CORE_KINDS``, :func:`on_core`) every function here reads and
 writes alert records through Content as the system actor; the record layout
-and its deduplication name are declared in :mod:`precis.content.alert`.
+and its deduplication name are declared in :mod:`precis.content.kinds.alert`.
 Otherwise a copied database stands the producer down (:func:`stood_down`,
 an in-process ledger and logs), and an uncopied one uses the old tables.
 The ops message queue writes the ``message`` kind, which has no core
@@ -137,7 +137,7 @@ def _norm_severity(sev: str) -> str:
 # ── stood down: the database was copied to the new layout ──────────
 #
 # The ``alert`` kind lives in the old ``refs`` / ``ref_tags`` tables and has
-# no core implementation (``precis.content.CORE_HANDLERS``). The kind gate
+# no core implementation (``precis.content.registry.entries``). The kind gate
 # (``precis.kind_gate.gate``) closes such a kind once the copy ledger says
 # the database was copied, whatever ``PRECIS_CORE_KINDS`` holds: from then on
 # those tables are frozen and every write here would raise, so a health pass
@@ -329,7 +329,7 @@ def _ledger_resolve(store: Any, source: str, live: set[str]) -> int:
 # ── on core: alert records through Content ─────────────────────────
 #
 # Selected by ``PRECIS_CORE_KINDS``. The layout (data, tags, state and the
-# deduplication name) is declared in :mod:`precis.content.alert`. Every
+# deduplication name) is declared in :mod:`precis.content.kinds.alert`. Every
 # write runs as the system actor in one borrowed transaction, without an
 # embedder: alerts are not embedded, and a health pass must not wait on the
 # embedding service. Copied open alerts carry no name; the first raise or
@@ -364,7 +364,7 @@ def _core(store: Any) -> Iterator[Content]:
 
 
 def _type() -> str:
-    from precis.content.alert import AlertHandler
+    from precis.content.kinds.alert import AlertHandler
 
     return AlertHandler.type
 
@@ -400,7 +400,7 @@ def _time(value: Any) -> datetime | None:
 
 def _seen(row: Record) -> tuple[int, datetime]:
     """Sightings and the last written one; a copied alert's come from data."""
-    from precis.content.alert import SEEN
+    from precis.content.kinds.alert import SEEN
 
     seen = row.state.get(SEEN)
     if isinstance(seen, dict):
@@ -425,7 +425,7 @@ def _seen_since(cutoff: datetime, row: Record) -> bool:
 
 
 def _acked_until(row: Record) -> datetime | None:
-    from precis.content.alert import ACKED
+    from precis.content.kinds.alert import ACKED
 
     acked = row.state.get(ACKED)
     if isinstance(acked, dict):
@@ -434,7 +434,7 @@ def _acked_until(row: Record) -> datetime | None:
 
 
 def _resolved_at(row: Record) -> datetime | None:
-    from precis.content.alert import RESOLVED
+    from precis.content.kinds.alert import RESOLVED
 
     resolved = row.state.get(RESOLVED)
     if isinstance(resolved, dict):
@@ -464,7 +464,7 @@ def _of(rows: Iterable[Record], source: str, fingerprint: str) -> list[Record]:
 
 def _named(content: Content, source: str, fingerprint: str) -> Record | None:
     """The record holding the condition's name, open or not."""
-    from precis.content.alert import NAME_SCHEME
+    from precis.content.kinds.alert import NAME_SCHEME
 
     handle = f"{NAME_SCHEME}:{_name_value(source, fingerprint)}"
     rows = content.get(handle, follow=False)
@@ -486,7 +486,7 @@ def _open_core(content: Content, source: str, fingerprint: str) -> Record | None
 
 def _release_name(content: Content, row: Record) -> None:
     """Take the condition's name off ``row`` if it holds it."""
-    from precis.content.alert import NAME_SCHEME
+    from precis.content.kinds.alert import NAME_SCHEME
 
     data = _data(row)
     source, fingerprint = data.get("alert_source"), data.get("fingerprint")
@@ -521,7 +521,7 @@ def _flip_core(
     longer open or ``unless`` holds for the fresh record (a sighting that
     landed after the caller's scan).
     """
-    from precis.content.alert import RESOLVED
+    from precis.content.kinds.alert import RESOLVED
 
     fresh = _locked(content, row.id)
     if fresh is None or not _is_open(fresh) or (unless is not None and unless(fresh)):
@@ -560,7 +560,7 @@ def _ack_core(
     content: Content, alert_id: int, *, until: datetime, acked_by: str
 ) -> bool:
     """Silence one open alert until ``until`` (in the past: unsilence)."""
-    from precis.content.alert import ACKED
+    from precis.content.kinds.alert import ACKED
 
     fresh = _locked(content, alert_id)
     if fresh is None or not _is_open(fresh):
@@ -578,7 +578,7 @@ def _reopen_core(content: Content, alert_id: int) -> bool:
     condition came back as that alert after this one was resolved. Returns
     False when the record is not a resolved alert.
     """
-    from precis.content.alert import NAME_SCHEME, RESOLVED
+    from precis.content.kinds.alert import NAME_SCHEME, RESOLVED
 
     fresh = _locked(content, alert_id)
     if fresh is None or fresh.retired_at is not None or _is_open(fresh):
@@ -638,7 +638,7 @@ def _refresh_core(
     A change of title, detail, severity or stored data edits the record; a
     sighting alone only moves its state, so the record's hash stays.
     """
-    from precis.content.alert import SEEN
+    from precis.content.kinds.alert import SEEN
 
     count, at = _seen(row)
     now = datetime.now(UTC)
@@ -690,7 +690,7 @@ def _raise_core(
     agent doors) is taken over under that record's lock, so a concurrent
     raise waits and then finds the new alert.
     """
-    from precis.content.alert import NAME_SCHEME, SEEN
+    from precis.content.kinds.alert import NAME_SCHEME, SEEN
 
     value = _name_value(source, fingerprint)
     with _core(store) as content:
@@ -2257,7 +2257,7 @@ def _keep_page(incident: _Incident, page: dict[str, str]) -> bool:
     """Keep ``page`` pending on the incident. False when it cannot be kept."""
     try:
         if incident.layout == "core":
-            from precis.content.alert import PAGE
+            from precis.content.kinds.alert import PAGE
 
             if incident.alert_id is None:
                 return False
@@ -2300,7 +2300,7 @@ def _deliver_core(store: Any, alert_id: int) -> bool:
     Returns whether the page was delivered by this call. A record another
     transaction holds is skipped: its holder is delivering or refreshing.
     """
-    from precis.content.alert import PAGE
+    from precis.content.kinds.alert import PAGE
 
     with _core(store) as content:
         if not content.lock([alert_id]):

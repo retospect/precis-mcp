@@ -17,7 +17,7 @@ from importlib.metadata import entry_points
 from typing import Any, Literal, get_args, get_origin, get_type_hints
 
 import precis.handlers
-from precis.content import CORE_HANDLERS
+from precis.content import registry
 from precis.content._search import _Query
 from precis.content.handler import ContentHandler
 from precis.dispatch import PLUGIN_GROUP
@@ -206,19 +206,23 @@ def wrapper_handlers() -> dict[str, type[Handler]]:
     }
 
 
-def content_handlers() -> dict[str, type[ContentHandler]]:
+def content_kinds() -> frozenset[str]:
+    """The names of the registered Content kinds; imports none of them."""
+    return frozenset(registry.entries())
+
+
+def content_handlers(
+    kinds: Iterable[str] | None = None,
+) -> dict[str, type[ContentHandler]]:
     """Discover every registered Content class, regardless of the live switch.
 
     Both layouts need wrappers in the tree before an installation opts in.
     Keep the legacy inventory separate so its parity remains unchanged.
+    ``kinds`` imports those kinds only: work on one kind must not depend on
+    every other kind's module importing.
     """
-    found = {}
-    for kind, (module, name) in sorted(CORE_HANDLERS.items()):
-        cls = getattr(importlib.import_module(module), name)
-        if not issubclass(cls, ContentHandler) or cls.spec.kind != kind:
-            raise ValueError(f"{kind}: CORE_HANDLERS must name its ContentHandler")
-        found[kind] = cls
-    return found
+    names = registry.entries() if kinds is None else kinds
+    return {kind: registry.handler_class(kind) for kind in names}
 
 
 def supported_verbs(cls: type[Handler]) -> tuple[str, ...]:

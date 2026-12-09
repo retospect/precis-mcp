@@ -1,4 +1,4 @@
-"""Generated Content wrapper for precis.content.gripe.GripeHandler.
+"""Generated Content wrapper for precis.content.kinds.gripe.GripeHandler.
 
 Regenerate with scripts/gen_mcpd_wrappers.py --core --kind gripe.
 """

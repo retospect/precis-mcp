@@ -559,9 +559,30 @@ def _registry_write_permitted(store: Store, *, process: str) -> bool:
     return not _fleet_db(store)
 
 
+def _gate_spec(spec: Any) -> Any:
+    """The spec the kind gate reads: the core handler's, where one is selected.
+
+    Boot still lists a kind by its old handler class. Once the switch selects
+    the kind's core handler, that old class is never constructed, so its
+    ``requires_env`` and ``requires_secret`` say nothing about what will run:
+    an old class's missing key would dark a core kind that needs none, and a
+    core kind's own requirement would go unchecked. A core handler that cannot
+    be imported keeps the old spec here; construction then reports the import.
+    """
+    from precis.content import core_kind_for, registry
+
+    kind = core_kind_for(getattr(spec, "kind", None))
+    if kind is None:
+        return spec
+    try:
+        return registry.handler_class(kind).spec
+    except ImportError:
+        return spec
+
+
 def _construct_handler(cls: Callable[..., Any], *, hub: Hub, **kw: Any) -> Any:
     """Compose either storage implementation for eager and lazy construction."""
-    from precis.content import CORE_HANDLERS, core_kind_for
+    from precis.content import core_kind_for, registry
 
     spec = getattr(cls, "spec", None)
     kind = core_kind_for(spec.kind if spec is not None else None)
@@ -586,8 +607,7 @@ def _construct_handler(cls: Callable[..., Any], *, hub: Hub, **kw: Any) -> Any:
         user = store.get_web_user(login) if login is not None else None
         return actor_for(user.abbrev) if user is not None else None
 
-    module, name = CORE_HANDLERS[kind]
-    content_cls = getattr(importlib.import_module(module), name)
+    content_cls = registry.handler_class(kind)
     inst = content_cls(store.pool, actor=request_actor, viewer=viewer, groups=None)
     inst.hub = hub
     return inst
@@ -658,7 +678,7 @@ def _try(
     spec = getattr(cls, "spec", None)
     if spec is not None:
         verdict = gate(
-            spec,
+            _gate_spec(spec),
             disabled=disabled,
             reasons=reasons,
             copied_database=hub.copied_database,
@@ -828,7 +848,7 @@ def _load_plugins(
             spec = KindSpec(kind=name, title=name, description="")
         if spec is not None:
             verdict = gate(
-                spec,
+                _gate_spec(spec),
                 disabled=disabled,
                 reasons=reasons,
                 copied_database=hub.copied_database,

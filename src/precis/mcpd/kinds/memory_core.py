@@ -1,4 +1,4 @@
-"""Generated Content wrapper for precis.content.memory.MemoryHandler.
+"""Generated Content wrapper for precis.content.kinds.memory.MemoryHandler.
 
 Regenerate with scripts/gen_mcpd_wrappers.py --core --kind memory.
 """

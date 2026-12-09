@@ -595,6 +595,17 @@ pathway = "precis_pathway.cli:COMMANDS"
 #   pcb = "precis_pcb.mcpd:Pcb"
 [project.entry-points."precis.mcpd_kinds"]
 
+# Core kinds (records stored through precis.content) that ship in a plugin:
+# `{kind} = "pkg.mod:Class"`, the class a `ContentHandler` subclass whose
+# `spec.kind` is the entry name. Read by `precis.content.registry.entries()`.
+# A built-in kind (a module of `precis.content.kinds`) needs no line here or
+# anywhere else: its module is found. A built-in wins a clash on the kind or
+# the code; a plugin that fails to load is logged and skipped. Example entry
+# in a plugin's pyproject:
+#   [project.entry-points."precis.content_kinds"]
+#   pcb = "precis_pcb.content:PcbHandler"
+[project.entry-points."precis.content_kinds"]
+
 # Web routes of a plugin: `{name} = "pkg.mod:register"`, where
 # `register(app)` receives the FastAPI app once, after the core routers, and
 # adds routers, template directories, Jinja filters and static directories

@@ -16,11 +16,13 @@ from mcp_dispatch_pg import Content
 
 import precis.content as api
 from precis.content.handler import ConnectionSource
-from precis.content.memory import MemoryHandler
+from precis.content.kinds.memory import MemoryHandler
 from precis.errors import BadInput, Conflict, Gone, NotFound, Upstream
+from precis.store import Store
 from precis.testing.content import (
     ACTOR,
     attention_reads,
+    check_core_kind,
     data_counts,
     seed_presentation,
 )
@@ -47,6 +49,16 @@ def test_memory_declares_only_the_existing_writable_data_keys() -> None:
         "warrant",
     }
     assert not {"get", "put", "edit", "eye"} & MemoryHandler.__dict__.keys()
+    # Each writable key carries its own help text; none lives in a shared file.
+    assert MemoryHandler.data_docs.keys() == MemoryHandler.data_keys
+    assert all("e.g." in text for text in MemoryHandler.data_docs.values())
+
+
+@pytest.mark.db
+def test_memory_is_a_core_kind(
+    store: Store, content_db: psycopg.Connection[Any]
+) -> None:
+    check_core_kind("memory", store, content_db)
 
 
 def test_a_refused_data_key_names_the_key() -> None:
@@ -340,4 +352,6 @@ def test_a_failed_embedder_leaves_no_record(
 def test_the_new_handler_is_not_registered_with_runtime_dispatch() -> None:
     from precis.runtime import factory
 
-    assert "precis.content.memory" not in inspect.getsource(factory)
+    source = inspect.getsource(factory)
+    assert "precis.content.kinds" not in source
+    assert "precis.content.memory" not in source

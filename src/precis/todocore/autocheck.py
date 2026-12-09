@@ -63,7 +63,7 @@ def candidates(
     # A todo with no STATUS tag is open (``status_or_open``), so the read is
     # by exclusion: every live todo except the terminal ones, then the status
     # test in Python.
-    from precis.content.todo import TodoHandler
+    from precis.content.kinds.todo import TodoHandler
 
     closed = [f"STATUS:{s}" for s in TodoHandler.terminal_statuses if s not in statuses]
     offset = 0
@@ -120,7 +120,7 @@ def _release_claims(content: Content, row: Record, to: str) -> None:
     The kind's declared rule (``TodoHandler.release_statuses`` and
     ``release_namespaces``): done and won't-do release, auto-timeout does not.
     """
-    from precis.content.todo import TodoHandler
+    from precis.content.kinds.todo import TodoHandler
 
     if to not in TodoHandler.release_statuses:
         return

@@ -15,16 +15,23 @@ from mcp_dispatch_pg import Content, Record
 
 import precis.content as api
 from precis.config import PrecisConfig
-from precis.content.gripe import GripeHandler
+from precis.content import registry
 from precis.content.handler import ConnectionSource, ContentHandler
-from precis.content.memory import MemoryHandler
-from precis.content.todo import TodoHandler
+from precis.content.kinds.gripe import GripeHandler
+from precis.content.kinds.memory import MemoryHandler
+from precis.content.kinds.todo import TodoHandler
 from precis.derive.policy import GENERIC, for_type
 from precis.dispatch import Hub, _construct_handler
 from precis.errors import BadInput
 from precis.protocol import Response
 from precis.runtime import PrecisRuntime
-from precis.testing.content import ACTOR, register_type, registry_rows
+from precis.store import Store
+from precis.testing.content import (
+    ACTOR,
+    check_core_kind,
+    register_type,
+    registry_rows,
+)
 from precis.todo import TERMINAL_TODO_STATUSES
 from precis.todocore import read
 
@@ -56,11 +63,17 @@ def test_todo_is_only_declarations_and_selectable_on_core(
     assert not TodoHandler.log_puts and not TodoHandler.spec.uses_legacy_content
     assert TodoHandler.owns_under
     assert "precis.store" not in inspect.getsource(TodoHandler)
-    assert api.CORE_HANDLERS["todo"] == ("precis.content.todo", "TodoHandler")
+    assert registry.handler_class("todo") is TodoHandler
+    assert registry.entries()["todo"].code == "td"
     assert for_type("todo") is GENERIC
     monkeypatch.setenv("PRECIS_CORE_KINDS", "todo")
     assert read.on_core("todo")
     assert api.core_kind_for(None, "td1") == "todo"
+
+
+@pytest.mark.db
+def test_todo_is_a_core_kind(store: Store, content_db: psycopg.Connection[Any]) -> None:
+    check_core_kind("todo", store, content_db)
 
 
 def test_handler_construction_selects_todo_without_opening_legacy_storage(

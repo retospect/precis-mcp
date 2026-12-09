@@ -148,6 +148,80 @@ kind in `Kinds unavailable:`. Lazy construction uses the same boot verdict.
 Untyped reads and searches use selected core handlers and refuse unavailable
 kinds before legacy address, facet or search resolution.
 
+## Core kinds are discovered
+
+`precis.content.registry.entries()` is the one list of core kinds, and no
+file holds it: a kind exists because its module exists. A built-in core kind
+is a module of `precis.content.kinds`; a kind in another distribution names
+its class in the `precis.content_kinds` entry-point group. `PRECIS_CORE_KINDS`
+still decides which of them an installation serves, and a name in it that no
+kind declares stops the boot.
+
+A core kind is three new files, and a fourth when it removes statements on
+the old tables. It edits no shared file.
+
+| File | Content |
+|---|---|
+| `src/precis/content/kinds/<kind>.py` | One `ContentHandler` subclass: `type`, `code`, `spec` (`uses_legacy_content=False`) and declarations only (`data_keys`, `data_docs`, `default_tags`, `comment_type`, `terminal_statuses`, `release_*`, `owns_under`, `log_puts`, `derive_policy`, the render hooks). |
+| `src/precis/mcpd/kinds/<kind>_core.py` | Generated: `uv run python scripts/gen_mcpd_wrappers.py --core --kind <kind>`. |
+| `tests/test_content_<kind>.py` | `check_core_kind("<kind>", store, content_db)` from `precis.testing.content` in a `db` test, then the kind's own behaviour inside `served_copied(...)`. Where a record of the kind is not a plain titled text, also a module-level `seed(connection) -> Record`: the shared tests put that kind's records only through it. |
+| `tests/content_sql_baseline.d/<kind>.json` | Only when the port removes statements on the old tables. Written by `uv run python -m tests.test_content_sql_ratchet --delta <kind>`; never by hand. |
+
+A kind is in one of two states, and `check_core_kind` returns which:
+
+- **served**: a port of a kind that boot already lists by its old handler
+  and `precis.mcpd.kinds.KINDS` by its old wrapper. Once `PRECIS_CORE_KINDS`
+  names it, boot builds the core handler and the host registers the core
+  wrapper. The check proves it on a copied database with the old layout
+  closed from the boot on.
+- **declared**: a brand-new kind, with no old handler and no old wrapper.
+  It is registered, its wrapper is generated and checked, and it breaks no
+  other kind's test; nothing routes a request to it until boot and the
+  wrapper table read the registry. Its test passes
+  `check_core_kind("<kind>", store, content_db, expect="declared")`; without
+  `expect` the check fails and says which of the two listings is missing.
+
+Rules the registry and the kit hold:
+
+- The module name is the kind (`-` becomes `_`). `code` and `spec.kind` are
+  string literals in the class body (`kind=type` is read too), `spec` is a
+  `KindSpec(...)` call, and the class names its base: `ContentHandler` or a
+  shared base, brought in with `from ... import`. The registry reads all of
+  that from source, so asking which kinds exist imports no handler. What the
+  source does not prove is imported and checked on the class, and a shared
+  test fails so the cost is seen.
+- The module holds exactly one `ContentHandler` subclass with a `spec`. A
+  helper module that is not a kind starts with `_`.
+- Help text for a kind's own data keys is `data_docs` on the handler, each
+  with its `e.g.`. `scripts/data/mcpd_content_glossary.toml` holds the shared
+  door arguments only.
+- The kind module and the modules of its bases import nothing from
+  `precis.store`. The imports are read, so a docstring may name it.
+- A data key may have any name, also one a retired call argument had
+  (`reason`, `extent`); the ban on those names is about call arguments.
+- The gate reads `requires_env`, `requires_secret` and `requires_setting`
+  from the core handler's `spec` once the switch selects the kind, not from
+  the old class boot lists it by.
+- A kind module that cannot be read, or that claims a kind or a code another
+  module claims, is left out and named by `precis.content.registry.broken()`.
+  The other kinds keep working; a switch that names the kind left out stops
+  the boot, and `tests/test_content_registry.py` fails on it by name.
+- A port that removes statements on the old tables never edits
+  `tests/content_sql_baseline.json`: it records the fall in its delta file
+  (the fourth file above). The release owner folds the deltas in with
+  `--fold` at landing. A fold that was interrupted leaves
+  `tests/content_sql_baseline.folding`; running `--fold` again finishes it.
+  `--write` refuses while any delta file exists, so it cannot erase one.
+- Shared tests (`tests/test_mcpd_wrapper_core.py`,
+  `tests/test_copied_database_gate.py`) run every registered kind. A case
+  whose id names a kind depends on that kind and on a fixed partner only, so
+  a failure there is that kind's own. A port that fails one tells the
+  coordinator; it does not edit the file.
+
+Type rows are not declared beside the kind yet: a port that needs a type-row
+change says so and waits; it adds no numbered file to
+`src/precis/content/migrations/`.
+
 ## References
 
 - `src/precis/kind_gate.py` — `parse_disabled`, `Loadability`,

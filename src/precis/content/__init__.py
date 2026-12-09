@@ -18,7 +18,9 @@ connection transaction. Kinds declare data keys and rendering only; scoped
 identity resolvers come from the caller so this layer does not depend on the
 legacy store's attribution machinery. PRECIS_CORE_KINDS opts individual kinds
 into runtime dispatch; an empty setting preserves the legacy handlers. Boot
-and lazy sibling construction share the registry below. Core calls bypass
+and lazy sibling construction share precis.content.registry, which finds the
+core kinds as the modules of precis.content.kinds and the entry points of
+precis.content_kinds; no list of them exists here. Core calls bypass
 legacy address resolution, argument aliases and ref side effects because
 Content owns their handles, attention and history. Account identity resolves
 before borrowing the content connection, avoiding nested pool checkouts.
@@ -88,6 +90,7 @@ from mcp_dispatch_pg import Content, Module
 from psycopg import Connection
 
 from precis.config import load_config
+from precis.content import registry
 from precis.embedder import (
     Embedder,
     EmbedderUnavailable,
@@ -97,22 +100,20 @@ from precis.embedder import (
 
 MODULE = Module("precis_content", files(__package__).joinpath("migrations"))
 
-CORE_HANDLERS = {
-    "memory": ("precis.content.memory", "MemoryHandler"),
-    "gripe": ("precis.content.gripe", "GripeHandler"),
-    "todo": ("precis.content.todo", "TodoHandler"),
-    "alert": ("precis.content.alert", "AlertHandler"),
-}
-
 
 def core_kinds() -> frozenset[str]:
-    """Read and validate the explicit per-kind storage switch."""
+    """Read and validate the explicit per-kind storage switch.
+
+    A name with no registered core kind raises, at boot and on every request:
+    a typo must not silently serve the old layout.
+    """
     kinds = frozenset(
         value.strip()
         for value in os.environ.get("PRECIS_CORE_KINDS", "").split(",")
         if value.strip()
     )
-    unknown = kinds - CORE_HANDLERS.keys()
+    # An empty switch asks nothing of the registry, so it is never scanned.
+    unknown = kinds - registry.entries().keys() if kinds else kinds
     if unknown:
         raise ValueError(
             f"No content handler for core kind(s): {', '.join(sorted(unknown))}"

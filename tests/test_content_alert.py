@@ -5,7 +5,7 @@ With ``alert`` selected (``PRECIS_CORE_KINDS``) the producer in
 the old store doors or the old tables: each Store door fails the test, and
 the old content tables are renamed away for the test's transaction, so raw
 SQL on them fails too. The agent surface is the core kind
-:class:`precis.content.alert.AlertHandler`.
+:class:`precis.content.kinds.alert.AlertHandler`.
 """
 
 from __future__ import annotations
@@ -30,8 +30,16 @@ from mcp_dispatch_pg.registry import link_type_put
 import precis.content as api
 from precis import alert_ids, alerts
 from precis.config import PrecisConfig
-from precis.content.alert import ACKED, NAME_SCHEME, PAGE, RESOLVED, SEEN, AlertHandler
+from precis.content import registry
 from precis.content.handler import ConnectionSource
+from precis.content.kinds.alert import (
+    ACKED,
+    NAME_SCHEME,
+    PAGE,
+    RESOLVED,
+    SEEN,
+    AlertHandler,
+)
 from precis.dispatch import Hub
 from precis.runtime import PrecisRuntime
 from precis.store import Store
@@ -566,7 +574,8 @@ def test_the_kind_overrides_only_its_lifecycle_doors() -> None:
     )
     policy = AlertHandler.derive_policy
     assert not (policy.vector or policy.keyword or policy.summary)
-    assert api.CORE_HANDLERS["alert"] == ("precis.content.alert", "AlertHandler")
+    assert registry.handler_class("alert") is AlertHandler
+    assert registry.entries()["alert"].code == "al"
 
 
 def _committed_core(
