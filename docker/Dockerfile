@@ -58,6 +58,9 @@
 # (gr307314); the digest pin makes the substitution byte-identical.
 ARG PYTHON_IMAGE=python:3.12-slim-bookworm
 ARG PYTHON_DIGEST=sha256:d193c6f51a7dbd10395d6328de3a7edb0516fb0608ca138036576f574c3e07d2
+# pg_dump source for the dev image (stage `pgclient`, gr8888249).
+ARG PGCLIENT_IMAGE=pgvector/pgvector:pg17-bookworm
+ARG PGCLIENT_DIGEST=sha256:0a878d7e36210c23fc5a08d526a399a0c27726ac33e739e3dbfc78f5dea106ba
 ARG UV_VERSION=0.11.14
 
 # Default empty stage for `premodels`. Override at build time with
@@ -298,6 +301,11 @@ ENV PRECIS_GIT_LAST_TAG=$PRECIS_GIT_LAST_TAG \
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["precis", "serve"]
 
+# pg_dump source (gr8888249): pinned by digest like the python base, so every
+# host builds byte-identical client bytes; no floating tag can drift a build.
+# The suite (bookworm) must equal the base's, test_dockerfile_pg_client.py.
+FROM ${PGCLIENT_IMAGE}@${PGCLIENT_DIGEST} AS pgclient
+
 # =============================================================================
 # Stage: dev-system — system-base + dev apt + node + claude-code + uv.
 # Source-independent: cached unless the dev apt list, NODE_MAJOR, or
@@ -358,9 +366,14 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 # from Docker Hub (which the build can reach). The multi-arch reference
 # resolves to the build platform, so the binaries match the build arch.
 # Bump the tag in lockstep with the server image.
-COPY --from=pgvector/pgvector:pg17 /usr/lib/postgresql/17/bin/pg_dump /usr/local/bin/pg_dump
-COPY --from=pgvector/pgvector:pg17 /usr/lib/*-linux-gnu/libpq.so.5* /usr/local/lib/
-RUN ldconfig
+# The floating `pg17` tag moved to Debian trixie (glibc 2.41); the base
+# here is bookworm (glibc 2.36), so the lifted pg_dump died with
+# "GLIBC_2.38 not found" (gr8888249). Pin the suite to the base's:
+# tests/test_dockerfile_pg_client.py keeps the two in step.
+COPY --from=pgclient /usr/lib/postgresql/17/bin/pg_dump /usr/local/bin/pg_dump
+COPY --from=pgclient /usr/lib/*-linux-gnu/libpq.so.5* /usr/local/lib/
+# Build-time guard: a pg_dump that cannot run fails the image build.
+RUN ldconfig && pg_dump --version | grep -q "pg_dump (PostgreSQL) 17"
 
 # Node + Claude Code CLI. Pins match ~/work/docker/coding-base/Dockerfile
 # so the agent binary is identical between coding-base-derived projects
