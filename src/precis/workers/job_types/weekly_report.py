@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from precis.content import is_copied
 from precis.reports.weekly import collect, render_markdown, write_tables
 from precis.workers.job_types import JobTypeSpec
+
+_log = logging.getLogger(__name__)
 
 
 def _dispatch(ctx: Any, spec: JobTypeSpec) -> None:
@@ -20,7 +24,10 @@ def _dispatch(ctx: Any, spec: JobTypeSpec) -> None:
         if bool(params.get("draft")) != bool(params.get("section")):
             raise ValueError("draft and section must be supplied together")
         data = collect(ctx.store, since, until)
-        if params.get("draft"):
+        if params.get("draft") and is_copied(ctx.store):
+            # The draft kind is not on core, and its old tables are frozen there.
+            _log.info("weekly_report: draft write skipped on core")
+        elif params.get("draft"):
             write_tables(ctx.store, params["draft"], params["section"], data)
         ctx.append_chunk("job_summary", render_markdown(data))
         ctx.set_meta(
@@ -42,6 +49,6 @@ SPEC = JobTypeSpec(
     },
     compatible_executors=frozenset({"job_inproc"}),
     requires=frozenset(),
-    description="Collect weekly factory tables, optionally replacing tables in a draft section.",
+    description="Collect weekly factory tables, with optional draft output on legacy databases.",
     dispatch=_dispatch,
 )

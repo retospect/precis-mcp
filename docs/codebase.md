@@ -298,8 +298,11 @@ default; runs after the gripe pass in its scheduler fire) mints its chain
 through `plans/templates.py::mint_todo_build`; `plans/todo_chain.py` holds
 the tags, brief and refusal parsing and the source todo's close.
 `reports.weekly` collects factory tables for the deterministic `weekly_report`
-job. It shares gripe closure clocks with the flow view and replaces direct
-draft-section table children atomically, preserving authored prose. Its weekly
+job. It shares gripe closure clocks with the flow view. On copied databases
+it reads gripe records and tags through Content and logs when it skips a
+configured draft write, since drafts still use the legacy layout. On legacy
+databases it replaces direct draft-section table children atomically,
+preserving authored prose. Its weekly
 scheduler cadence is on by default (`PRECIS_WEEKLY_REPORT_ENABLED=0` opts
 out); Git history requires a configured checkout.
 

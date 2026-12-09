@@ -215,43 +215,56 @@ def collect(store: Any, since: str | datetime, until: str | datetime) -> Rows:
         dict(zip(["class", "job_type", "state", "count"], row, strict=True))
         for row in rows
     ]
-    from precis.reports.activity import flow_buckets
+    from precis.content import is_copied
 
-    with store.pool.connection() as conn:
-        opens, closes = flow_buckets(
-            conn,
-            bucket="week",
-            where="r.kind = 'gripe' AND r.retired_at IS NULL",
-            params=[],
-            closed=["done", "wontfix"],
-            opens_window=" AND r.created_at >= %s AND r.created_at < %s",
-            closes_window=" AND rt.created_at >= %s AND rt.created_at < %s",
-            window_params=[lo, hi],
+    on_core = is_copied(store)
+    if on_core:
+        from precis.reports import gripes
+
+        with store.pool.connection() as conn, conn.transaction():
+            # Keep offset pages and their tags on the same snapshot.
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            core_gripes = gripes.tables(conn, lo, hi)
+        data["Gripes filed and closed"] = core_gripes["Gripes filed and closed"]
+        data["Gripes by origin and goal"] = core_gripes["Gripes by origin and goal"]
+    else:
+        from precis.reports.activity import flow_buckets
+
+        with store.pool.connection() as conn:
+            opens, closes = flow_buckets(
+                conn,
+                bucket="week",
+                where="r.kind = 'gripe' AND r.retired_at IS NULL",
+                params=[],
+                closed=["done", "wontfix"],
+                opens_window=" AND r.created_at >= %s AND r.created_at < %s",
+                closes_window=" AND rt.created_at >= %s AND rt.created_at < %s",
+                window_params=[lo, hi],
+            )
+        data["Gripes filed and closed"] = [
+            {"event": "filed", "count": sum(n for _, n in opens)},
+            {"event": "closed", "count": sum(n for _, n in closes)},
+        ]
+        query(
+            "Gripes by origin and goal",
+            "event axis value count",
+            """
+            SELECT event, split_part(t.value, ':', 1),
+                   substr(t.value, strpos(t.value, ':') + 1), count(DISTINCT r.ref_id)
+            FROM live r JOIN ref_tags rt USING (ref_id) JOIN tags t USING (tag_id)
+            CROSS JOIN (VALUES ('filed'), ('closed')) AS events(event)
+            -- ``origin-class:<v>`` / ``goal:<v>`` are OPEN tags (the axis rides
+            -- in the value), as the gripe filer and triage stamp them
+            WHERE r.kind = 'gripe' AND t.namespace = 'OPEN'
+              AND (t.value LIKE 'origin-class:%%' OR t.value LIKE 'goal:%%')
+              AND (rt.expires_at IS NULL OR rt.expires_at > now())
+              AND ((event = 'filed' AND r.created_at >= %s AND r.created_at < %s)
+                OR (event = 'closed' AND state IN ('done','wontfix')
+                    AND state_at >= %s AND state_at < %s))
+            GROUP BY 1,2,3 ORDER BY 1,2,3
+        """,
+            (lo, hi, lo, hi),
         )
-    data["Gripes filed and closed"] = [
-        {"event": "filed", "count": sum(n for _, n in opens)},
-        {"event": "closed", "count": sum(n for _, n in closes)},
-    ]
-    query(
-        "Gripes by origin and goal",
-        "event axis value count",
-        """
-        SELECT event, split_part(t.value, ':', 1),
-               substr(t.value, strpos(t.value, ':') + 1), count(DISTINCT r.ref_id)
-        FROM live r JOIN ref_tags rt USING (ref_id) JOIN tags t USING (tag_id)
-        CROSS JOIN (VALUES ('filed'), ('closed')) AS events(event)
-        -- ``origin-class:<v>`` / ``goal:<v>`` are OPEN tags (the axis rides
-        -- in the value), as the gripe filer and triage stamp them
-        WHERE r.kind = 'gripe' AND t.namespace = 'OPEN'
-          AND (t.value LIKE 'origin-class:%%' OR t.value LIKE 'goal:%%')
-          AND (rt.expires_at IS NULL OR rt.expires_at > now())
-          AND ((event = 'filed' AND r.created_at >= %s AND r.created_at < %s)
-            OR (event = 'closed' AND state IN ('done','wontfix')
-                AND state_at >= %s AND state_at < %s))
-        GROUP BY 1,2,3 ORDER BY 1,2,3
-    """,
-        (lo, hi, lo, hi),
-    )
     if not data["Gripes by origin and goal"]:
         data["Gripes by origin and goal"] = [{"note": "origin/goal not stamped yet"}]
     with store.pool.connection() as conn:
@@ -279,15 +292,18 @@ def collect(store: Any, since: str | datetime, until: str | datetime) -> Rows:
     data["Active quests"] = [
         dict(zip(["quest", "ticks", "simulations"], row, strict=True)) for row in rows
     ]
-    query(
-        "Open gripes",
-        "gripe created_UTC age_days",
-        """
-        SELECT ref_id, created_at, floor(extract(epoch FROM now()-created_at)/86400)
-        FROM live WHERE kind = 'gripe' AND coalesce(state,'') NOT IN ('done','wontfix')
-        ORDER BY created_at, ref_id
-    """,
-    )
+    if on_core:
+        data["Open gripes"] = core_gripes["Open gripes"]
+    else:
+        query(
+            "Open gripes",
+            "gripe created_UTC age_days",
+            """
+            SELECT ref_id, created_at, floor(extract(epoch FROM now()-created_at)/86400)
+            FROM live WHERE kind = 'gripe' AND coalesce(state,'') NOT IN ('done','wontfix')
+            ORDER BY created_at, ref_id
+        """,
+        )
     ages = Counter({"0-1d": 0, "1-7d": 0, "7-30d": 0, "30d+": 0})
     for row in data["Open gripes"]:
         age = row["age_days"]

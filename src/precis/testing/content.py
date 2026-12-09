@@ -159,6 +159,20 @@ def seed_retired(content: Content, record: int) -> Record:
     return content.get(record)[0]
 
 
+def seed_tag_set_at(
+    connection: psycopg.Connection[Any], *, record: int, tag: str, at: datetime
+) -> None:
+    """Set the time an already-applied tag was set."""
+    row = connection.execute(
+        "UPDATE core.tagging SET created_at = %s WHERE record = %s "
+        "AND tag = (SELECT record FROM core.alias WHERE scheme = 'tag' AND value = %s) "
+        "RETURNING tag",
+        (at, record, tag),
+    ).fetchone()
+    if row is None:
+        raise ValueError("Apply the named tag before setting its timestamp")
+
+
 def seed_expired_tagging(
     connection: psycopg.Connection[Any], *, record: int, tag: str, at: datetime
 ) -> None:
