@@ -61,8 +61,9 @@ def test_include_env_parse(monkeypatch: pytest.MonkeyPatch) -> None:
     assert included_job_types() is None
     monkeypatch.setenv("PRECIS_INCLUDE_JOB_TYPES", " demo, ,other,demo, ")
     assert included_job_types() == ("demo", "other")
-    monkeypatch.setenv("PRECIS_INCLUDE_JOB_TYPES", " , ")
-    assert included_job_types() == ()
+    for raw in ("", " ", " , "):
+        monkeypatch.setenv("PRECIS_INCLUDE_JOB_TYPES", raw)
+        assert included_job_types() is None
 
 
 @pytest.mark.parametrize(
@@ -114,7 +115,7 @@ def test_worker_allowlist_filters_claims(
     assert claim() == []
     monkeypatch.delenv("PRECIS_SUSPENDED_JOB_TYPES")
     monkeypatch.setenv("PRECIS_INCLUDE_JOB_TYPES", "")
-    assert claim() == []
+    assert set(claim()) == {allowed, other}
 
 
 def test_suspended_type_is_not_claimed_others_are(

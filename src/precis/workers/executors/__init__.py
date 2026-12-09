@@ -6,9 +6,11 @@ executor's `PROVIDES` covers the job type's `REQUIRES`.
 
 The lanes
 ---------
-* ``claude_inproc`` — spawns ``claude -p`` for planner coroutines.
-  Claims need OAuth + ``PRECIS_MCP_CONFIG``; cluster-wide minting makes
-  gateway-only claiming a SPOF watched by nursery ``dispatch-stall``.
+* ``claude_inproc`` — spawns ``claude -p`` as a subprocess of the
+  worker; the planner-coroutine lane (``plan_tick``, ``fix_gripe``, the
+  cast composes). Claiming is gateway-only in practice (needs OAuth +
+  ``PRECIS_MCP_CONFIG``) while minting is cluster-wide — the SPOF the
+  nursery's ``dispatch-stall`` detector watches (gripe 55748).
 * ``coordinator`` — the yield/resume executor for long-running
   coordinator job_types; usually dispatches child jobs rather than
   computing itself. Runs on every ``system`` worker unconditionally, so a
@@ -69,10 +71,13 @@ The lanes
   holds a slot throughout download and venv build. Play 35 clamps both
   container types to the reserve, including operator pins and OOM retries,
   and opens a second slot only if another full reserve fits.
-* ``job_inproc`` — one bounded synchronous ``dispatch(ctx, spec)`` per
-  tick, with counted ``resource_slots`` reservations; no submit/poll/kill.
-  Gateway release-only processes filter fresh claims and stale reclaims:
-  queue ranking cannot free a process occupied by bulk work.
+* ``job_inproc`` — the generic bounded in-proc lane: one job per pass
+  tick, synchronous ``dispatch(ctx, spec)``, no submit/poll, no kill
+  hook. Exists for job_types that need a counted ``resource_slots``
+  reservation and finish in minutes (``embed_batch`` is the first).
+  The gateway drain playbook runs a release-only process. Claim rank can
+  reorder the queue but cannot free a process occupied by bulk work.
+  The dedicated process filters both fresh claims and stale reclaims.
 * ``devin_api`` — hands a ``devin_task`` job to a cloud Devin session
   via the official REST API v3: mint with the prompt, record the
   session id, poll politely, collect the result + PR link; quota-class
@@ -84,11 +89,6 @@ Claim substrate (``_common.py``)
 --------------------------------
 ``claim_executor_jobs`` is shared by all lanes:
 
-* **Type allowlist** — ``PRECIS_INCLUDE_JOB_TYPES`` restricts fresh claims
-  and stale reclaims to comma-separated types, so a worker can drain only
-  ported work. Unset leaves claims unrestricted; a set but empty list
-  claims nothing. Pass-specific lists intersect it, and
-  ``PRECIS_SUSPENDED_JOB_TYPES`` still subtracts. In-flight work keeps polling.
 * **Ordering** — ``COALESCE(prio, 5) ASC, ref_id ASC``; an all-unset
   queue is byte-identical to FIFO. ``dispatch`` mints children with the
   parent todo's prio, so urgency flows down the DAG.
@@ -293,11 +293,15 @@ def suspended_job_types() -> frozenset[str]:
 
 
 def included_job_types() -> tuple[str, ...] | None:
-    """Read the worker claim allowlist; unset is unrestricted, empty denies all."""
-    raw = os.environ.get("PRECIS_INCLUDE_JOB_TYPES")
-    if raw is None:
-        return None
-    return tuple(sorted({t.strip() for t in raw.split(",") if t.strip()}))
+    """Read the comma-separated worker allowlist for fresh claims and stale reclaims.
+
+    Pass-specific lists intersect the allowlist, and
+    ``PRECIS_SUSPENDED_JOB_TYPES`` still excludes suspended types. In-flight
+    work keeps polling. Unset, blank, and commas-only values return None,
+    leaving claims unrestricted by this setting.
+    """
+    raw = os.environ.get("PRECIS_INCLUDE_JOB_TYPES", "")
+    return tuple(sorted({t.strip() for t in raw.split(",") if t.strip()})) or None
 
 
 __all__ = [
