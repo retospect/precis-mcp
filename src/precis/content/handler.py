@@ -28,7 +28,7 @@ import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime
 from typing import Any, ClassVar, Protocol
 
@@ -322,14 +322,47 @@ class ContentHandler(Handler):
         incoming: bool = False,
         types: str | Sequence[str] | None = None,
     ) -> list[Link]:
-        """Read oriented links of this kind's readable records without attention."""
+        """Read oriented links of this kind's readable records without attention.
+
+        Every destination (the far end, in either direction) is judged by
+        gate.check_read as a reached record, in one batched read (constant
+        statements however many links there are): keywords level, no bodies.
+        As the fisheye renders it: a link to a replaced record already names
+        its live successor, judged as itself; a retired destination with no
+        live successor is omitted (its plain get is Gone); a live destination
+        this caller may not read, and one the read did not return, keep
+        their edge and lose its id, name and note, titled the placeholder.
+        """
         with self._request() as content:
             rows = self.records(ids)
-            return (
-                content.links([row.id for row in rows], incoming=incoming, types=types)
-                if rows
+            if not rows:
+                return []
+            links = content.links(
+                [row.id for row in rows], incoming=incoming, types=types
+            )
+            others = sorted({link.dst for link in links if link.dst is not None})
+            found = (
+                content.get(others, view="keywords", follow=False, mark=None)
+                if others
                 else []
             )
+            masks = gate.check_read(self._principal(), found, door=self)
+            # Retired with no live successor: gone, as the fisheye drops it.
+            retired = {row.id for row in found if row.retired_at is not None}
+            # A destination the read did not return is hidden, fail closed.
+            verdict: dict[int, str | None] = {dst: gate.HIDDEN for dst in others}
+            verdict.update(
+                (row.id, mask) for row, mask in zip(found, masks, strict=True)
+            )
+            return [
+                link
+                if link.dst is None or verdict[link.dst] is None
+                else replace(
+                    link, dst=None, dst_name=None, title=verdict[link.dst], note=None
+                )
+                for link in links
+                if link.dst not in retired
+            ]
 
     def find_records(self, **arguments: Any) -> tuple[list[Record], str]:
         """Return search's page projections and notice through the same selection.

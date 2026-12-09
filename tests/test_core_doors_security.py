@@ -28,10 +28,12 @@ from mcp_dispatch_pg.registry import link_type_put
 import precis.content as api
 from precis import user_context
 from precis.config import PrecisConfig
+from precis.content import gate
 from precis.content.kinds.gripe import GripeHandler
 from precis.content.kinds.memory import MemoryHandler
 from precis.content.kinds.todo import TodoHandler
 from precis.dispatch import Hub
+from precis.errors import Gone
 from precis.oauth.store import OAuthIdentity
 from precis.runtime import PrecisRuntime
 from precis.store import Store
@@ -363,3 +365,231 @@ def test_F5_worker_cannot_lift_halt_on_core(
         core, "tag", {"kind": "todo", "id": task.id, "remove": ["halt"]}
     )
     assert "halt" in core.content.get(task.id)[0].tags, body
+
+
+# ── gr8888541: the edges door names destinations the caller may not read ─────
+
+
+def test_gr8888541_edges_mask_a_destination_the_caller_may_not_read(
+    core: SimpleNamespace,
+) -> None:
+    """``ContentHandler.edges`` (the memory index's parent walk) returned
+    ``content.links`` as stored: a link to another account's flashcard came
+    back with the card's id and title. A hidden destination keeps its edge
+    and loses its id, name, title and note, as the fisheye masks it; a
+    readable one is untouched, in either direction."""
+    card = _hidden_anki(core)
+    task = core.content.put("todo", title="Task readable", text="work")
+    note = core.content.put("memory", title="Hub", text="hub note")
+    # related-to is symmetrical: each edge answers in both directions.
+    core.content.link(note.id, "related-to", card, note={"why": HIDDEN})
+    core.content.link(note.id, "related-to", task.id)
+    handler = core.runtime.hub.sibling("memory")
+    with revision_context(actor=ACTOR):
+        outgoing = handler.edges(note.id)
+        incoming = handler.edges(note.id, incoming=True)
+    assert HIDDEN not in repr([*outgoing, *incoming])
+    for edges in (outgoing, incoming):
+        shown = {(edge.dst, edge.dst_name, edge.title, edge.note) for edge in edges}
+        assert shown == {
+            (task.id, None, "Task readable", None),
+            (None, None, gate.HIDDEN, None),
+        }, edges
+
+
+def test_gr8888541_edges_judge_every_destination_in_one_read(
+    core: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The destinations are judged from one links read and one keywords-level
+    get of all of them, for 1 destination and for 60: no body is loaded to
+    judge a destination and no statement is issued per link."""
+    lone = core.content.put("memory", title="Lone", text="one link")
+    solo = core.content.put("memory", title="Solo", text="its one neighbour")
+    core.content.link(lone.id, "related-to", solo.id)
+    hub = core.content.put("memory", title="Hub", text="hub note")
+    leaves = []
+    for index in range(60):
+        leaf = core.content.put("memory", title=f"Leaf {index}", text="leaf")
+        core.content.link(hub.id, "related-to", leaf.id)
+        leaves.append(leaf.id)
+    calls: list[tuple[str, Any, dict[str, Any]]] = []
+    real_get, real_links = Content.get, Content.links
+
+    def get(self: Content, ids: Any, *args: Any, **kwargs: Any) -> Any:
+        calls.append(("get", ids, kwargs))
+        return real_get(self, ids, *args, **kwargs)
+
+    def links(self: Content, ids: Any, *args: Any, **kwargs: Any) -> Any:
+        calls.append(("links", ids, kwargs))
+        return real_links(self, ids, *args, **kwargs)
+
+    monkeypatch.setattr(Content, "get", get)
+    monkeypatch.setattr(Content, "links", links)
+    handler = core.runtime.hub.sibling("memory")
+    for source, expected in ((lone.id, [solo.id]), (hub.id, leaves)):
+        calls.clear()
+        with revision_context(actor=ACTOR):
+            edges = handler.edges(source)
+        assert sorted(edge.dst for edge in edges if edge.dst) == sorted(expected)
+        assert [name for name, _, _ in calls].count("links") == 1
+        judged = [
+            kwargs
+            for name, ids, kwargs in calls
+            if name == "get" and isinstance(ids, list) and set(ids) & set(expected)
+        ]
+        assert len(judged) == 1, calls
+        assert judged[0].get("view") == "keywords", judged
+
+
+def test_gr8888541_incoming_edges_mask_a_hidden_source(
+    core: SimpleNamespace,
+) -> None:
+    """With incoming=True the far end is the record that links here: a
+    hidden one is masked, not named."""
+    card = _hidden_anki(core)
+    note = core.content.put("memory", title="Hub", text="hub note")
+    core.content.link(card, "fixes", note.id, note={"why": HIDDEN})
+    handler = core.runtime.hub.sibling("memory")
+    with revision_context(actor=ACTOR):
+        incoming = handler.edges(note.id, incoming=True)
+    assert HIDDEN not in repr(incoming)
+    assert [(edge.dst, edge.dst_name, edge.title, edge.note) for edge in incoming] == [
+        (None, None, gate.HIDDEN, None)
+    ]
+
+
+def test_gr8888541_a_per_id_credential_hides_exactly_its_destination(
+    core: SimpleNamespace,
+) -> None:
+    """The request's credential judges each destination by id: the one it
+    refuses is masked, its siblings of the same kind stay named."""
+    note = core.content.put("memory", title="Hub", text="hub note")
+    names = {}
+    for index in range(3):
+        leaf = core.content.put("memory", title=f"Leaf {index}", text="leaf")
+        core.content.link(note.id, "fixes", leaf.id)
+        names[leaf.id] = leaf.title
+    refused = sorted(names)[1]
+
+    def judge(kind: str, id: int) -> bool:
+        return id != refused
+
+    handler = core.runtime.hub.sibling("memory")
+    with revision_context(actor=ACTOR), gate.credential(judge):
+        edges = handler.edges(note.id)
+    shown = {(edge.dst, edge.title) for edge in edges}
+    assert shown == {
+        *((ident, title) for ident, title in names.items() if ident != refused),
+        (None, gate.HIDDEN),
+    }, edges
+
+
+def _three_doors(
+    core: SimpleNamespace, hub: int, credential: Any = None
+) -> tuple[list[Any], str]:
+    """The hub's edges() and its fisheye text under one credential."""
+    handler = core.runtime.hub.sibling("memory")
+
+    def scope() -> Any:
+        return nullcontext() if credential is None else gate.credential(credential)
+
+    with revision_context(actor=ACTOR), scope():
+        edges = handler.edges(hub)
+    with scope():
+        body, failed = _call(
+            core, "get", {"kind": "memory", "id": hub, "view": "fisheye"}
+        )
+    assert not failed, body
+    return edges, body
+
+
+def _plain_get(core: SimpleNamespace, ident: int) -> Any:
+    handler = core.runtime.hub.sibling("memory")
+    with revision_context(actor=ACTOR):
+        return handler.get(id=ident, mark=None)
+
+
+def test_gr8888541_a_retired_destination_is_omitted_as_the_fisheye_omits_it(
+    core: SimpleNamespace,
+) -> None:
+    """A retired destination with no live successor: edges() drops the edge,
+    the fisheye renders nothing of it, and its plain get is Gone."""
+    note = core.content.put("memory", title="Hub", text="hub note")
+    gone = core.content.put("memory", title=f"Gone {HIDDEN}", text="old")
+    kept = core.content.put("memory", title="Kept", text="live")
+    core.content.link(note.id, "fixes", gone.id)
+    core.content.link(note.id, "fixes", kept.id)
+    core.content.retire(gone.id)
+    edges, body = _three_doors(core, note.id)
+    assert [(edge.dst, edge.title) for edge in edges] == [(kept.id, "Kept")], edges
+    assert HIDDEN not in body and gate.HIDDEN not in body, body
+    assert "Kept" in body, body
+    with pytest.raises(Gone):
+        _plain_get(core, gone.id)
+
+
+def test_gr8888541_an_unreturned_destination_stays_masked(
+    core: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live destination the batched read did not return cannot be judged:
+    it keeps its edge, masked, fail closed."""
+    note = core.content.put("memory", title="Hub", text="hub note")
+    lost = core.content.put("memory", title=f"Lost {HIDDEN}", text="old")
+    kept = core.content.put("memory", title="Kept", text="live")
+    core.content.link(note.id, "fixes", lost.id)
+    core.content.link(note.id, "fixes", kept.id)
+    real_get = Content.get
+
+    def get(self: Content, ids: Any, *args: Any, **kwargs: Any) -> Any:
+        rows = real_get(self, ids, *args, **kwargs)
+        if isinstance(ids, list) and kwargs.get("view") == "keywords":
+            return [row for row in rows if row.id != lost.id]
+        return rows
+
+    monkeypatch.setattr(Content, "get", get)
+    handler = core.runtime.hub.sibling("memory")
+    with revision_context(actor=ACTOR):
+        edges = handler.edges(note.id)
+    assert HIDDEN not in repr(edges)
+    assert {(edge.dst, edge.title) for edge in edges} == {
+        (kept.id, "Kept"),
+        (None, gate.HIDDEN),
+    }, edges
+
+
+@pytest.mark.parametrize("successor", ["readable", "hidden", "retired"])
+def test_gr8888541_replaced_destinations_agree_across_edges_fisheye_and_get(
+    core: SimpleNamespace, successor: str
+) -> None:
+    """A link to a replaced record answers as its successor in every door:
+    a readable successor is named by edges(), the fisheye and plain get; one
+    the credential refuses is masked in edges() and the fisheye; a retired
+    one is omitted by both, and plain get of the original is Gone."""
+    note = core.content.put("memory", title="Hub", text="hub note")
+    old = core.content.put("memory", title=f"Old {HIDDEN}", text="old")
+    new_title = "Successor" if successor == "readable" else f"Successor {HIDDEN}"
+    new = core.content.put("memory", title=new_title, text="new")
+    core.content.link(note.id, "fixes", old.id)
+    core.content.retire(old.id, replaced_by=new.id)
+    if successor == "retired":
+        core.content.retire(new.id)
+
+    def judge(kind: str, id: int) -> bool:
+        return id != new.id
+
+    edges, body = _three_doors(core, note.id, judge if successor == "hidden" else None)
+    shown = [(edge.dst, edge.title) for edge in edges]
+    assert HIDDEN not in repr(edges) and HIDDEN not in body, (edges, body)
+    if successor == "readable":
+        assert shown == [(new.id, "Successor")], edges
+        assert "Successor" in body, body
+        assert _plain_get(core, old.id) is not None
+        assert "Successor" in repr(_plain_get(core, old.id))
+    elif successor == "hidden":
+        assert shown == [(None, gate.HIDDEN)], edges
+        assert gate.HIDDEN in body, body
+    else:
+        assert shown == [], edges
+        assert gate.HIDDEN not in body, body
+        with pytest.raises(Gone):
+            _plain_get(core, old.id)
