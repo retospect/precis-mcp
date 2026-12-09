@@ -11,8 +11,8 @@ verified in a throwaway container. It ends at "this is prod again".
 No addresses or hostnames here (public repo): node coordinates come from the
 gitignored overlay `deploy/inventory/hosts.yml` (resolved by
 `scripts/lib/pgb-host.sh`); secrets live under `~/.secrets/pw/`, by name only.
-Budget: staging plus restore is about 3 hours measured 2026-10-01, and the
-database is about 70 GB, so size the target volume first.
+Budget: staging plus restore is about 4 hours measured 2026-12-09, and the
+restored database is about 226 GB, so size the target volume first.
 
 Steps marked **unverified** are derived from the deploy tree and not run
 end-to-end; the whole procedure has never been performed.

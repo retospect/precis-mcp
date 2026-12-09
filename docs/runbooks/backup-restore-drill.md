@@ -5,31 +5,53 @@ currently stops one from finishing. The point is a recovery time objective
 that is a measured number rather than an assumption. To run a drill, use the
 `backup-restore-drill` skill (`.claude/skills/backup-restore-drill/SKILL.md`).
 
-**Current answer to "how long to get back": about 3 hours**, measured
-2026-10-01 — ~65 min to get a 21 GB dump onto the restore host from outside
-the cluster LAN, then 110 min for `pg_restore`. The restore itself passed
-every check. Two caveats: the staging time collapses to minutes if the host
-can read the dump over the cluster's own network, and the 110 min is
-dominated by one index build that has an untried tuning lever.
+**Current answer to "how long to get back": about 4 h 10 min**, measured
+2026-12-09 — 12 min to stage the 81 GB dump from the NAS archive onto a
+restore host, 3h43m for `pg_restore`, ~15 min to verify. About 3h30m of it is
+one HNSW index build. Budget 5 h.
 
 ## Standing blockers
 
 | Blocker | State | Fix |
 |---|---|---|
-| Drill host cannot read a dump at speed | repo side ready, dark | the pull key below; needs the two overlay vars and a playbook run by Reto |
+| Restore host cannot read a dump at speed | cleared for hosts that mount the NAS (2026-12-09, ~118 MB/s) | use such a host; the pull key below is only for one without the mount |
 | `/mnt/cluster` NFS hangs on the DGX nodes | open | `ls` times out at 60 s; the database host lockd wedge is the candidate |
-| DGX nodes cannot pull from Docker Hub | worked around | TLS handshake timeout to registry-1.docker.io; `docker save` on an operator Mac → `docker load` on the node. `pgvector/pgvector:pg17` (arm64) is already loaded on the local-serving node |
-| Restore spends 1h55m on one HNSW index build | open, untried lever | default 64 MB `maintenance_work_mem`; raise it and `max_parallel_maintenance_workers` for the restore session, then measure |
+| DGX nodes cannot pull from Docker Hub | worked around | TLS handshake timeout to registry-1.docker.io; `docker save` on an operator Mac → `docker load` on the node |
+| Restore spends ~3h30m on one HNSW index build | open | the build is mostly serial; `maintenance_work_mem` 4GB and 6 parallel maintenance workers did not shorten it measurably |
 | Offsite copy | the plaintext `b2 sync` path is removed from the repo (gr460347); the encrypted restic leg is role-managed (`deploy/roles/backups/tasks/restic_nas.yml`) but **not yet applied by this change** | Reto applies `deploy/playbooks/11-backups.yml` to the `nas_restic_hosts` group, then the first run is checked by hand; see "Restore from the off-site copy" |
 
-The tailnet path database host→local-serving node is **direct, ~2 ms** — the slow transfer is not
-a cluster network problem. An operator Mac outside the cluster LAN measured
-~3.4 MB/s to the database host, which is why relaying 21 GB through it takes ~1.7 h. The
-cheap permanent fix is ssh key access from the database host to the local-serving node.
+## Running a drill: what the restore host needs
 
-## Fixing the transfer path (drill pull access)
+- **Archive**: a host that mounts the NAS reads the archive directly. No relay
+  through another machine and no pull key.
+- **Schedule**: the nightly dump starts at 01:00 UTC on the live database host
+  (on 2026-12-09 it finished about 03:47). The role default
+  (`pg_backup_cron_hour` / `pg_backup_cron_minute`) still says 03:30. Keep the
+  drill clear of the dump and of the nightly reboot.
+- **Extracted dump directory**: `chmod 755` it. `tar` leaves it mode 700, and
+  the container's postgres uid cannot read it.
+- **Shared memory**: `--shm-size` of at least 48g. With 8g the parallel HNSW
+  builds fail with "could not resize shared memory segment".
+- **Vector check**: the HNSW index is partial, so the query needs the same
+  predicate or it sequential-scans (`<embeddings>` is the prod embeddings
+  table):
 
-The 65 min of staging is 21 GB crossing an operator machine outside the cluster
+  ```
+  select chunk_id from <embeddings>
+  where status = 'ok' and vector is not null
+  order by vector <=> (select vector from <embeddings>
+                       where status = 'ok' and vector is not null limit 1)
+  limit 5;
+  ```
+
+- **The old weekly script stays OFF.** `restore_test.sh` restores into the live
+  database server. Its cron line on the database host is commented out. The
+  `backups` role still has a "Schedule weekly restore test" task, so check the
+  crontab after any apply of that role to the database host.
+
+## Drill pull access (for a restore host without the NAS mount)
+
+Measured 2026-10-01: 65 min of staging was 21 GB crossing an operator machine outside the cluster
 LAN at ~3.4 MB/s. The cluster's own path between the DB node and the drill host
 is direct and ~2 ms, so this is a credentials gap, not a bandwidth one. The
 repo side ships dark in `deploy/roles/backups`; it activates when the overlay
@@ -271,3 +293,42 @@ log**.
   available / 14% — unchanged from before the drill. Prod was read once,
   read-only, for the `_migrations` cross-check. Nothing ran on the database host or
   the agent host.
+
+### 2026-12-09 — attempt 3: PASS
+
+The first restore of a dump taken after the copy to schema `core`.
+
+- **Copy**: the NAS archive `precis_prod_2026-12-09.tar.zst`, 86.5 GB (81 GB
+  dump), taken 01:00 UTC. Read over the restore host's own NAS mount at
+  ~118 MB/s, no relay or pull key: stage **12m21s**.
+- **Restore**: `pgvector/pgvector:0.8.7-pg17` (PG 17.12, vector 0.8.7),
+  `pg_restore -j 8 --no-owner --no-privileges`, `maintenance_work_mem` 4GB,
+  `max_parallel_maintenance_workers` 6, shm 48g. The throwaway server also ran
+  with `shared_buffers=8GB`, `max_wal_size=64GB` and `fsync`,
+  `synchronous_commit`, `full_page_writes` off (drill only, never on prod).
+  **222m36s**, exit 0, zero errors. Restored database 226 GB.
+- **A first attempt failed** (shm 8g, `maintenance_work_mem` 8GB): 14 HNSW
+  builds died with "could not resize shared memory segment". All data and the
+  other indexes were fine.
+- **Where the time goes**: ~10 min for data and every other index; ~3h30m for
+  the single, mostly serial `chunk_embeddings_vec_hnsw_idx` build. The
+  memory and parallel-worker lever did not shorten it measurably. Recovery
+  time, stage to verified: **about 4h10m**.
+- **Verify, green**: extensions equal prod; `public.refs` 846,869,
+  `public.chunks` 7,824,990 and `core.blob` 71,669 equal the baseline,
+  `core.record` 7,225,741 and `core.state` 8,855,146 just below it; all 70
+  tables of `core`, `job` and `vault` present; zero invalid indexes; newest
+  ledger entries precis 0386 (2026-12-06), core 25 `tree_vectors`, job 10
+  `result_fields`, precis_content 4 (2026-12-07). Vector cosine query with the
+  partial-index predicate: Index Scan, 20.7 ms (without it: sequential scan,
+  25.8 s).
+- **Confirmed against production** (read-only, the same day): the four tables
+  whose baseline came from stale statistics match exactly at dump time —
+  `vault.events` 1,935,312, `vault.secrets` 46, `core.event` 298, `core.work`
+  0. Both migration ledgers match the restore.
+- **Vector indexes in `core`**: `core.embedding_memory` has the only embedding
+  HNSW index (usable; at 38,817 rows the planner prefers a sequential scan).
+  `core.embedding_paper` and the other `core.embedding_*` tables have none.
+- **Teardown confirmed**: container, pgdata and dump removed; scratch holds
+  only logs.
+- **Verdict: PASS.**
