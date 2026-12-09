@@ -11,7 +11,9 @@ if TYPE_CHECKING:
 def run_llm_suitability(store: Store) -> int:
     """Recompute the suitability ledger and write it to model cards.
 
-    Returns the number of cards whose ``meta.suitability`` changed.
+    Returns the number of cards whose ``meta.suitability`` changed: 0 on a
+    copied database, where the ``llm`` cards are frozen and the rollup
+    stands its write down.
     The rollup itself is pure recompute (idempotent, never accumulates)
     and spends nothing — no LLM call anywhere on this path.
     """

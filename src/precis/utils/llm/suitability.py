@@ -29,15 +29,26 @@ exploration input (:func:`build_explore_counts`: outcomes and tries) and the per
 model table (:func:`lane_model_outcomes`, printed by ``precis llm
 suitability``).
 
-On job.run, an empty build-evidence window stays empty. Eligible runs refuse
-before todo reads: the old content-id scan floor cannot be mapped faithfully
-to independent run ids. The slice pick already treats unavailable exploration
-evidence as a default pick.
+On job.run the build runs come from ``jobapi.runs`` bounded by ``since`` and
+the todos' ``task_class`` from core in one batch; the old content-id scan
+floor belonged to the shared id space and has no part there.
+
+Three inputs here can sit on the old ``refs``/``chunks`` tables: job rows
+(without job.run), todo classes (without the todo core kind) and the ``llm``
+model cards the rollup reads and writes (no core home yet). Those tables froze
+at the copy, and a frozen read answers stale in a shape that looks valid:
+missing jobs read as an empty window, missing todos as code builds. One gate,
+:class:`_OldTables`, stands in front of every one of those reads and writes and
+is the only reader of the copy ledger here. On a copied database it refuses
+the job and todo reads with the switch to turn on, and the rollup takes the
+no-card prior and stands a requested card write down. Core todos without
+job.run still refuse on an uncopied database.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -245,6 +256,41 @@ _BUILD_RUNS_SQL = job_history_outside.build_runs_sql(
 )
 
 
+class _OldTables:
+    """The one gate in front of the old ``refs``/``chunks`` tables here.
+
+    After the copy (:func:`precis.content.is_copied`) the old tables are
+    frozen: job rows stop at the copy (runs go to job.run), todos stop
+    (they live on core) and ``llm`` cards stop (no core home yet). Every
+    old-table read and write in this module asks :attr:`frozen` first, so
+    the invariant "nothing here touches a frozen table" has one owner. The
+    ledger is read at most once per gate and only when an old access is
+    about to happen, so a call served wholly by job.run and core reads it
+    never.
+    """
+
+    def __init__(self, store: Store) -> None:
+        self._store = store
+        self._copied: bool | None = None
+
+    @property
+    def frozen(self) -> bool:
+        """Whether the old tables froze at a completed copy."""
+        if self._copied is None:
+            from precis import content
+
+            self._copied = content.is_copied(self._store)
+        return self._copied
+
+    def require(self, what: str, switch: str) -> None:
+        """Refuse an old read of ``what`` on a copied database, naming ``switch``."""
+        if self.frozen:
+            raise RuntimeError(
+                "build_runs: this database was copied to the new layout, so the "
+                f"old {what} froze at the copy; enable {switch} to read build runs"
+            )
+
+
 def build_runs(
     store: Store,
     *,
@@ -256,45 +302,43 @@ def build_runs(
     """The window's factory build runs, each with its one validated
     outcome (:func:`precis.plans.outcome.build_signal_outcome` over
     ``meta[BUILD_SIGNAL_KEY]``)."""
+    return _build_runs(
+        store,
+        _OldTables(store),
+        window_days=window_days,
+        model=model,
+        adapter=adapter,
+        task_kind=task_kind,
+    )
+
+
+def _build_runs(
+    store: Store,
+    old: _OldTables,
+    *,
+    window_days: int,
+    model: str | None,
+    adapter: str | None,
+    task_kind: str | None,
+) -> list[BuildRun]:
+    """:func:`build_runs` behind ``old``, the caller's old-table gate."""
     from precis.plans.outcome import BUILD_SIGNAL_KEY, build_signal_outcome
 
     native = jobapi.on_run()
+    if not native:
+        # Without job.run both job readers below (jobapi.runs and the SQL
+        # join) read the old job refs, whatever the todo switch says.
+        old.require("job rows", "job.run (PRECIS_JOB_RUN=1)")
     if native or todocore_read.on_core("todo"):
-        # The old scan floor is in the shared content id space, not the
-        # independent run id space. Probe runs before refusing: a window
-        # without eligible evidence needs neither that floor nor todo reads.
-        with store.pool.connection() as conn:
-            clock = conn.execute("SELECT now()").fetchone()
-            assert clock is not None and isinstance(clock[0], datetime)
-            cutoff = clock[0] - timedelta(days=window_days)
-            runs = jobapi.runs(conn, jobapi.Where(job_type="run_slice", since=cutoff))
-
-        def text(meta: dict[str, Any], key: str) -> str | None:
-            value = meta.get(key)
-            if value is None or isinstance(value, str):
-                return value
-            return todocore_read._jsonb_text(value)
-
-        for run in runs:
-            if run.created_at <= cutoff:
-                continue
-            meta = jobapi.run_meta(run)
-
-            if "lane" not in meta or text(meta, "adapter") is None:
-                continue
-            if model is not None and (text(meta, "model") or UNNAMED_MODEL) != model:
-                continue
-            if adapter is not None and text(meta, "adapter") != adapter:
-                continue
-            if task_kind is not None and text(meta, "task_kind") != task_kind:
-                continue
-            if not native:
-                raise RuntimeError("build_runs: core todo history requires job.run")
-            raise RuntimeError(
-                "build_runs: exploration history scan floor has no core contract; "
-                "the old content id floor cannot be applied to independent run ids"
-            )
-        return []
+        return _native_build_runs(
+            store,
+            old,
+            native=native,
+            window_days=window_days,
+            model=model,
+            adapter=adapter,
+            task_kind=task_kind,
+        )
     filters = ""
     params: list[Any] = [UNNAMED_MODEL, BUILD_SIGNAL_KEY, window_days, window_days]
     if model is not None:
@@ -323,6 +367,123 @@ def build_runs(
         )
         for r in raw
     ]
+
+
+#: The old join's guard on ``params.todo_id``: digits only, at most 18,
+#: so a malformed id joins no todo instead of failing a cast.
+_TODO_ID_RE = re.compile(r"[0-9]{1,18}")
+
+
+def _meta_text(meta: dict[str, Any], key: str) -> str | None:
+    """The old ``meta->>key``: a string as is, null as None, else JSON text."""
+    value = meta.get(key)
+    if value is None or isinstance(value, str):
+        return value
+    return todocore_read._jsonb_text(value)
+
+
+def _todo_id(meta: dict[str, Any]) -> int | None:
+    """The todo a run executes (``params.todo_id``), or None when unparseable."""
+    params = meta.get("params")
+    raw = _meta_text(params, "todo_id") if isinstance(params, dict) else None
+    return int(raw) if raw is not None and _TODO_ID_RE.fullmatch(raw) else None
+
+
+def _native_build_runs(
+    store: Store,
+    old: _OldTables,
+    *,
+    native: bool,
+    window_days: int,
+    model: str | None,
+    adapter: str | None,
+    task_kind: str | None,
+) -> list[BuildRun]:
+    """:func:`build_runs` from job.run runs and core todos.
+
+    Field by field the old projection (``build_runs_sql``): lane, model or
+    :data:`UNNAMED_MODEL`, adapter, task kind or ``unknown``, the todo's
+    ``task_class`` or ``code`` (only ``code`` rows count), the UTC day of
+    ``created_at``, the ``explore`` stamp, and the outcome. ``since`` bounds
+    the run scan; the old content-id floor was a device of the shared id
+    space and has no part here. Todos are read in one batch.
+    """
+    from precis.plans.outcome import BUILD_SIGNAL_KEY, build_signal_outcome
+
+    with store.pool.connection() as conn:
+        clock = conn.execute("SELECT now()").fetchone()
+        assert clock is not None and isinstance(clock[0], datetime)
+        cutoff = clock[0] - timedelta(days=window_days)
+        runs = jobapi.runs(conn, jobapi.Where(job_type="run_slice", since=cutoff))
+        eligible: list[tuple[Any, dict[str, Any]]] = []
+        for run in runs:
+            if run.created_at <= cutoff:
+                continue
+            meta = jobapi.run_meta(run)
+            if "lane" not in meta or _meta_text(meta, "adapter") is None:
+                continue
+            if (
+                model is not None
+                and (_meta_text(meta, "model") or UNNAMED_MODEL) != model
+            ):
+                continue
+            if adapter is not None and _meta_text(meta, "adapter") != adapter:
+                continue
+            if task_kind is not None and _meta_text(meta, "task_kind") != task_kind:
+                continue
+            eligible.append((run, meta))
+        if not eligible:
+            return []
+        if not native:
+            raise RuntimeError("build_runs: core todo history requires job.run")
+        ids = sorted({i for _, m in eligible if (i := _todo_id(m)) is not None})
+        classes: dict[int, str | None] = {}
+        core_todos = todocore_read.on_core("todo")
+        if ids and core_todos:
+            found = todocore_read.records(todocore_read.reader(conn), ids)
+            classes = {
+                id: todocore_read.text(row, "task_class")
+                for id, row in found.items()
+                if row.type == "todo"
+            }
+    if ids and not core_todos:
+        # job.run beside old-layout todos. Frozen refs miss every todo made
+        # since the copy: a validate todo absent there would read as code.
+        old.require("todo refs", "the todo core kind (PRECIS_CORE_KINDS=todo)")
+        refs = store.fetch_refs_by_ids(ids, include_deleted=True)
+        classes = {
+            id: _meta_text(ref.meta or {}, "task_class")
+            for id, ref in refs.items()
+            if ref.kind == "todo"
+        }
+
+    out: list[BuildRun] = []
+    for run, meta in eligible:
+        todo = _todo_id(meta)
+        found_class = classes.get(todo) if todo is not None else None
+        source = found_class if found_class is not None else "code"
+        if source != "code":
+            continue
+        outcome = meta.get("outcome")
+        out.append(
+            BuildRun(
+                lane=str(_meta_text(meta, "lane")),
+                model=_meta_text(meta, "model") or UNNAMED_MODEL,
+                adapter=str(_meta_text(meta, "adapter")),
+                task_kind=kind
+                if (kind := _meta_text(meta, "task_kind")) is not None
+                else "unknown",
+                source=source,
+                day=run.created_at.astimezone(UTC).date(),
+                explored=_meta_text(meta, "explore") == "true",
+                outcome=build_signal_outcome(
+                    meta.get(BUILD_SIGNAL_KEY),
+                    outcome.get("gate_pass") if isinstance(outcome, dict) else None,
+                    _meta_text(meta, "attempt_free"),
+                ),
+            )
+        )
+    return out
 
 
 def _source_band(source: str, cache: dict[str, str]) -> str:
@@ -517,11 +678,17 @@ def rollup(
     offerings are unchanged is left untouched; one ``observed-telemetry``
     review is appended only when the (offering, kind, band, label) table
     differs from the card's last ``by='suitability'`` review. Models with
-    no card are counted and logged, never an error.
+    no card are counted and logged, never an error. On a copied database
+    (:class:`_OldTables`) the cards sit on frozen tables and are neither
+    read nor written: every model takes the no-card prior, its rows come
+    back ``carded=False``, and a requested write is stood down with one
+    info line. The build runs and the cards share one gate, so the copy
+    ledger is read at most once per rollup.
     """
     from precis import llm_catalog
     from precis.utils.llm import recipes as _recipes
 
+    old = _OldTables(store)
     model_filter = " AND model = %s" if model is not None else ""
     params: list[Any] = [window_days]
     if model is not None:
@@ -559,7 +726,14 @@ def rollup(
             int(b.outcome is True),
             int(b.outcome is False),
         )
-        for b in build_runs(store, window_days=window_days, model=model)
+        for b in _build_runs(
+            store,
+            old,
+            window_days=window_days,
+            model=model,
+            adapter=None,
+            task_kind=None,
+        )
         if b.outcome is not None
     ]
 
@@ -630,9 +804,22 @@ def rollup(
         bucket.sources[g.source] = bucket.sources.get(g.source, 0) + g.n_rows
 
     # ── cards, posteriors, writes ──
+    # ``llm`` cards live on the old refs/chunks tables (no core home yet):
+    # ask the gate before the first card read, so a copied database neither
+    # reads nor writes them. Every model then takes the no-card prior.
+    copied = bool(buckets) and old.frozen
+    if copied and write:
+        log.info(
+            "suitability rollup: card write stood down (llm cards are on the "
+            "frozen old tables after the copy); %d bucket(s) computed",
+            len(buckets),
+        )
+        write = False
     card_cache: dict[str, Any] = {}
 
     def _card(m: str) -> Any:
+        if copied:
+            return None
         if m not in card_cache:
             card_cache[m] = store.find_ref_by_meta(kind="llm", key="model_id", value=m)
         return card_cache[m]
