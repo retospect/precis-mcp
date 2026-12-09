@@ -144,9 +144,13 @@ from precis import alert_ids, health_checks, jobapi, migration_postchecks
 from precis.alerts import (
     ACKED_SQL,
     STATE_OPEN,
+    list_open_alerts,
+    on_core,
+    open_alert_sources,
     queue_ops_message,
     raise_alert,
     resolve_stale_alerts,
+    stood_down,
 )
 
 # precis.nanopub.stale is the shared llm-free staleness predicate for a
@@ -2954,6 +2958,25 @@ def check_fingerprint(check: CheckResult) -> str:
     return _PINNED_FINGERPRINTS.get((check.group, check.name), check.name)
 
 
+#: The one line the router and the panel carry while the alert tables are
+#: frozen after the copy and ``alert`` is not served from core: raises are
+#: logged and kept in the alert module's per-process ledger, so there is no
+#: stored set to route from or to list.
+ALERTS_LOGGED_ONLY = (
+    "alerts are logged only (alert tables frozen after the copy): "
+    "the open set is this process's ledger, not stored alerts"
+)
+
+
+#: Row cap for reading the whole open set (the old queries had no limit).
+_OPEN_ALERTS_LIMIT = 100_000
+
+
+def _alerts_logged_only(store: Store) -> bool:
+    """Whether raises are logged only: copied database, ``alert`` not on core."""
+    return stood_down(store) and not on_core()
+
+
 def _sync_alerts(store: Store, checks: list[CheckResult]) -> tuple[int, int, bool]:
     """Raise/refresh a ``watchdog:<group>`` alert per stale finding; resolve
     whatever went fresh again. Mirrors ``nursery.run_nursery_pass``'s
@@ -3011,20 +3034,9 @@ def _sync_alerts(store: Store, checks: list[CheckResult]) -> tuple[int, int, boo
         resolved += resolve_stale_alerts(store, source=source, live_fingerprints=live)
 
     covered = {f"watchdog:{group}" for group in by_group}
-    with store.pool.connection() as conn:
-        quiet_sources = conn.execute(
-            """
-            SELECT DISTINCT r.alert_source
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'alert' AND r.retired_at IS NULL
-               AND r.alert_source LIKE 'watchdog:%%'
-               AND t.namespace = 'OPEN' AND t.value = %s
-            """,
-            (STATE_OPEN,),
-        ).fetchall()
-    for (source,) in quiet_sources:
+    # Asked of the alert module, which answers from the layout that took the
+    # raises: a source first seen after the copy lives only in its ledger.
+    for source in open_alert_sources(store, like="watchdog:%"):
         if source in covered:
             continue
         resolved += resolve_stale_alerts(store, source=source, live_fingerprints=[])
@@ -3430,25 +3442,36 @@ def _route_findings(store: Store) -> frozenset[tuple[str, str]]:
     (``⛳ gripe filed:``); the marker scan itself, not this return value,
     is the actual source of truth (see :func:`_open_marker_gripes`).
     """
-    with store.pool.connection() as conn:
-        alert_rows = conn.execute(
-            f"""
-            SELECT r.ref_id, r.alert_source, r.fingerprint, r.created_at,
-                   r.title, r.meta->>'detail' AS detail,
-                   r.meta->>'severity' AS severity, r.meta->>'total' AS total
-              FROM refs r
-              JOIN ref_tags rt ON rt.ref_id = r.ref_id
-              JOIN tags t ON t.tag_id = rt.tag_id
-             WHERE r.kind = 'alert' AND r.retired_at IS NULL
-               AND (r.alert_source LIKE 'watchdog:%%'
-                    OR r.alert_source = ANY(%s)
-                    OR r.alert_source = ANY(%s))
-               AND r.alert_source IS NOT NULL AND r.fingerprint IS NOT NULL
-               AND t.namespace = 'OPEN' AND t.value = %s
-               AND NOT {ACKED_SQL}
-            """,
-            (list(_NURSERY_BACKLOG_SOURCES), list(_TRACKED_SOURCES), STATE_OPEN),
-        ).fetchall()
+    if _alerts_logged_only(store):
+        # Routing waits for the core alert kind. The ledger's first-seen
+        # time restarts with the process, so it is no age clock for the
+        # self-heal budgets, and marker gripes are neither filed nor
+        # auto-closed from it (they stay as they are).
+        log.info("health_digest: remediation router idle: %s", ALERTS_LOGGED_ONLY)
+        return frozenset()
+
+    # The open, unacked set as the alert module reads it (the layout that
+    # took the raises), shaped as the old query's rows.
+    alert_rows = [
+        (
+            a["ref_id"],
+            a["source"],
+            a["fingerprint"],
+            a["created_at"],
+            a["title"],
+            a["detail"],
+            a["severity"],
+            a["total"],
+        )
+        for a in list_open_alerts(store, limit=_OPEN_ALERTS_LIMIT)
+        if a["source"]
+        and a["fingerprint"]
+        and (
+            str(a["source"]).startswith("watchdog:")
+            or a["source"] in _NURSERY_BACKLOG_SOURCES
+            or a["source"] in _TRACKED_SOURCES
+        )
+    ]
 
     marker_gripes = _open_marker_gripes(store)
 
@@ -3482,7 +3505,9 @@ def _route_findings(store: Store) -> frozenset[tuple[str, str]]:
                 source, {"surfaced": 0, "total": 0, "oldest": created_at}
             )
             agg["surfaced"] += 1
-            agg["total"] = max(agg["total"], int(total) if total is not None else 0)
+            agg["total"] = max(
+                agg["total"], int(total) if total is not None else agg["surfaced"]
+            )
             if agg["oldest"] is None or (
                 created_at is not None and created_at < agg["oldest"]
             ):
@@ -3838,7 +3863,9 @@ def health_panel(store: Store, conn: Any | None = None) -> dict[str, Any]:
     ``open_alerts`` is the open-alert count by severity; ``open_critical``
     names the open critical alerts (``ref_id``/``title``, newest first,
     capped at :data:`_PANEL_CRITICAL_CAP`) so a count is never the only
-    trace of a page (gr489194). Returns
+    trace of a page (gr489194). Both come from the alert module's reader;
+    ``alerts_note`` is :data:`ALERTS_LOGGED_ONLY` while raises are only
+    logged (copied database, ``alert`` not on core), else ``None``. Returns
     ``snapshot_age_hours=None`` and an empty ``checks`` list when no
     eval has run yet (a fresh install) — never raises.
 
@@ -3881,46 +3908,24 @@ def health_panel(store: Store, conn: Any | None = None) -> dict[str, Any]:
         else:
             checks[idx] = row
 
+    # Open alerts (acked ones included, as before) from the alert module,
+    # which answers from the layout that took the raises.
     open_by_sev: dict[str, int] = {}
-    try:
-        with _conn_or_pool(store, conn) as c:
-            rows = c.execute(
-                """
-                SELECT r.meta->>'severity', count(*)
-                  FROM refs r
-                  JOIN ref_tags rt ON rt.ref_id = r.ref_id
-                  JOIN tags t ON t.tag_id = rt.tag_id
-                 WHERE r.kind = 'alert' AND r.retired_at IS NULL
-                   AND t.namespace = 'OPEN' AND t.value = %s
-                 GROUP BY 1
-                """,
-                (STATE_OPEN,),
-            ).fetchall()
-        open_by_sev = {str(sev or "warn"): int(n) for sev, n in rows}
-    except Exception:
-        log.exception("health_panel: open-alert count raised")
-
     open_critical: list[dict[str, Any]] = []
-    if open_by_sev.get("critical"):
-        try:
-            with _conn_or_pool(store, conn) as c:
-                crit = c.execute(
-                    """
-                    SELECT r.ref_id, r.title
-                      FROM refs r
-                      JOIN ref_tags rt ON rt.ref_id = r.ref_id
-                      JOIN tags t ON t.tag_id = rt.tag_id
-                     WHERE r.kind = 'alert' AND r.retired_at IS NULL
-                       AND t.namespace = 'OPEN' AND t.value = %s
-                       AND r.meta->>'severity' = 'critical'
-                     ORDER BY r.updated_at DESC
-                     LIMIT %s
-                    """,
-                    (STATE_OPEN, _PANEL_CRITICAL_CAP),
-                ).fetchall()
-            open_critical = [{"ref_id": int(i), "title": t or ""} for i, t in crit]
-        except Exception:
-            log.exception("health_panel: open-critical list raised")
+    note: str | None = None
+    try:
+        note = ALERTS_LOGGED_ONLY if _alerts_logged_only(store) else None
+        alerts = list_open_alerts(store, limit=_OPEN_ALERTS_LIMIT, include_acked=True)
+        for a in alerts:
+            sev = str(a["severity"] or "warn")
+            open_by_sev[sev] = open_by_sev.get(sev, 0) + 1
+        open_critical = [
+            {"ref_id": a["ref_id"], "title": a["title"] or ""}
+            for a in alerts
+            if a["severity"] == "critical"
+        ][:_PANEL_CRITICAL_CAP]
+    except Exception:
+        log.exception("health_panel: open-alert read raised")
 
     return {
         "computed_at": computed_at,
@@ -3928,6 +3933,7 @@ def health_panel(store: Store, conn: Any | None = None) -> dict[str, Any]:
         "checks": checks,
         "open_alerts": open_by_sev,
         "open_critical": open_critical,
+        "alerts_note": note,
     }
 
 
