@@ -354,6 +354,41 @@ def test_a_kind_module_that_cannot_be_read_takes_no_other_kind_down(
         assert api.core_kinds()
 
 
+@pytest.mark.parametrize(
+    ("source", "error"),
+    [
+        ("raise KeyError('boom')\n", "KeyError"),
+        ("raise ValueError('boom')\n", "ValueError"),
+        (
+            "class KindBroke(Exception):\n    pass\n\nraise KindBroke('boom')\n",
+            "KindBroke",
+        ),
+    ],
+)
+def test_a_kind_module_that_raises_anything_on_import_is_left_out_with_its_traceback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    source: str,
+    error: str,
+) -> None:
+    """Import runs the module's own code, which can raise any error, a class of
+    its own included; discovery names it in broken(), keeps the traceback in
+    the log, and every other kind still loads and boots (gr8888353)."""
+    caplog.set_level(logging.ERROR, logger=registry.__name__)
+    _refused(tmp_path / "kinds", {"explodes": source}, error)
+    [record] = [
+        r for r in caplog.records if f"{registry.PACKAGE}.explodes" in r.getMessage()
+    ]
+    assert "is not registered" in record.getMessage()
+    assert record.exc_info is not None
+    assert getattr(record.exc_info[0], "__name__", None) == error
+    healthy = sorted(registry.entries())
+    monkeypatch.setenv("PRECIS_CORE_KINDS", ",".join(healthy))
+    with modules_on_path(kinds_package, tmp_path / "boot", {"explodes": source}):
+        assert sorted(api.core_kinds()) == healthy
+
+
 def test_two_modules_cannot_claim_one_kind(tmp_path: Path) -> None:
     again = EXAMPLE.replace('"zx"', '"zy"')
     _refused(
@@ -465,6 +500,24 @@ def test_a_built_in_wins_a_clash_and_a_broken_plugin_is_skipped(
     assert f"{taken.kind!r} skipped" in logged and "'example' skipped" in logged
     assert "'absent' failed to load" in logged
     assert "'misnamed' failed to load" in logged
+    # Third-party code fails in any way; the log keeps where (gr8888353).
+    failed = [r for r in caplog.records if "failed to load" in r.getMessage()]
+    assert failed and all(r.exc_info is not None for r in failed)
+
+
+def test_entry_point_discovery_that_fails_is_logged_with_its_traceback(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken_metadata(**kwargs: Any) -> list[EntryPoint]:
+        raise RuntimeError("bad metadata")
+
+    builtin = dict(registry.entries())
+    monkeypatch.setattr(registry, "entry_points", broken_metadata)
+    registry.clear()
+    caplog.set_level(logging.WARNING, logger=registry.__name__)
+    assert dict(registry.entries()) == builtin
+    [record] = [r for r in caplog.records if "discovery failed" in r.getMessage()]
+    assert record.exc_info is not None and record.exc_info[0] is RuntimeError
 
 
 def _nested(source: str) -> str:

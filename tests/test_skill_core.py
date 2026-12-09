@@ -17,6 +17,7 @@ from unittest.mock import Mock
 
 import psycopg
 import pytest
+from mcp_dispatch import DispatchError
 
 from precis.config import PrecisConfig
 from precis.dispatch import Hub, boot
@@ -304,7 +305,7 @@ def _call(host: Host, tool: str, arguments: dict[str, Any]) -> str:
     with revision_context(actor=ACTOR):
         try:
             return str(host.execute(tool, arguments))
-        except Exception as exc:  # the Host raises a refusal as a tool error
+        except DispatchError as exc:  # the Host raises a refusal as one
             return str(exc)
 
 

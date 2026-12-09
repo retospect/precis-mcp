@@ -50,6 +50,7 @@ from precis.testing.content import (
     registry_rows,
     seed_created_at,
 )
+from precis.testing.db import connection_dsn
 from precis.utils.db import with_tcp_keepalive
 from tests._alert_rows import state_stamps
 
@@ -595,7 +596,7 @@ def _committed_core(
 
     def connect() -> psycopg.Connection[Any]:
         return psycopg.connect(
-            with_tcp_keepalive(content_db.info.dsn),
+            with_tcp_keepalive(connection_dsn(content_db)),
             connect_timeout=5,
             options="-clock_timeout=10000 -cstatement_timeout=15000",
         )

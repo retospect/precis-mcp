@@ -58,7 +58,7 @@ _BASE = ("precis.content.handler", "ContentHandler")
 #: How many bases :func:`_descends` follows before it stops proving.
 _DEPTH = 8
 
-_log = logging.getLogger(__name__)
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -224,8 +224,8 @@ def _plugin_entries() -> list[KindEntry]:
     found: list[KindEntry] = []
     try:
         points = sorted(entry_points(group=GROUP), key=lambda point: point.name)
-    except Exception as error:  # defensive: the importlib surface is stable
-        _log.warning("%s discovery failed: %s", GROUP, error)
+    except Exception as error:  # any installed distribution's metadata is read here
+        _logger.warning("%s discovery failed: %s", GROUP, error, exc_info=True)
         return found
     for point in points:
         try:
@@ -245,13 +245,15 @@ def _plugin_entries() -> list[KindEntry]:
                 handler=(point.module, point.attr),
             )
         except Exception as error:
-            # Third-party code: one broken plugin must not stop the server.
-            _log.warning(
+            # Loading an entry point runs third-party code, which can raise
+            # anything: one broken plugin is logged and must not stop the server.
+            _logger.warning(
                 "%s plugin %r failed to load (%s): %s",
                 GROUP,
                 point.name,
                 type(error).__name__,
                 error,
+                exc_info=True,
             )
             continue
         found.append(entry)
@@ -278,7 +280,15 @@ def _scan() -> tuple[Mapping[str, KindEntry], Mapping[str, str]]:
         try:
             read.append(_module_entry(module))
         except Exception as error:
+            # Importing a kind module runs its code, which can raise anything:
+            # the failure is that kind's own, logged with its traceback.
             broken[module] = f"{type(error).__name__}: {error}"
+            _logger.error(
+                "core kind module %s is not registered: %s",
+                module,
+                broken[module],
+                exc_info=True,
+            )
     found: dict[str, KindEntry] = {}
     codes: dict[str, str] = {}
     for entry in read:
@@ -286,23 +296,25 @@ def _scan() -> tuple[Mapping[str, KindEntry], Mapping[str, str]]:
         same_code = [e.kind for e in read if e.code == entry.code]
         if len(same_kind) > 1:
             # No order between two claimants could be right: neither is used.
-            broken[entry.handler[0]] = (
-                f"core kind {entry.kind!r} is claimed by both "
-                + " and ".join(same_kind)
+            reason = f"core kind {entry.kind!r} is claimed by both " + " and ".join(
+                same_kind
             )
         elif len(same_code) > 1:
-            broken[entry.handler[0]] = (
+            reason = (
                 f"code {entry.code!r} is claimed by both core kinds "
                 + " and ".join(repr(kind) for kind in same_code)
             )
         else:
             found[entry.kind] = entry
             codes[entry.code] = entry.kind
-    for module, reason in sorted(broken.items()):
-        _log.error("core kind module %s is not registered: %s", module, reason)
+            continue
+        broken[entry.handler[0]] = reason
+        _logger.error(
+            "core kind module %s is not registered: %s", entry.handler[0], reason
+        )
     for entry in _plugin_entries():
         if entry.kind in found or entry.code in codes:
-            _log.warning(
+            _logger.warning(
                 "%s plugin %r skipped: kind or code %r is already taken",
                 GROUP,
                 entry.kind,

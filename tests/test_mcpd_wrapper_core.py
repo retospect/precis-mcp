@@ -7,6 +7,7 @@ Every test that is generic about a core kind is parametrized over the registry
 from __future__ import annotations
 
 import itertools
+import logging
 import runpy
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,8 @@ from precis.testing.content import (
     old_handler,
 )
 from tests.test_content_runtime import runtime as runtime
+
+_logger = logging.getLogger(__name__)
 
 GENERATOR = Path(__file__).resolve().parents[1] / "scripts/gen_mcpd_wrappers.py"
 
@@ -113,6 +116,9 @@ def _importable() -> dict[str, type[ContentHandler]]:
         try:
             found[kind] = registry.handler_class(kind)
         except Exception:
+            # Importing a kind module runs its code, which can raise anything;
+            # the failure is that kind's own, logged here with its traceback.
+            _logger.exception("kind module for %r failed to import", kind)
             continue
     return found
 

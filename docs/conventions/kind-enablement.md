@@ -206,6 +206,8 @@ Rules the registry and the kit hold:
   module claims, is left out and named by `precis.content.registry.broken()`.
   The other kinds keep working; a switch that names the kind left out stops
   the boot, and `tests/test_content_registry.py` fails on it by name.
+  An import or plugin boundary catches `Exception` and logs it with the
+  traceback; that is the form the blind-except ratchet exempts.
 - A port that removes statements on the old tables never edits
   `tests/content_sql_baseline.json`: it records the fall in its delta file
   (the fourth file above). The release owner folds the deltas in with
