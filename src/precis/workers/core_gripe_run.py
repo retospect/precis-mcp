@@ -24,7 +24,11 @@ Runbook (one root R, cap 1):
 4. ``tick --root R`` runs ``plan_dispatch.run_pass(roots=[R])`` in this
    process every ``--every`` seconds (the ``plan_dispatch`` job does the
    same with ``params.roots``). Do not run the worker's ``plan_tick`` pass:
-   it ticks every plan on the database.
+   it ticks every plan on the database. While the factory stop is on
+   (``precis.workers.factory_stop``) the tick refuses unless
+   ``--during-stop`` is passed: one plain ``refusing: ...`` line on stdout,
+   exit 3 (``STOPPED_EXIT``). The stop turns automatic work off, and a
+   tick then is an operator's explicit act, announced on its first line.
 5. One builder host runs the claim side, from an image or checkout at the
    commit under test::
 
@@ -313,14 +317,43 @@ def cancel(store: Any, root: int, *, dry_run: bool) -> list[str]:
     return lines
 
 
-def tick(store: Any, root: int) -> str:
+#: Exit code of a ``tick`` the factory stop refused (``queue`` and
+#: ``failed`` use 1 for their findings).
+STOPPED_EXIT = 3
+
+
+class FactoryStopped(Exception):
+    """The factory stop refused a tick without ``--during-stop``; the
+    message is one plain line."""
+
+
+def tick(store: Any, root: int, *, during_stop: bool = False) -> str:
     """One ``plan_dispatch`` pass scoped to ``root``, as the job runs it:
     the summary line, then its notes (holds, free re-queues), which
-    ``scan`` reads."""
+    ``scan`` reads.
+
+    While the factory stop is on (:func:`precis.workers.factory_stop.state`)
+    the tick is an operator's explicit act: it raises :class:`FactoryStopped`
+    unless ``during_stop``, and with it the output's first line says the
+    stop is on. Each pass reads the stop, so a stop set mid-loop halts an
+    unflagged ``--every`` loop.
+    """
+    from precis.workers import factory_stop
     from precis.workers.job_types import plan_dispatch
 
+    stop = factory_stop.state(store)
+    if stop.on and not during_stop:
+        line = (
+            f"refusing: {stop.describe()}. The stop turns automatic work off; "
+            f"ticking td{root} now is an explicit act: pass --during-stop."
+        )
+        raise FactoryStopped(" ".join(line.split()))
     res = plan_dispatch.run_pass(store, roots=[root])
-    return str(res.render())
+    out = str(res.render())
+    if stop.on:
+        announce = f"{stop.describe()}; ticking td{root} anyway (--during-stop)"
+        out = f"{' '.join(announce.split())}\n{out}"
+    return out
 
 
 def mint(url: str, gripe_id: int, *, production: bool) -> int:
@@ -410,6 +443,11 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     t.add_argument("--root", type=int, required=True)
     t.add_argument("--every", type=float, default=30.0)
     t.add_argument("--once", action="store_true")
+    t.add_argument(
+        "--during-stop",
+        action="store_true",
+        help="tick even while the factory stop is on (an explicit operator act)",
+    )
     c = target("close", "close a chain root and its open nodes won't-do")
     c.add_argument("--root", type=int, required=True)
     c.add_argument("--reason", required=True)
@@ -451,7 +489,12 @@ def _run_scoped(args: argparse.Namespace) -> int:
             print("\n".join(prefix + ln for ln in lines) if lines else "nothing to do")
             return 0
         while True:
-            print(tick(store, args.root), flush=True)
+            try:
+                out = tick(store, args.root, during_stop=args.during_stop)
+            except FactoryStopped as stopped:
+                print(stopped, flush=True)
+                return STOPPED_EXIT
+            print(out, flush=True)
             if args.once:
                 return 0
             time.sleep(args.every)

@@ -110,7 +110,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -1126,6 +1126,7 @@ def run_sweeper_pass(store: Store, *, limit: int = 50) -> BatchResult:
     # ``child-failed:*``-latched todos, unconditional and fleet-wide like
     # the dead-node reap above; called before the generic orphan sweep's
     # early return (below) so an otherwise-empty pass still drains it.
+    # It stands down while the factory stop is on (gr8888530).
     unparked = _run_unpark_pass(store, limit=limit)
     if unparked:
         log.warning(
@@ -2622,6 +2623,45 @@ def _transition_engine_rearm(store: Store, ref_id: int, *, engine_version: str) 
     return "unparked"
 
 
+def _unpark_candidates(store: Store, *, engine_version: str, limit: int) -> int:
+    """How many leaves this layout's unpark pass would visit: the
+    engine-mismatch latches plus the parked leaves. An upper bound on what
+    it would unpark (cool-down and caps are judged under the lock); read
+    only."""
+    n = 0
+    if engine_version:
+        n += len(
+            _enumerate_engine_mismatch_latched(
+                store, engine_version=engine_version, limit=limit
+            )
+        )
+    return n + len(_enumerate_parked_leaves(store, limit=limit))
+
+
+def unpark_stand_down(store: Store, *, would: Callable[[], int]) -> str | None:
+    """The unpark pass's factory-stop gate (gr8888530): the shared entry
+    every unpark pass (old layout and core) calls first.
+
+    Off: ``None``, the pass runs. On: logs and returns ``"N would unpark;
+    stood down: factory stop since <date>"``; the caller writes nothing (no
+    unpark, no cool-down stamp). ``would`` counts without writing; it is
+    called only while the stop is on.
+    """
+    from precis.workers import factory_stop
+
+    stop = factory_stop.state(store)
+    if not stop.on:
+        return None
+    try:
+        count = would()
+    except Exception:  # the count is a report; the stand-down holds anyway
+        log.warning("sweeper: unpark would-count failed", exc_info=True)
+        count = 0
+    line = stop.stood_down(count, "unpark")
+    log.warning("sweeper unpark: %s (%s)", line, stop.describe())
+    return line
+
+
 def _run_unpark_pass(store: Store, *, limit: int) -> int:
     """Run the ``unpark`` phase over up to ``limit`` candidates.
 
@@ -2630,17 +2670,30 @@ def _run_unpark_pass(store: Store, *, limit: int) -> int:
     rest of the sweep, mirroring :func:`_reap_dead_node_orphans`. Returns
     the count actually unparked (``"final"``/``"cooldown"``/``"raced"``
     outcomes are not counted — only a genuine autonomous re-arm is).
+
+    While the factory stop is on the pass stands down
+    (:func:`unpark_stand_down`): no unpark, no cool-down write, 0 returned.
     """
+    try:
+        engine_version = _autocatpath_engine_version()
+    except Exception:  # pragma: no cover - dist metadata absent
+        engine_version = ""
+    if (
+        unpark_stand_down(
+            store,
+            would=lambda: _unpark_candidates(
+                store, engine_version=engine_version, limit=limit
+            ),
+        )
+        is not None
+    ):
+        return 0
     n = 0
     # Engine-changed re-arm (gr498683): a leaf latched ``child-failed-final``
     # for a DETERMINISTIC failure carries the engine rev that produced it
     # (``meta.parked_engine_version``); when the deployed engine moves, the
     # cause it was parked for may be fixed — release it automatically
     # instead of leaving the latch set forever.
-    try:
-        engine_version = _autocatpath_engine_version()
-    except Exception:  # pragma: no cover - dist metadata absent
-        engine_version = ""
     if engine_version:
         for leaf in _enumerate_engine_mismatch_latched(
             store, engine_version=engine_version, limit=limit

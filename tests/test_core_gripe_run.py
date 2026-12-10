@@ -205,7 +205,12 @@ def test_tick_runs_one_scoped_pass(monkeypatch: pytest.MonkeyPatch) -> None:
         res.notes.append("td7: re-queued after git-readonly, not an attempt")
         return res
 
+    from precis.workers import factory_stop
+
     monkeypatch.setattr(plan_dispatch, "run_pass", run_pass)
+    monkeypatch.setattr(
+        factory_stop, "state", lambda store: factory_stop.FactoryStop(on=False)
+    )
     out = kit.tick(object(), 4)
     assert calls == [{"roots": [4]}]
     # The notes reach scan, not only the summary line.

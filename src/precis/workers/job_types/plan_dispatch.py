@@ -617,9 +617,10 @@ Plan roots: the ids named by ``plan:<id>`` tags on live todos, plus every
 live todo whose meta makes it a gate / loop / generator / phase; a root
 inside another root's subtree is folded into it. Closed roots are skipped.
 
-**Kill switch.** ``PRECIS_FACTORY=off`` in the worker's env, a
-``service_config`` row for ``plan_dispatch`` with ``prio = 0`` (any host), or
-``params.dry_run`` makes the pass read-only: every step runs on the
+**Kill switch.** The factory stop (``precis.workers.factory_stop.state``:
+``PRECIS_FACTORY=off`` in the worker's env, or a ``service_config`` row for
+``plan_dispatch`` with ``prio = 0`` on any host), or ``params.dry_run``,
+makes the pass read-only: every step runs on the
 in-memory model and counts what it would have done, nothing is written. The
 job summary's first line is
 ``plan_dispatch: roots=N gates=o/c loops=minted/closed phases=closed
@@ -649,7 +650,6 @@ import hashlib
 import json
 import logging
 import math
-import os
 import re
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
@@ -15693,16 +15693,16 @@ def _step_park_stamp(plan: _Plan, w: _Writer, res: PassResult) -> None:
 
 
 def read_only_reason(store: Any, params: dict[str, Any] | None = None) -> str | None:
-    """Why this pass must not write, or ``None`` when it may."""
-    if os.environ.get("PRECIS_FACTORY", "").strip().lower() == "off":
-        return "PRECIS_FACTORY=off"
-    with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT host FROM service_config WHERE service = %s AND prio = 0 LIMIT 1",
-            (SERVICE,),
-        ).fetchone()
-    if row is not None:
-        return f"service_config {SERVICE} prio 0 on host {row[0]}"
+    """Why this pass must not write, or ``None`` when it may.
+
+    The factory stop is :func:`precis.workers.factory_stop.state`; this adds
+    only ``params.dry_run``.
+    """
+    from precis.workers import factory_stop
+
+    reason = factory_stop.state(store).reason()
+    if reason is not None:
+        return reason
     if (params or {}).get("dry_run"):
         return "params.dry_run"
     return None
