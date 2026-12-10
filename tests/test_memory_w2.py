@@ -15,6 +15,7 @@ from mcp_dispatch_pg import Content
 
 import precis.content as api
 from precis.config import PrecisConfig
+from precis.content.kinds.memory import MemoryHandler as CoreMemoryHandler
 from precis.dispatch import Hub, _try
 from precis.errors import NotFound
 from precis.handlers.memory import MemoryHandler as OldMemoryHandler
@@ -227,7 +228,11 @@ def test_tag_delete_pages_before_mutating_and_binds_the_web_identity(
     store = Mock(pool=SimpleNamespace(connection=lambda: nullcontext(connection)))
     store.get_web_user.return_value = SimpleNamespace(abbrev="reader")
     monkeypatch.setattr(tags, "get_store", lambda request: store)
-    monkeypatch.setattr(tags, "get_runtime", lambda request: _NOT_COPIED)
+    door = CoreMemoryHandler(store.pool, actor=ACTOR)
+    runtime = SimpleNamespace(
+        hub=SimpleNamespace(copied_database=False, handler_for=lambda kind: door)
+    )
+    monkeypatch.setattr(tags, "get_runtime", lambda request: runtime)
     monkeypatch.setattr(
         tags,
         "human_write_context",
@@ -241,7 +246,10 @@ def test_tag_delete_pages_before_mutating_and_binds_the_web_identity(
         assert kwargs["retired"] is True
         assert kwargs["limit"] == 1000
         start = kwargs["offset"]
-        return [SimpleNamespace(id=ident) for ident in remaining[start : start + 1000]]
+        return [
+            SimpleNamespace(id=ident, type="memory", owner=None)
+            for ident in remaining[start : start + 1000]
+        ]
 
     def remove(ids: list[int], **kwargs: Any) -> None:
         assert kwargs == {"remove": ["topic:erase"]}

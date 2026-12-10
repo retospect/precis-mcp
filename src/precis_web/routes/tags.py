@@ -16,17 +16,32 @@ wipe the drive's tag rows post to.
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Form, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 
 from precis import profiles
+from precis.errors import Denied, PrecisError
 from precis.store._tag_filter import tag_filter_string
 from precis.store._tags_ops import _bust_tag_caches
-from precis_web.deps import get_runtime, get_store, human_write_context
+from precis_web.deps import (
+    get_runtime,
+    get_store,
+    human_write_context,
+    templates,
+    web_viewer,
+)
 from precis_web.routes.flags import _safe_local_redirect
+
+if TYPE_CHECKING:
+    from mcp_dispatch_pg import Content, Record
+
+    from precis.content.gate import Principal
+    from precis.content.handler import ContentHandler
 
 router = APIRouter(prefix="/tags", tags=["tags"])
 
@@ -209,7 +224,7 @@ async def delete_tag(
     value: str = Form(...),
     q: str = Form(""),
     back: str = Form(""),
-) -> RedirectResponse:
+) -> Response:
     """Wipe one tag from the entire cluster.
 
     ``DELETE FROM tags`` — the FK on ``ref_tags.tag_id`` is
@@ -220,64 +235,103 @@ async def delete_tag(
     in the same transaction, including retired records. On a copied
     database the old tables refuse writes, so only core taggings change.
 
+    Each core record passes the gate first (gr8888536): check_read, then
+    one check_write per kind per page of 1000. A record the caller may not
+    change keeps the tag, and the answer is a 403 page that counts what
+    was removed and what was kept, by reason. A read-only server refuses
+    before anything changes.
+
     ``back`` returns to the page the button was posted from (the
     drive's tag rows pass the current filtered URL); ``q`` is the
     legacy search-box query — folded into the ``/drive?k=tag`` landing
     when no ``back`` rides along.
     """
-    if namespace in _PROTECTED_NAMESPACES:
+    name = value if namespace in {"OPEN", "FLAG"} else f"{namespace}:{value}"
+    # Core stores one flat name: an OPEN or FLAG value spelled with a
+    # protected prefix names that protected tag (gr8888536 review).
+    prefix, colon, _ = name.partition(":")
+    if namespace in _PROTECTED_NAMESPACES or (
+        colon and prefix in _PROTECTED_NAMESPACES
+    ):
         raise HTTPException(
             status_code=400,
             detail=(
-                f"namespace {namespace!r} is protected; use the standard "
+                f"tag {name!r} is in a protected namespace; use the standard "
                 f'create {{"path": "<kind>/tag", "id": "<id>", "remove": ["<tag>"]}} verb to drop it from a specific ref'
             ),
         )
     store = get_store(request)
-    copied = bool(getattr(get_runtime(request).hub, "copied_database", False))
+    hub = get_runtime(request).hub
+    copied = bool(getattr(hub, "copied_database", False))
 
-    def delete() -> None:
-        from precis.acting_user import actor_for
-        from precis.content import bind, core_kinds
+    def delete(name: str) -> tuple[str, int, Counter[str]]:
+        from precis.content import bind, core_kinds, gate
         from precis.runtime.dispatch import request_actor
 
+        removed = 0
+        kept: Counter[str] = Counter()
         with human_write_context(request):
             enabled = core_kinds()
-            # Resolve the viewer before borrowing the write connection.
-            login = profiles.resolve_viewer(store, profiles.ACTING) if enabled else None
-            user = store.get_web_user(login) if login is not None else None
-            viewer = actor_for(user.abbrev) if user is not None else None
+            # Resolve the viewer and judge the caller before borrowing the
+            # write connection: a run that may not write changes nothing.
+            viewer = web_viewer(store) if enabled else None
+            who = gate.principal(viewer=viewer) if enabled else None
+            if who is not None and who.read_only:
+                raise Denied(
+                    "this server is read-only; no tag was removed",
+                    next="remove the tag from a server that may write",
+                )
             with store.pool.connection() as conn, conn.transaction():
                 if not copied:
                     conn.execute(
                         "DELETE FROM tags WHERE namespace = %s AND value = %s",
                         (namespace, value),
                     )
-                name = (
-                    value if namespace in {"OPEN", "FLAG"} else f"{namespace}:{value}"
-                )
-                if enabled and name and not name.startswith(":"):
+                if who is not None and name and not name.startswith(":"):
                     if name.endswith(":"):
                         name += "unnamed"
                     content = bind(conn, actor=request_actor(), viewer=viewer)
-                    ids: list[int] = []
+                    found: list[Record] = []
                     offset = 0
                     while True:
                         rows = content.find(
                             tags=[name], retired=True, limit=1000, offset=offset
                         )
                         assert isinstance(rows, list)
-                        ids.extend(row.id for row in rows)
+                        found.extend(rows)
                         if len(rows) < 1000:
                             break
                         offset += len(rows)
                     # Collect before removing: mutation would shift later offsets.
-                    for start in range(0, len(ids), 1000):
-                        content.tag(ids[start : start + 1000], remove=[name])
+                    doors = _doors(hub, enabled) if found else {}
+                    for start in range(0, len(found), 1000):
+                        page = found[start : start + 1000]
+                        ids = _writable(who, content, page, doors, name, kept)
+                        if ids:
+                            content.tag(ids, remove=[name])
+                            removed += len(ids)
             # Drop the cached roster only after both layouts commit.
             _bust_tag_caches(conn)
+        return name, removed, kept
 
-    await asyncio.to_thread(delete)
+    name, removed, kept = await asyncio.to_thread(delete, name)
+    if kept:
+        reasons = "\n".join(
+            f"  {count} × {reason}" for reason, count in sorted(kept.items())
+        )
+        return templates.TemplateResponse(
+            request,
+            "error.html.j2",
+            {
+                "title": f"Tag {name} kept on {sum(kept.values())} records",
+                "detail": (
+                    f"Removed {name} from {removed} records. These records "
+                    f"are not yours to change here and keep it:\n{reasons}"
+                ),
+                "status": 403,
+            },
+            status_code=403,
+        )
     pairs: list[tuple[str, str]] = [("k", "tag")]
     if q.strip():
         pairs.append(("q", q.strip()))
@@ -286,3 +340,76 @@ async def delete_tag(
     # become the 303's Location.
     target = _safe_local_redirect(back, "/drive?" + urlencode(pairs))
     return RedirectResponse(url=target, status_code=303)
+
+
+def _doors(hub: Any, kinds: Iterable[str]) -> dict[str, ContentHandler]:
+    """The door that serves each record type on this surface, by type.
+
+    Only the doors the hub booted: a kind it left out (disabled at boot, or
+    not loaded here) has none, so its records count as not served. Nothing
+    is constructed or registered on the hub (gr8888536 review).
+    """
+    from precis.content.handler import ContentHandler
+
+    doors: dict[str, ContentHandler] = {}
+    for kind in sorted(kinds):
+        door = hub.handler_for(kind)
+        if not isinstance(door, ContentHandler):
+            continue
+        for record_type in (door.type, door.comment_type):
+            if record_type is not None:
+                doors[record_type] = door
+    return doors
+
+
+def _writable(
+    who: Principal,
+    content: Content,
+    page: Sequence[Record],
+    doors: Mapping[str, ContentHandler],
+    name: str,
+    kept: Counter[str],
+) -> list[int]:
+    """The ids of one page the gate lets this caller untag; counts the rest.
+
+    Each kind's records pass check_read (served here, on this surface,
+    admitted by the credential, the owner's own in an owner-private kind)
+    and then one check_write per kind for the page, under that kind's tag
+    rules. A record that fails either keeps the tag, counted by reason in
+    ``kept``.
+    """
+    from precis.content import gate
+
+    by_type: dict[str, list[Record]] = {}
+    for row in page:
+        if row.type in doors:
+            by_type.setdefault(doors[row.type].type, []).append(row)
+        elif gate.nameable(who, row):
+            kept[f"{row.type}: not served here"] += 1
+        else:
+            # Naming the type would tell the caller what another owner keeps.
+            kept[gate.HIDDEN] += 1
+    ids: list[int] = []
+    for kind, rows in by_type.items():
+        door = doors[kind]
+        masks = gate.check_read(who, rows, door=door)
+        readable = []
+        for row, mask in zip(rows, masks, strict=True):
+            if mask is None:
+                readable.append(row)
+            else:
+                kept[mask] += 1
+        if not readable:
+            continue
+        try:
+            gate.check_write(
+                who,
+                gate.Write("tag", subjects=readable, remove=[name]),
+                door=door,
+                content=content,
+            )
+        except PrecisError as error:
+            kept[f"{kind}: {error}"] += len(readable)
+            continue
+        ids.extend(row.id for row in readable)
+    return ids

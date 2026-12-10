@@ -68,7 +68,6 @@ from precis.cad.scene import (
 from precis.cad.tessellate import design_aabb, halfspace_clamp_params
 from precis.cad.vec import Vec3, euler_rad_from_matrix
 from precis.cad_resolve import design_resolver
-from precis.content import bind
 from precis.errors import BadInput, NotFound
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref
 from precis.jobrows import results as job_results
@@ -78,6 +77,7 @@ from precis_web.deps import (
     get_store,
     record_drive_open,
     templates,
+    viewer_content,
 )
 from precis_web.drive_redirects import folded_redirect
 from precis_web.timefmt import ago as _ago
@@ -296,12 +296,14 @@ def _recent_proposals(
     store: Store, ref_id: int, limit: int = 6
 ) -> list[dict[str, Any]]:
     """Newest proposals and unfinished requests, newest first."""
+    if jobapi.on_run():
+        with viewer_content(store, kind="cad", ref_id=ref_id) as bound:
+            if bound is None:
+                return []
+            conn, content = bound
+            proposals = products.recent_proposals(conn, content, ref_id, limit=limit)
+        return [{**p, "created": _ago(p["created"])} for p in proposals]
     with store.pool.connection() as conn:
-        if jobapi.on_run():
-            proposals = products.recent_proposals(
-                conn, bind(conn, actor=jobapi.WORKER_ACTOR), ref_id, limit=limit
-            )
-            return [{**p, "created": _ago(p["created"])} for p in proposals]
         rows = job_results.recent_cad_proposals(conn, cad_id=ref_id, limit=limit)
     return [_parse_proposal_row(r) for r in rows]
 
@@ -314,14 +316,13 @@ def _latest_proposal(store: Store, ref_id: int) -> dict[str, Any] | None:
 
 def _proposal_by_job(store: Store, ref_id: int, job_id: int) -> dict[str, Any] | None:
     """Resolve the clicked card: a record ID on runs, a job ID on legacy."""
+    if jobapi.on_run():
+        with viewer_content(store, kind="cad", ref_id=ref_id) as bound:
+            if bound is None:
+                return None
+            proposal = products.proposal_by_id(bound[1], ref_id, job_id)
+        return {**proposal, "created": _ago(proposal["created"])} if proposal else None
     with store.pool.connection() as conn:
-        if jobapi.on_run():
-            proposal = products.proposal_by_id(
-                bind(conn, actor=jobapi.WORKER_ACTOR), ref_id, job_id
-            )
-            return (
-                {**proposal, "created": _ago(proposal["created"])} if proposal else None
-            )
         row = job_results.cad_proposal_by_job(conn, cad_id=ref_id, job_id=job_id)
     return _parse_proposal_row(row) if row else None
 
@@ -331,12 +332,14 @@ def _discussion_thread(
 ) -> list[dict[str, Any]]:
     """The design's discussion window in conversational order, including
     questions still being answered and ones whose answer failed."""
+    if jobapi.on_run():
+        with viewer_content(store, kind="cad", ref_id=ref_id) as bound:
+            if bound is None:
+                return []
+            conn, content = bound
+            thread = products.discussion_thread(conn, content, ref_id, limit=limit)
+        return [{**t, "created": _ago(t["created"])} for t in thread]
     with store.pool.connection() as conn:
-        if jobapi.on_run():
-            thread = products.discussion_thread(
-                conn, bind(conn, actor=jobapi.WORKER_ACTOR), ref_id, limit=limit
-            )
-            return [{**t, "created": _ago(t["created"])} for t in thread]
         rows = job_results.cad_discussion_thread(conn, cad_id=ref_id, limit=limit)
     turns: list[dict[str, Any]] = []
     for job_id, status, result_text, instruction, created in rows:

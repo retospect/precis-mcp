@@ -62,7 +62,6 @@ from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from precis import jobapi
-from precis.content import bind
 from precis.design import history as design_history
 from precis.errors import BadInput, NotFound, Unsupported
 from precis.handlers._slug_ref_shared import resolve_live_slug_ref
@@ -83,6 +82,7 @@ from precis_web.deps import (
     get_store,
     record_drive_open,
     templates,
+    viewer_content,
 )
 from precis_web.drive_redirects import folded_redirect
 from precis_web.timefmt import ago as _ago
@@ -1000,12 +1000,14 @@ def _quest_context(store: Store, ref_id: int) -> dict[str, Any] | None:
 
 def _latest_proposal(store: Store, ref_id: int) -> dict[str, Any] | None:
     """The newest proposal or unfinished proposal request for this design."""
+    if jobapi.on_run():
+        with viewer_content(store, kind="structure", ref_id=ref_id) as bound:
+            if bound is None:
+                return None
+            conn, content = bound
+            saved = products.latest_proposal(conn, content, ref_id)
+        return {**saved, "created": _ago(saved["created"])} if saved else None
     with store.pool.connection() as conn:
-        if jobapi.on_run():
-            saved = products.latest_proposal(
-                conn, bind(conn, actor=jobapi.WORKER_ACTOR), ref_id
-            )
-            return {**saved, "created": _ago(saved["created"])} if saved else None
         row = job_results.latest_structure_proposal(conn, structure_id=ref_id)
     if row is None:
         return None

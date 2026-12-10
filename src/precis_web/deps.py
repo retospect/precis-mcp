@@ -13,7 +13,7 @@ import contextlib
 import logging
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import jinja2
 from fastapi import Request
@@ -205,6 +205,12 @@ def _make_jinja_env() -> jinja2.Environment:
 from precis_web.eye_nav import eye_link
 from precis_web.nav import nav_badges
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from mcp_dispatch_pg import Content
+    from psycopg import Connection
+
 templates = Jinja2Templates(
     env=_make_jinja_env(), context_processors=[nav_badges, eye_link]
 )
@@ -335,6 +341,51 @@ def human_write_context(request: Request) -> contextlib.AbstractContextManager[A
     # ``user:<abbrev>`` — the record factory readers trust for answers.
     stack.enter_context(principal.bind(f"user:{user.abbrev}"))
     return stack
+
+
+def web_viewer(store: Any) -> str | None:
+    """The request's reading identity as a Content actor, or ``None``.
+
+    The auth middleware scopes each request to its login
+    (``profiles.viewing_as``); this is the same resolution the core
+    handlers' viewer makes (``precis.dispatch._construct_handler``).
+    """
+    from precis import profiles
+    from precis.acting_user import actor_for
+
+    login = profiles.resolve_viewer(store, profiles.ACTING)
+    user = store.get_web_user(login) if login is not None else None
+    return actor_for(user.abbrev) if user is not None else None
+
+
+@contextlib.contextmanager
+def viewer_content(
+    store: Any, *, kind: str, ref_id: int
+) -> Iterator[tuple[Connection[Any], Content] | None]:
+    """A connection and Content bound to the web viewer's own authority.
+
+    For reads under one record: the gate judges ``kind`` ``ref_id`` the
+    reads hang under, and yields ``None`` when its kind is gated off this
+    surface or the request's credential does not admit it. The actor and
+    viewer are the viewer's own; with no identified viewer, the request's
+    own actor. Never the worker's actor (gr8888539): a page read acts with
+    the person's authority, not a wider one.
+
+    The viewer is resolved and judged before a connection is borrowed:
+    resolving it reads the account through the same pool, so holding a
+    connection meanwhile would wait on a second one (precis.content).
+    """
+    from precis.content import bind, gate
+    from precis.runtime.dispatch import request_actor
+
+    viewer = web_viewer(store)
+    who = gate.principal(viewer=viewer)
+    if kind in who.disabled or not who.admits(kind, ref_id):
+        yield None
+        return
+    actor = viewer or request_actor()
+    with store.pool.connection() as conn:
+        yield conn, bind(conn, actor=actor, viewer=viewer)
 
 
 async def await_dispatch(

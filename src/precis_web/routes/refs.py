@@ -39,7 +39,7 @@ from fastapi import APIRouter, Form, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from precis import jobapi
-from precis.errors import BadInput, NotFound
+from precis.errors import BadInput, Denied, NotFound
 from precis.handlers._paper_format import bibtex_title
 from precis.handlers.structure import format_calc_identity
 from precis.jobrows.history import outside as job_history_outside
@@ -3683,7 +3683,9 @@ async def undelete(request: Request, kind: str, ref_id: int) -> Response:
 
     Clears ``retired_at`` (idempotent — a no-op if the ref is already live)
     and redirects back to the detail URL, which now resolves: a restored
-    structure 303-hops on to its ``/structure/{slug}`` viewer.
+    structure 303-hops on to its ``/structure/{slug}`` viewer. A core
+    record passes the gate first: check_read as the call's own subject,
+    then check_write for the restore.
     """
     _require_kind(kind, request)
     from precis.content import core_kind_for
@@ -3691,12 +3693,41 @@ async def undelete(request: Request, kind: str, ref_id: int) -> Response:
     if core_kind_for(kind):
 
         def restore() -> None:
+            from precis.content import gate
+            from precis.content.handler import ContentHandler
+
             with human_write_context(request):
-                handler = get_runtime(request).hub.sibling(kind)
+                # Only a door the hub booted: a kind left out at boot (or
+                # gated off this surface) is absent, never built here.
+                handler = get_runtime(request).hub.handler_for(kind)
+                if not isinstance(handler, ContentHandler):
+                    raise NotFound(f"{kind} id={ref_id} not found")
                 with handler._request() as content:
+                    # The gate judges the restore as the delete door's own
+                    # restore would be judged (gr8888538): a record this
+                    # viewer may not read answers as absent, and the write
+                    # passes check_write; a read-only server refuses. No
+                    # transport judged this route's credential, so the read
+                    # check is the full one (asked=False).
+                    who = handler._principal()
                     rows = content.get(ref_id, follow=False)
-                    if not rows or rows[0].type != kind:
+                    if (
+                        not rows
+                        or rows[0].type != kind
+                        or not gate.readable(who, rows[0], door=handler)
+                    ):
                         raise NotFound(f"{kind} id={ref_id} not found")
+                    if who.read_only:
+                        raise Denied(
+                            "this server is read-only; nothing was restored",
+                            next="restore it from a server that may write",
+                        )
+                    gate.check_write(
+                        who,
+                        gate.Write("delete", subjects=rows[:1]),
+                        door=handler,
+                        content=content,
+                    )
                     content.restore(ref_id)
 
         await asyncio.to_thread(restore)
