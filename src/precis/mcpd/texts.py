@@ -32,9 +32,10 @@ SEARCH = (
     "Search one kind or several. Changes nothing. `q` is what to look for, in"
     ' plain words; `t` is the kind ("memory"), several ("paper,patent") or left'
     " out for every kind; other keys narrow the search, e.g."
-    ' {"q": "tag a draft", "t": "skill", "page_size": 5}. {"path":'
-    ' "<kind>/search?"} shows the arguments of one kind\'s search, {"path":'
-    ' "search?"} lists the kinds. Several searches: {"calls": [{...}, {...}]}.'
+    ' {"q": "tag a draft", "t": "skill"}; a core kind caps the hits with `limit`.'
+    ' {"path": "<kind>/search?"} shows the arguments of one kind\'s search,'
+    ' {"path": "search?"} lists the kinds and the `mode` values each takes.'
+    ' Several searches: {"calls": [{...}, {...}]}.'
 )
 
 CREATE = (
@@ -69,6 +70,10 @@ _HEAD = (
     + render("get", "memory/get", id="me1")
     + '. A path ending in ? is help: get {"path": "?"} lists the kinds.\n'
 )
+#: ``mode`` is each kind's own (gr8887939): the ``search?`` page names the
+#: values per kind from the served declarations; a static text cannot know them
+_SEARCH_MODES = render("search", "search?")
+_MODES = f"Search `mode` values per kind: {_SEARCH_MODES}.\n"
 _ARITHMETIC = "Arithmetic: " + render("get", "calc/eval", q="2+3*4") + ".\n"
 _GRIPE = render("create", "gripe/put", text="<command + expected + actual>")
 
@@ -95,6 +100,7 @@ def instructions(verdicts: Mapping[str, Any] | None = None) -> str:
     if skill_reason(verdicts):
         return (
             _HEAD
+            + _MODES
             + _ARITHMETIC
             + "Gripe: "
             + _GRIPE
@@ -106,6 +112,7 @@ def instructions(verdicts: Mapping[str, Any] | None = None) -> str:
         + "Start: "
         + render("search", None, q="<your goal in your own words>", t="skill")
         + " finds the how-to guide.\n"
+        + _MODES
         + _ARITHMETIC
         + "Overview: "
         + render("get", "skill/get", id="precis-overview")
@@ -136,6 +143,7 @@ def restricted_instructions(verdicts: Mapping[str, Any] | None = None) -> str:
     if reason:
         return (
             head
+            + f" Search `mode` values per kind: {_SEARCH_MODES}."
             + f" The how-to guides are not served here (skill: {reason})."
             + " If a call misbehaves, file a gripe quietly with "
             + _GRIPE
@@ -143,6 +151,7 @@ def restricted_instructions(verdicts: Mapping[str, Any] | None = None) -> str:
         )
     return (
         head
+        + f" Search `mode` values per kind: {_SEARCH_MODES}."
         + " Overview: "
         + render("get", "skill/get", id="precis-overview")
         + ". Find skills with "

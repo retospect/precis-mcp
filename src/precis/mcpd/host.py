@@ -399,6 +399,25 @@ def _cap(text: str) -> str:
     return cut + texts.HELP_CUT.format(limit=HELP_LIMIT)
 
 
+def _mode_choices(kind: str, action: Action) -> tuple[str, ...]:
+    """The ``mode`` values ``kind``'s served search takes, from its
+    declaration: the parameter's Literal, else (a core kind, whose wrapper
+    takes any spelling for Content to check) the handler's ``door_choices``;
+    ``()`` when it has no ``mode`` or no finite set."""
+    param = next((p for p in action.params if p.name == "mode"), None)
+    if param is None:
+        return ()
+    schema = param.adapter.json_schema()
+    for option in [schema, *schema.get("anyOf", [])]:
+        if isinstance(option, dict) and isinstance(option.get("enum"), list):
+            return tuple(str(v) for v in option["enum"])
+    from precis.content import core_kind_for, registry
+
+    if core_kind_for(kind) is None:
+        return ()
+    return tuple(registry.handler_class(kind).door_choices("search").get("mode", ()))
+
+
 def _cross_kind(t: Any) -> bool:
     """A ``t`` that today's cross-kind search answers: none, ``*``, a list,
     a named set of kinds (``source``)."""
@@ -642,6 +661,9 @@ class Host:
         lines += [
             'Each kind takes its own narrowing keys: {"path": "<kind>/search?"} lists'
             " them.",
+        ]
+        lines += self._mode_lines()
+        lines += [
             "Across kinds: page_size, sort (relevance or recency), since, until.",
             "Several searches: "
             + render(
@@ -652,6 +674,27 @@ class Host:
             + ".",
         ]
         return "\n".join(lines)
+
+    def _mode_lines(self) -> list[str]:
+        """``mode`` per kind, grouped by the values taken (gr8887939).
+
+        Read from what each served search declares, never one list for all:
+        a legacy wrapper's Literal, a core kind's handler ``door_choices``.
+        A kind that declares no finite set (none, or a free string) is not
+        listed; its ``<kind>/search?`` page says what it takes.
+        """
+        groups: dict[tuple[str, ...], list[str]] = {}
+        for action in self.registry.searchers():
+            for kind in action.kinds:
+                values = _mode_choices(kind, action)
+                if values:
+                    groups.setdefault(values, []).append(kind)
+        if not groups:
+            return []
+        return ["`mode`, per kind (another value is refused):"] + [
+            "- " + ", ".join(values) + ": " + ", ".join(sorted(kinds))
+            for values, kinds in sorted(groups.items(), key=lambda g: -len(g[1]))
+        ]
 
     def _kind_search_page(self, kind: str) -> str:
         package = self.registry.package(kind)
