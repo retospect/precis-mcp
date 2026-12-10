@@ -99,7 +99,7 @@ backup_window_cron_slot() {
 
 # Every deploy no-go window, one "<start> <end> <slot>" line per
 # `<X>_window_*_utc` pair in the defaults file, in file order (the primary
-# 03:00–04:20 leg first). <slot> is the matching `pg_<X>_cron_*` time as
+# 00:30–04:30 leg first). <slot> is the matching `pg_<X>_cron_*` time as
 # HH:MM, or empty when that leg has none — backup_window_decide treats it as
 # "still ahead". 2 when the file is missing or a pair is not HH:MM.
 backup_window_windows() {

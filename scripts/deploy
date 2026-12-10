@@ -147,7 +147,7 @@ Usage:
   scripts/deploy <.ship-sha sha> --pinned     # /go: deploy the GATED sha
   scripts/deploy <ref> --ignore-pin           # deliberately go off-pin
   scripts/deploy <ref> --ignore-backup-window # migration deploy inside the
-                                              # 03:00–04:20 UTC backup window
+                                              # 00:30–04:30 UTC backup window
   scripts/deploy --help | -h                  # this message; no reachability
                                                # check, no ansible, no ssh
 
@@ -164,7 +164,7 @@ not that sha is refused until the pin is deployed (which removes it) or the
 run passes --ignore-pin. --force-rollback also bypasses.
 
 Inside the nightly backup window (bounds in deploy/roles/backups/defaults/
-main.yml, 03:00–04:20 UTC) a deploy that adds a src/precis/migrations/*.sql
+main.yml, 00:30–04:30 UTC) a deploy that adds a src/precis/migrations/*.sql
 relative to origin/prod is refused: the pg_dump holds ACCESS SHARE on every
 table and the migration's DDL would hang behind it. A deploy with no pending
 migration warns and proceeds. --ignore-backup-window overrides, for an
