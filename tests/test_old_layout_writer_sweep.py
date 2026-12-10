@@ -17,14 +17,12 @@ asked, not that the answer was honoured; the tests of each ported path
 
 Allowed without a gate:
 
-* :data:`EXEMPT` paths: the Store itself (it defines the doors), the copy
-  runner, migrations and test kits.
-* Legacy MCP kind handlers (``src/precis/handlers/``, ``src/precis/mcpd/``):
-  on a copied database the kind gate never constructs a handler whose kind is
-  not served on core (``tests/test_copied_database_gate.py``), so their
-  writers are unreachable there.
+* :data:`EXEMPT` paths: the copy runner (``src/precis/port/``) and test kits
+  (``src/precis/testing/``). Every other module under ``src/`` is swept,
+  including ``store/``, ``handlers/``, ``mcpd/``, ``migrations/``, and
+  ``docstore/``.
 * The residual baseline (``tests/data/old_layout_writer_baseline.json``):
-  ungated call sites per file as of 9 Dec 2026. It may only shrink: a new
+  ungated call sites per file as of 10 Dec 2026. It may only shrink: a new
   ungated writer, or one more in a listed file, fails; a file that drops
   below its count fails until the baseline is lowered with
   ``uv run python -m tests.test_old_layout_writer_sweep --write``.
@@ -90,14 +88,9 @@ GATES = frozenset(
 )
 #: Paths (prefixes, relative to the repo) never swept.
 EXEMPT = (
-    "src/precis/store/",
     "src/precis/port/",
-    "src/precis/migrations/",
     "src/precis/testing/",
-    "src/precis/docstore/",
 )
-#: Legacy kind handlers: unreachable on a copied database unless served on core.
-KIND_GATED = ("src/precis/handlers/", "src/precis/mcpd/")
 
 
 def _names(node: ast.AST) -> set[str]:
@@ -151,7 +144,7 @@ def sweep_tree() -> dict[str, int]:
     counts: Counter[str] = Counter()
     for path in sorted(SRC.rglob("*.py")):
         rel = path.relative_to(ROOT).as_posix()
-        if rel.startswith(EXEMPT) or rel.startswith(KIND_GATED):
+        if rel.startswith(EXEMPT):
             continue
         found = ungated_writer_calls(path.read_text(encoding="utf-8"))
         if found:
