@@ -203,13 +203,15 @@ import re
 import secrets
 import subprocess
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from psycopg import Connection
 
+from precis.todocore import gripe_claim
 from precis.todocore import read as todocore_read
 from precis.todocore import status as todocore_status
 from precis.todocore import tags as todocore_tags
@@ -986,7 +988,12 @@ def _claim_batch(store: Store, limit: int) -> list[tuple[int, str]]:
     Ordered ``reopened`` first, then oldest. The conditional
     ``jsonb_set`` UPDATE re-checks the lease at write time, so two
     workers racing the same tick can never both win a gripe.
+
+    With gripe on core the lease is :mod:`precis.todocore.gripe_claim`'s
+    expiring tag, taken under a skip-locked record lock (:func:`_claim_core`).
     """
+    if todocore_read.on_core("gripe"):
+        return _claim_core(store, limit, backfill=False)
     with store.tx() as conn:
         cand = todorow_queues.open_gripes_for_claim(
             conn,
@@ -1055,6 +1062,8 @@ def _claim_backfill(store: Store, limit: int) -> list[tuple[int, str]]:
     """
     if limit <= 0:
         return []
+    if todocore_read.on_core("gripe"):
+        return _claim_core(store, limit, backfill=True)
     with store.tx() as conn:
         cand = todorow_queues.gripes_missing_dispatch_inputs(
             conn,
@@ -1070,6 +1079,106 @@ def _claim_backfill(store: Store, limit: int) -> list[tuple[int, str]]:
     return [(int(r[0]), won[int(r[0])]) for r in cand if int(r[0]) in won]
 
 
+def _claim_core(store: Store, limit: int, *, backfill: bool) -> list[tuple[int, str]]:
+    """One claim arm on core, in one short transaction: select, lock what no
+    other transaction holds, re-read the lease under the lock and tag the
+    rest ``claimed-by:gripe-triage`` until :data:`_CLAIM_MINUTES` from now.
+    The stamp is the lease's expiry, which :func:`_release_leases` matches
+    so a lease re-taken after expiry is never dropped by the old holder."""
+    now = datetime.now(UTC)
+    with store.pool.connection() as conn, conn.transaction():
+        content = todocore_read.reader(conn)
+        if backfill:
+            ids = [
+                int(r[0])
+                for r in gripe_claim.backfill_candidates(
+                    content,
+                    statuses=_BACKFILL_STATUSES,
+                    miss_pattern=_MISS_RE.pattern,
+                    miss_limit=_MISS_LIMIT,
+                    limit=limit,
+                )
+            ]
+        else:
+            ids = [
+                int(r[0])
+                for r in gripe_claim.open_candidates(
+                    content,
+                    now=now,
+                    reopened_tag=_REOPENED_TAG,
+                    miss_pattern=_MISS_RE.pattern,
+                    miss_limit=_MISS_LIMIT,
+                    flood_tag=_FLOOD_TAG,
+                    limit=limit,
+                )
+            ]
+        won = gripe_claim.claim(
+            content, ids, until=now + timedelta(minutes=_CLAIM_MINUTES)
+        )
+    return [(id, won[id].isoformat()) for id in ids if id in won]
+
+
+def core_set_by(created_by: str) -> str:
+    """The old ``set_by`` that :func:`_filed_by_owner` reads, from a core actor.
+
+    The legacy literal ``user`` stays ``user``. A named user is ``user`` only
+    when the handle is one of the owner's (:func:`_owner_handles`): any
+    authenticated filer is not the owner. Every other actor stays as is.
+    """
+    kind, colon, handle = created_by.partition(":")
+    if kind == "user" and colon:
+        return "user" if handle.strip().lower() in _owner_handles() else created_by
+    return created_by
+
+
+def _core_batch_rows(
+    store: Store,
+    claimed: list[tuple[int, str]],
+    *,
+    backfill: set[int] | frozenset[int] = frozenset(),
+) -> list[ClaimedGripe]:
+    """:func:`_batch_rows` from core records (:func:`gripe_claim.reports`)."""
+    from precis.todo import TERMINAL_TODO_STATUSES
+
+    stamps = {int(i): s for i, s in claimed}
+    with store.pool.connection() as conn:
+        found = gripe_claim.reports(
+            todocore_read.reader(conn),
+            stamps,
+            ruling_pattern=_RULING_SQL,
+            comment_kind=_COMMENT_KIND,
+            spec_prefix=_NEEDS_SPEC_PREFIX,
+            digest=_DIGEST_META,
+            terminal_statuses=sorted(TERMINAL_TODO_STATUSES),
+            answer_pattern=_ANSWER_BODY_RE,
+            recommend_prefix=_RECOMMEND_PREFIX,
+            priority_nudge_prefix=_PRIORITY_NUDGE_PREFIX,
+        )
+    by_id = {
+        r.id: _claimed_gripe(
+            ref_id=r.id,
+            title=r.title,
+            created_at=r.created_at,
+            meta=r.meta,
+            set_by=core_set_by(r.created_by),
+            body=r.body,
+            tags=r.tags,
+            dup_count=r.dup_count,
+            ruled_at=r.ruled_at,
+            spec_asked_at=r.spec_asked_at,
+            ask_todo_at=r.ask_todo_at,
+            ask_tag_at=r.ask_tag_at,
+            answered_at=r.answered_at,
+            rec_before=r.rec_before,
+            rec_after=r.rec_after,
+            claim_stamp=stamps[r.id],
+            backfill=r.id in backfill,
+        )
+        for r in found
+    }
+    return [by_id[i] for i, _s in claimed if i in by_id]
+
+
 def _batch_rows(
     store: Store,
     claimed: list[tuple[int, str]],
@@ -1083,6 +1192,8 @@ def _batch_rows(
     severity-only write."""
     from precis.todo import TERMINAL_TODO_STATUSES
 
+    if todocore_read.on_core("gripe"):
+        return _core_batch_rows(store, claimed, backfill=backfill)
     with store.pool.connection() as conn:
         rows = todorow_body.gripe_reports_with_asks(
             conn,
@@ -1118,49 +1229,89 @@ def _batch_rows(
         rec_before,
         rec_after,
     ) in rows:
-        meta = meta if isinstance(meta, dict) else {}
-        parents = meta.get("dup_parents") or ()
-        checked = meta.get("dup_checked") or ()
-        open_tags = frozenset(str(t) for t in tags)
-        by_id[int(ref_id)] = ClaimedGripe(
+        by_id[int(ref_id)] = _claimed_gripe(
             ref_id=int(ref_id),
-            title=str(title),
-            body=str(body),
+            title=title,
             created_at=created_at,
-            tags=open_tags,
-            dup_parents=tuple(p for p in parents if isinstance(p, dict)),
-            dup_checked=frozenset(
-                int(i) for i in checked if str(i).lstrip("-").isdigit()
-            ),
-            dup_count=int(dup_count),
-            reopened=any(
-                t.split(":", 1)[1] == _REOPENED_TAG for t in open_tags if ":" in t
-            ),
-            filed_by_owner=_filed_by_owner(
-                set_by=str(set_by or ""), tags=open_tags, body=str(body)
-            ),
+            meta=meta,
+            set_by=set_by,
+            body=body,
+            tags=tags,
+            dup_count=dup_count,
+            ruled_at=ruled_at,
+            spec_asked_at=spec_asked_at,
+            ask_todo_at=ask_todo_at,
+            ask_tag_at=ask_tag_at,
+            answered_at=answered_at,
+            rec_before=rec_before,
+            rec_after=rec_after,
             claim_stamp=stamps[int(ref_id)],
-            project=next(
-                (
-                    v[len(_PROJECT_TAG_PREFIX) :]
-                    for t in open_tags
-                    if (v := t.split(":", 1)[-1]).startswith(_PROJECT_TAG_PREFIX)
-                ),
-                None,
-            ),
             backfill=int(ref_id) in backfill,
-            ruled=_ruled_flag(
-                ruled_at,
-                answered_at,
-                spec_asked_at,
-                ask_todo_at,
-                ask_tag_at,
-                str(rec_before) if rec_before else None,
-                str(rec_after) if rec_after else None,
-            ),
         )
     # Claim order (reopened first, then oldest) drives the prompt order.
     return [by_id[i] for i, _s in claimed if i in by_id]
+
+
+def _claimed_gripe(
+    *,
+    ref_id: int,
+    title: Any,
+    created_at: datetime,
+    meta: Any,
+    set_by: Any,
+    body: Any,
+    tags: Iterable[Any],
+    dup_count: Any,
+    ruled_at: datetime | None,
+    spec_asked_at: datetime | None,
+    ask_todo_at: datetime | None,
+    ask_tag_at: datetime | None,
+    answered_at: datetime | None,
+    rec_before: Any,
+    rec_after: Any,
+    claim_stamp: str,
+    backfill: bool,
+) -> ClaimedGripe:
+    """One report row, from either layout, as the prompt and writes read it."""
+    meta = meta if isinstance(meta, dict) else {}
+    parents = meta.get("dup_parents") or ()
+    checked = meta.get("dup_checked") or ()
+    open_tags = frozenset(str(t) for t in tags)
+    return ClaimedGripe(
+        ref_id=ref_id,
+        title=str(title),
+        body=str(body),
+        created_at=created_at,
+        tags=open_tags,
+        dup_parents=tuple(p for p in parents if isinstance(p, dict)),
+        dup_checked=frozenset(int(i) for i in checked if str(i).lstrip("-").isdigit()),
+        dup_count=int(dup_count),
+        reopened=any(
+            t.split(":", 1)[1] == _REOPENED_TAG for t in open_tags if ":" in t
+        ),
+        filed_by_owner=_filed_by_owner(
+            set_by=str(set_by or ""), tags=open_tags, body=str(body)
+        ),
+        claim_stamp=claim_stamp,
+        project=next(
+            (
+                v[len(_PROJECT_TAG_PREFIX) :]
+                for t in open_tags
+                if (v := t.split(":", 1)[-1]).startswith(_PROJECT_TAG_PREFIX)
+            ),
+            None,
+        ),
+        backfill=backfill,
+        ruled=_ruled_flag(
+            ruled_at,
+            answered_at,
+            spec_asked_at,
+            ask_todo_at,
+            ask_tag_at,
+            str(rec_before) if rec_before else None,
+            str(rec_after) if rec_after else None,
+        ),
+    )
 
 
 # ── the batch call ────────────────────────────────────────────────────────
@@ -2700,7 +2851,12 @@ def _release_leases(store: Store, gripes: list[ClaimedGripe]) -> int:
     idle them for :data:`_CLAIM_MINUTES`. Same stamp guard as
     :func:`_write_verdict`, minus the STATUS check: our own lease is
     cleared even on a gripe that closed mid-call (a foreign stamp is
-    never touched). Returns the count actually released, in one tx."""
+    never touched). Returns the count actually released, in one tx.
+
+    On core the stamp is the lease tag's expiry: only a tag with that
+    expiry is removed (:func:`gripe_claim.release`)."""
+    if todocore_read.on_core("gripe"):
+        return _release_core(store, [(g.ref_id, g.claim_stamp) for g in gripes])
     released = 0
     with store.tx() as conn:
         for g in gripes:
@@ -2714,6 +2870,15 @@ def _release_leases(store: Store, gripes: list[ClaimedGripe]) -> int:
             )
             released += 1
     return released
+
+
+def _release_core(store: Store, leased: list[tuple[int, str]]) -> int:
+    """Drop core leases by ``(id, stamp)``; the stamp is the lease's expiry."""
+    leases = {int(i): datetime.fromisoformat(s) for i, s in leased}
+    if not leases:
+        return 0
+    with store.pool.connection() as conn, conn.transaction():
+        return gripe_claim.release(todocore_read.reader(conn), leases)
 
 
 def _counter(store: Store, key: str) -> int:
@@ -3267,6 +3432,47 @@ def friction_stats(store: Store) -> dict[str, int]:
 # ── the pass ──────────────────────────────────────────────────────────────
 
 
+#: What a core pass does not do yet: the verdict writes (slice 2 of the
+#: port). The flood and friction sweeps (slice 3) and the asks sync
+#: (slice 4) are skipped with them.
+CORE_STOOD_DOWN = "write triage verdicts (slice 2 of 4 on the new layout)"
+
+
+def _core_pass(store: Store, limit: int | None) -> BatchResult:
+    """A pass with gripe on core: select, claim and read the batch, then
+    release every lease and stand down before the model call — the
+    verdict writes are not on core yet (:data:`CORE_STOOD_DOWN`)."""
+    from precis.content import stood_down
+
+    refusal = stood_down("gripe", CORE_STOOD_DOWN)
+    assert refusal is not None
+    batch = (
+        limit
+        if limit is not None
+        else env_int("PRECIS_TRIAGE_BATCH", _DEFAULT_BATCH, lo=1, hi=200)
+    )
+    # Each arm commits its own leases, so every lease is recorded the moment
+    # its arm returns and the one cleanup covers a later arm or read failing.
+    leased: list[tuple[int, str]] = []
+    gripes: list[ClaimedGripe] = []
+    try:
+        leased.extend(_claim_batch(store, batch))
+        backfill = _claim_backfill(store, batch - len(leased))
+        leased.extend(backfill)
+        gripes = _batch_rows(store, leased, backfill={i for i, _s in backfill})
+    finally:
+        released = _release_core(store, leased)
+    log.warning("gripe_triage: %s", refusal)
+    return BatchResult(
+        handler=SERVICE_NAME,
+        claimed=len(leased),
+        ok=0,
+        failed=0,
+        report_only=True,
+        extra={"stood_down": refusal, "read": len(gripes), "released": released},
+    )
+
+
 def run_gripe_triage_pass(
     store: Store,
     *,
@@ -3295,6 +3501,8 @@ def run_gripe_triage_pass(
     when = now if now is not None else datetime.now(UTC)
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)
+    if todocore_read.on_core("gripe"):
+        return _core_pass(store, limit)
     flood = _flood_sweep(store, notify=notify)
     # The friction lane (gr764123) is model-free — it runs even while
     # the batch call is halted, and fail-soft: a sweep fault must not

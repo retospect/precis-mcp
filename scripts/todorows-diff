@@ -11,11 +11,14 @@ Read-only: one connection; a fresh REPEATABLE READ READ ONLY snapshot every
 limit and rolled back. There is no default database.
 Exit 0 when every named function shows no unexplained difference and no
 failed call; exit 1 otherwise; argument errors exit 2. The logic and the
-registered checks are in src/precis/todocore/check.py.
+registered checks are in src/precis/todocore/check.py; the gripe triage
+checks read the worker's constants, so they sit above the todocore fence in
+src/precis/workers/gripe_triage_check.py and register on import here.
 """
 
 import sys
 
+import precis.workers.gripe_triage_check  # noqa: F401  (registers into CHECKS)
 from precis.todocore.check import main
 
 if __name__ == "__main__":

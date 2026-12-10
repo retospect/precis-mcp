@@ -15,6 +15,10 @@ from precis.store import Store
 from precis.testing import db
 from precis.todocore import check
 
+# The gripe triage checks register from above the todocore fence, as
+# scripts/todorows-diff loads them: every check below covers them too.
+from precis.workers import gripe_triage_check
+
 COPIED = ["--copied-at", "2026-12-06T21:56:00+00:00"]
 
 
@@ -355,6 +359,21 @@ def test_arguments_refuse_unknown_functions_and_naive_times(
         ["identity.title"],
         5,
         Path("r.md"),
+    )
+
+
+def test_the_gripe_triage_checks_register_from_above_the_fence() -> None:
+    """todocore never imports the worker; the script loads its checks."""
+    names = {c.name for c in gripe_triage_check.TRIAGE_READS}
+    assert names == {
+        "queues.open_gripes_for_claim",
+        "queues.gripes_missing_dispatch_inputs",
+        "body.gripe_reports_with_asks",
+    }
+    assert names <= set(check.CHECKS)
+    script = Path(__file__).parents[1] / "scripts" / "todorows-diff"
+    assert "import precis.workers.gripe_triage_check" in script.read_text(
+        encoding="utf-8"
     )
 
 
