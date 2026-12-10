@@ -52,6 +52,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from precis import jobapi
 from precis.jobrows.live import planning as jobrow_live
 from precis.store import Store
 from precis.store._todo_sql import _doable_exclusion_clause
@@ -61,13 +62,16 @@ from precis.todo.views import (
     _hard_block_clause,
     _replan_bypass_clause,
 )
+from precis.todocore import minter as todocore_minter
 from precis.todocore import read as todocore_read
 from precis.todorows import data as todorow_data
 from precis.todorows import status as todorow_status
 from precis.todorows import tree as todorow_tree
+from precis.utils.env import env_float, env_int
 from precis.utils.ref_tree import deleted_in_ancestry
 from precis.workers import planner_guardrails
-from precis.workers._mint import mint_background_job
+from precis.workers._mint import mint_background_job, mint_job_once
+from precis.workers.claim_gates import serialize
 from precis.workers.executors import (
     EXECUTOR_PROVIDES,
     ZERO_LLM_EXECUTORS,
@@ -282,7 +286,25 @@ def run_dispatch_pass(store: Store, *, limit: int = 50) -> BatchResult:
     * ``ok`` = number of child jobs minted
     * ``failed`` = number of parents we couldn't dispatch for
       (bad executor / job_type, validation failure)
+
+    An unreadable copy ledger, a copied database without both switches, or
+    a mixed layout pair stands down first (``_layout_refusal``); todos on
+    core take ``_run_core_pass``, which never runs halt recovery and never
+    touches the old tables.
     """
+    stood_down = _layout_refusal(store)
+    if stood_down is not None:
+        log.warning("dispatch: stood down: %s", stood_down)
+        return BatchResult(
+            handler="dispatch",
+            claimed=0,
+            ok=0,
+            failed=0,
+            extra={"stood_down": stood_down},
+        )
+    if todocore_read.on_core("todo"):
+        return _run_core_pass(store, limit=limit)
+
     from precis.workers.halt_recovery import advance_halt_recovery
 
     advance_halt_recovery(store)
@@ -376,6 +398,307 @@ def run_dispatch_pass(store: Store, *, limit: int = 50) -> BatchResult:
         elif claimed and not skipped:
             n_failed += 1
     return BatchResult(handler="dispatch", claimed=n_claimed, ok=n_ok, failed=n_failed)
+
+
+# ── todos on core ─────────────────────────────────────────────────
+#
+# On a copied database the pass serves one class of parent, the zero-LLM
+# tick (``todocore.minter.ZERO_LLM``): plan dispatch walks plan subtrees
+# only, so a recurring watch's ``graph_garden`` / ``gripe_validate`` /
+# ``ci_watch`` / ``autocatpath_aggregate`` / ``plan_dispatch`` tick has no
+# other core minter. Every other class (planner, fix_gripe, other executor
+# lanes, a runner tag alone) is reported refused by name in ``extra`` and
+# never locked or written. No statement on the core path reads, locks or
+# writes the old tables, and ``lock_dispatch_parent`` is never reached.
+
+#: Why the core pass does not run halt recovery, reported in every result.
+_CORE_HALT_RECOVERY = (
+    "not run on core: recovery and admission guard claude_inproc planner "
+    "parents, a class this pass refuses on core; they return with that "
+    "class's port (gr8888066)"
+)
+#: How many refused ids per class a result lists (the count is complete).
+_REFUSED_SHOWN = 20
+
+
+#: The copy ledger's three answers.
+COPIED, NOT_COPIED, UNKNOWN = "copied", "not copied", "unknown"
+
+
+def _layout(store: Store) -> str:
+    """Read the copy ledger once: copied, not copied, or unknown.
+
+    In a savepoint, so a failed read (a statement timeout, a damaged ledger)
+    leaves the caller's transaction usable and answers ``unknown``.
+    """
+    from precis.port.runner import Runner
+
+    try:
+        with store.pool.connection() as conn, conn.transaction():
+            return COPIED if Runner().copied(conn) else NOT_COPIED
+    except Exception:
+        log.warning("dispatch: copy ledger unreadable", exc_info=True)
+        return UNKNOWN
+
+
+def _layout_refusal(store: Store) -> str | None:
+    """Why the pass must stand down, or None. The first statement of the pass.
+
+    The copy ledger decides whether the old tables are frozen; the two
+    switches decide where todos (``PRECIS_CORE_KINDS``) and jobs
+    (``PRECIS_JOB_RUN``) are read. An unreadable ledger, a copied database
+    without both switches on, or a mixed pair stands the pass down whole,
+    before halt recovery or any candidate read: the old path locks parents
+    ``FOR UPDATE`` on ``refs`` (gr8888066).
+
+    When halt recovery returns its own layout answer (lane
+    halt-recovery-core, ``port/layout.py``) this read moves to that return.
+    """
+    layout = _layout(store)
+    if layout == UNKNOWN:
+        return "the copy ledger is unreadable: nothing is minted this pass"
+    core = todocore_read.on_core("todo")
+    run = jobapi.on_run()
+    if layout == COPIED and not (core and run):
+        return (
+            "the database is copied: the pass runs only with todo in "
+            "PRECIS_CORE_KINDS and PRECIS_JOB_RUN=1, never on the frozen old tables"
+        )
+    if core and not run:
+        return (
+            "todos are on core and jobs are not on job.run (PRECIS_JOB_RUN=1): "
+            "a core todo's job mints only on job.run"
+        )
+    if run and not core:
+        return (
+            "jobs are on job.run and todos are not on core: the old candidate "
+            "read finds child jobs in refs, so it would mint again every pass"
+        )
+    return None
+
+
+def _run_core_pass(store: Store, *, limit: int) -> BatchResult:
+    """The pass on core: mint the zero-LLM ticks, name every refused class."""
+    with store.pool.connection() as conn:
+        found = todocore_minter.candidates(
+            todocore_read.reader(conn),
+            conn,
+            zero_llm=ZERO_LLM_EXECUTORS,
+            terminal=TERMINAL_TODO_STATUSES,
+            limit=limit,
+        )
+    extra: dict[str, Any] = {
+        "layout": "core",
+        "halt_recovery": _CORE_HALT_RECOVERY,
+        "refused": {k: v[:_REFUSED_SHOWN] for k, v in sorted(found.refused.items())},
+        "refused_n": {k: len(v) for k, v in sorted(found.refused.items())},
+    }
+    n_claimed = n_ok = n_failed = 0
+    # Tree spend per root, read once a pass: a watch's ticks share a root.
+    tree_cost: dict[int, float] = {}
+    for parent_id in found.ported:
+        try:
+            # One transaction per parent: the lock spans the recheck, the
+            # mint, the parent's state and its event.
+            with store.pool.connection() as conn, conn.transaction():
+                claimed, minted, skipped = _claim_and_dispatch_core(
+                    store, conn, parent_id, tree_cost
+                )
+        except Exception:
+            log.exception("dispatch: failed to process core todo id=%d", parent_id)
+            n_failed += 1
+            continue
+        n_claimed += claimed
+        if minted:
+            n_ok += 1
+        elif claimed and not skipped:
+            n_failed += 1
+    return BatchResult(
+        handler="dispatch", claimed=n_claimed, ok=n_ok, failed=n_failed, extra=extra
+    )
+
+
+_TREE_COST_SQL = """
+    SELECT COALESCE(SUM(cost_usd), 0)::float
+      FROM llm_call_log
+     WHERE cost_usd IS NOT NULL
+       AND placement IS DISTINCT FROM 'local'
+       AND ref_id = ANY(%s)
+"""
+
+
+def _core_tree_cost(
+    conn: Any, content: Any, parent_id: int, memo: dict[int, float]
+) -> float:
+    """Recorded spend across the core tree holding ``parent_id`` (see
+    ``planner_guardrails._read_tree_cost_usd``), memoised per root."""
+    root = todocore_minter.root_of(content, parent_id)
+    if root not in memo:
+        ids = todocore_minter.tree_ids(content, conn, root)
+        row = conn.execute(_TREE_COST_SQL, (ids,)).fetchone()
+        memo[root] = float(row[0]) if row and row[0] is not None else 0.0
+    return memo[root]
+
+
+def _core_cap(
+    store: Store, conn: Any, content: Any, row: Any, memo: dict[int, float]
+) -> tuple[str, str] | None:
+    """The old guardrails' per-parent caps on core: ``(halt tag, reason)`` or None.
+
+    Tick cap, per-todo cost (``meta.budget_usd`` overrides
+    ``PRECIS_MAX_TODO_USD``; zero halts even at zero spend, as the old
+    ``>=`` did), per-tree cost. The daily ceiling stays off: the old path
+    exempts zero-LLM candidates from it.
+    """
+    max_ticks = env_int("PRECIS_MAX_TICKS", 10)
+    ticks = todocore_read.integer(row, "tick_count") or 0
+    if ticks >= max_ticks:
+        return "halt:tick-cap", f"tick cap hit ({ticks} >= {max_ticks})"
+    max_todo = env_float("PRECIS_MAX_TODO_USD", 2.0)
+    raw = todocore_read.value(row, "budget_usd")
+    if raw is not None:
+        try:
+            grant = float(raw)
+        except (TypeError, ValueError):
+            grant = -1.0
+        if grant >= 0:
+            max_todo = grant
+        else:
+            log.warning(
+                "dispatch: ignoring meta.budget_usd=%r on core todo #%d", raw, row.id
+            )
+    spent = planner_guardrails._read_cost_usd(store, row.id)
+    if spent >= max_todo:
+        return (
+            "halt:cost-cap",
+            f"per-todo cost cap hit (${spent:.2f} >= ${max_todo:.2f})",
+        )
+    max_tree = env_float("PRECIS_MAX_TREE_USD", 10.0)
+    tree = _core_tree_cost(conn, content, row.id, memo)
+    if tree >= max_tree:
+        return (
+            "halt:tree-cost-cap",
+            f"per-tree cost cap hit (${tree:.2f} >= ${max_tree:.2f})",
+        )
+    return None
+
+
+def _claim_and_dispatch_core(
+    store: Store, conn: Any, parent_id: int, tree_cost: dict[int, float]
+) -> tuple[int, bool, bool]:
+    """Lock one zero-LLM tick on core and mint its run; see ``_claim_and_dispatch``.
+
+    Same gates and outcomes as the old path for this class: the tick, todo
+    and tree caps halt, a suspended type waits, bad meta halts
+    (``halt:bad-dispatch``), ``dedupe_pending`` settles the tick, and a mint
+    arms ``child_job_succeeded``. The daily ceiling is an LLM budget the old
+    path already exempts this class from.
+
+    ``dedupe_pending`` types serialize on a per-type transaction lock taken
+    without waiting: the pending check and the mint are one step fleet-wide,
+    so two workers holding different ticks of one type cannot both mint. A
+    worker that misses the lock leaves the tick for the next pass.
+    """
+    content = todocore_read.reader(conn)
+    row = todocore_minter.lock(
+        content,
+        conn,
+        parent_id,
+        zero_llm=ZERO_LLM_EXECUTORS,
+        terminal=TERMINAL_TODO_STATUSES,
+    )
+    if row is None:
+        return (0, False, False)
+    meta = todocore_read.meta(row)
+    executor = str(meta["executor"])
+    job_type = meta.get("job_type")
+    raw_params = meta.get("params")
+
+    cap = _core_cap(store, conn, content, row, tree_cost)
+    if cap is not None:
+        tag, reason = cap
+        todocore_minter.hold(content, parent_id, tag)
+        log.info("dispatch: halted core todo #%d: %s", parent_id, reason)
+        return (0, False, True)
+
+    if isinstance(job_type, str) and job_type in suspended_job_types():
+        return (0, False, False)
+
+    def bad(detail: str) -> tuple[int, bool, bool]:
+        todocore_minter.hold(content, parent_id, "halt:bad-dispatch")
+        log.warning(
+            "dispatch: core todo #%d %s; halted (halt:bad-dispatch)", parent_id, detail
+        )
+        return (1, False, False)
+
+    if not is_known_executor(executor):
+        return bad(f"has unknown meta.executor={executor!r}")
+    if not isinstance(job_type, str):
+        return bad("has missing meta.job_type")
+    spec = get_job_type(job_type)
+    if spec is None:
+        return bad(f"has unknown meta.job_type={job_type!r}")
+    if executor not in spec.compatible_executors:
+        return bad(f"job_type={job_type!r} incompatible with executor={executor!r}")
+    missing_caps = spec.requires - EXECUTOR_PROVIDES[executor]
+    if missing_caps:
+        return bad(
+            f"executor={executor!r} missing caps for {job_type!r}: "
+            f"{sorted(missing_caps)}"
+        )
+    # Missing or null params mean none; anything else that is not an object
+    # is a malformed request, not a request for the defaults.
+    if raw_params is not None and not isinstance(raw_params, dict):
+        return bad(f"has malformed meta.params={raw_params!r}")
+    params: dict[str, Any] = dict(raw_params or {})
+
+    if spec.dedupe_pending and not serialize(conn, f"minter:dedupe:{job_type}"):
+        log.info(
+            "dispatch: core todo #%d waits: another worker is minting %s",
+            parent_id,
+            job_type,
+        )
+        return (0, False, False)
+    if spec.dedupe_pending and todocore_minter.pending_of_type(conn, job_type):
+        todocore_minter.settle_pending(content, conn, parent_id, job_type)
+        log.info(
+            "dispatch: core todo #%d skipped (dedupe_pending=%s)", parent_id, job_type
+        )
+        return (1, False, True)
+
+    todocore_minter.arm_auto_check(content, row)
+    params = _drop_retired_lane_pin(store, executor, params)
+    number, reused = mint_job_once(
+        store,
+        conn=conn,
+        job_type=job_type,
+        executor=executor,
+        title=f"{job_type} (dispatched from todo:{parent_id})",
+        params=params,
+        parent_id=parent_id,
+        # The live-idem unique index on job.run backs the row lock: two
+        # transactions can never both hold a live run for this tick.
+        idem_key=f"minter:td{parent_id}",
+        prio=todocore_read.priority(row),
+        meta_extra={"dispatched_from_todo": parent_id},
+    )
+    if reused:
+        return (1, False, True)
+    todocore_minter.bump_ticks(content, row)
+    todocore_minter.event(
+        conn,
+        parent_id,
+        "job-minted",
+        {"job_id": number, "job_type": job_type, "executor": executor},
+    )
+    log.info(
+        "dispatch: core todo #%d → minted run #%d (job_type=%s, executor=%s)",
+        parent_id,
+        number,
+        job_type,
+        executor,
+    )
+    return (1, True, False)
 
 
 # ── candidate enumeration (unlocked) ──────────────────────────────

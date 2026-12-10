@@ -3368,3 +3368,53 @@ SCHEDULE_READS = (
     ),
 )
 CHECKS.update((c.name, c) for c in SCHEDULE_READS)
+
+
+# ── the minter's class and hold reads (p18b-todo-minter) ──────────────────
+#
+# The core minter classifies a todo from ``read.meta`` (data joined with the
+# state keys the copy moved, ``llm_tier`` among them) and its tag names, and
+# holds it on the hold names. This compares that answer with the same rule
+# applied to the old metadata column and OPEN tag values.
+
+
+def _minter_calls(inputs: Inputs) -> list[Call]:
+    """Sampled todo ids only: the class is a todo's."""
+    ids = dict.fromkeys(inputs.open_todos + inputs.terminal_todos)
+    return [{"ref_id": id} for id in ids]
+
+
+def _minter_old(conn: Connection[Any], call: Call) -> tuple[Any, ...] | None:
+    from precis.todocore import minter as core_minter
+
+    row = data.metadata(conn, ref_id=call["ref_id"])
+    if row is None:
+        return None
+    meta = dict(row[0]) if isinstance(row[0], dict) else {}
+    names = [
+        str(value)
+        for _, value in old_tags.open_tags_of(
+            conn, rt_ref_id_visibility_sql="TRUE", ref_ids=[call["ref_id"]]
+        )
+    ]
+    return (
+        core_minter.class_of(meta, names, ZERO_LLM_EXECUTORS),
+        core_minter.held_by(names),
+    )
+
+
+def _minter_new(content: Content, call: Call) -> tuple[Any, ...] | None:
+    from precis.todocore import minter as core_minter
+
+    row = read.one(content, call["ref_id"])
+    if row is None or row.type != "todo":
+        return None
+    return (
+        core_minter.parent_class(row, ZERO_LLM_EXECUTORS),
+        core_minter.held(row),
+    )
+
+
+CHECKS["minter.class_and_hold"] = Check(
+    "minter.class_and_hold", _minter_calls, _minter_old, _minter_new, _changed_on_core
+)

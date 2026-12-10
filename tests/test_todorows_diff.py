@@ -384,6 +384,7 @@ def test_list_prints_every_check(capsys: pytest.CaptureFixture[str]) -> None:
 
 def test_every_check_names_an_existing_todorows_function() -> None:
     from precis import todorows
+    from precis.todocore import minter
     from precis.workers.job_types import plan_dispatch
 
     for name in check.CHECKS:
@@ -391,6 +392,12 @@ def test_every_check_names_an_existing_todorows_function() -> None:
         if module == "plan_dispatch":
             assert function == "load"
             assert callable(plan_dispatch._load)
+            continue
+        if module == "minter":
+            # One rule over two todorows reads, so no single function names it.
+            assert function == "class_and_hold"
+            assert callable(minter.class_of)
+            assert callable(minter.held_by)
             continue
         assert callable(getattr(getattr(todorows, module), function)), name
 

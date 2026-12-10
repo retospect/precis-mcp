@@ -429,7 +429,15 @@ SERVICES: tuple[ServiceSpec, ...] = (
         default_profiles=_SYS,
         ref_pass=True,
         log_name="dispatch",
-        one_line="Mint kind='job' children under executor-bearing todos.",
+        # On a copied database (todos on core, jobs on job.run) the pass
+        # mints only zero-LLM ticks (job_inproc / ssh_node / devin_api, no
+        # llm_tier) and names every other class refused; a mixed layout pair
+        # stands down. Plan dispatch walks plan subtrees only, so it does not
+        # replace this pass. See workers/dispatch.py "todos on core".
+        one_line=(
+            "Mint kind='job' children under executor-bearing todos "
+            "(on core: zero-LLM ticks only, other classes refused)."
+        ),
         doc_skill="precis-minter-help",
     ),
     ServiceSpec(
