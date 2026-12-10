@@ -556,7 +556,10 @@ def test_the_watermark_outlives_a_retired_core_mint(
     """A tick minted on core and retired before the next pass is still the
     last fire: the watermark is on the recurring, not read from its child."""
     rec = _recurring(content)
-    now, _ = _now()
+    # Pinned inside the hour: on the wall clock, a run at hh:59 put the second
+    # pass past the next hourly tick, which then fired (soak, 10 Dec).
+    _, tick = _now()
+    now = tick + timedelta(minutes=10)
     assert worker.run_schedule_pass(store, now=now).ok == 1
     (child,) = _children(content, rec.id)
     content.retire(child.id)
