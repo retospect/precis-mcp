@@ -151,7 +151,6 @@
   "src/precis/workers/job_types/ci_watch.py": 7,
   "src/precis/workers/job_types/datasheet_pull.py": 4,
   "src/precis/workers/job_types/dep_check.py": 2,
-  "src/precis/workers/job_types/diagnose_gripe.py": 1,
   "src/precis/workers/job_types/doctor_tick.py": 1,
   "src/precis/workers/job_types/draft_refresh.py": 2,
   "src/precis/workers/job_types/memory_triage.py": 7,
