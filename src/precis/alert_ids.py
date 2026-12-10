@@ -280,6 +280,30 @@ ALERT_RULES: tuple[AlertRule, ...] = (
     ),
     _watchdog(
         "infra",
+        "frozen_write",
+        "A process logged a write refused by the database (permission denied "
+        "for a table) — on a copied database, a path still writing the frozen "
+        "old layout.",
+        budget="first occurrence",
+        service=None,
+    ),
+    # One alert per refused table and logger (gr8888550: the heartbeat's
+    # llm-card advertise wrote the frozen refs table once a minute for days,
+    # seen only as a log line).
+    _watchdog(
+        "infra",
+        "frozen_write/{table}/{logger}",
+        "One logger's writes to one table are refused by the database "
+        "(permission denied).",
+        budget="first occurrence",
+        service=None,
+        triage=(
+            "Not a grant gap when the table is an old content table: route the "
+            "writer through core (mcp_dispatch_pg Content) on a copied database."
+        ),
+    ),
+    _watchdog(
+        "infra",
         "endpoint_dark",
         "A busy MCP client label had a recent gap of at least 30 minutes "
         "while other entry points kept calling.",

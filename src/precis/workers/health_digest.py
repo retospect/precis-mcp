@@ -2065,6 +2065,79 @@ def _endpoint_dark_check(conn: Any) -> CheckResult:
     )
 
 
+#: Window the ``frozen_write`` check reads ``worker_logs`` over: two hourly
+#: digest runs, so one refused write is seen by the next run whatever its
+#: phase, and the alert resolves two hours after the last one.
+_FROZEN_WRITE_WINDOW_H = 2
+
+_FROZEN_WRITE_SQL = """
+SELECT table_name, logger, count(*), max(ts), array_agg(DISTINCT host)
+  FROM (
+    SELECT substring(
+               coalesce(payload->>'error_msg', '') || ' ' || message
+               FROM 'permission denied for table ([A-Za-z0-9_.]+)'
+           ) AS table_name,
+           coalesce(logger, '-') AS logger, ts, host
+      FROM worker_logs
+     WHERE ts > now() - make_interval(hours => %s)
+       AND level IN ('WARNING', 'ERROR', 'CRITICAL')
+       AND (message LIKE '%%permission denied for table%%'
+            OR payload->>'error_msg' LIKE '%%permission denied for table%%')
+  ) refused
+ WHERE table_name IS NOT NULL
+ GROUP BY table_name, logger
+ ORDER BY table_name, logger
+"""
+
+
+def _frozen_write_checks(conn: Any) -> list[CheckResult]:
+    """A write the database refused, one finding per table and logger.
+
+    After the copy the old content tables keep SELECT only, so a path still
+    writing them fails with ``permission denied for table <t>``; the caller
+    usually swallows it into a log line (gr8888550: once a minute for three
+    days). Any such line in ``worker_logs`` raises on the next eval.
+    """
+    try:
+        rows = conn.execute(_FROZEN_WRITE_SQL, (_FROZEN_WRITE_WINDOW_H,)).fetchall()
+    except Exception:
+        log.exception("health_digest: frozen_write probe failed")
+        try:
+            conn.rollback()
+        except Exception:
+            log.exception("health_digest: rollback after frozen_write failed")
+        return [
+            CheckResult(
+                "infra", "frozen_write", "unknown", "frozen write: probe failed", _WARN
+            )
+        ]
+    found = [
+        CheckResult(
+            "infra",
+            "frozen_write",
+            "stale",
+            f"{count} write(s) to table {table} refused (permission denied) from "
+            f"logger {logger} in {_FROZEN_WRITE_WINDOW_H}h, last "
+            f"{last.astimezone(UTC).strftime('%Y-%m-%d %H:%M')} UTC, hosts "
+            f"{', '.join(sorted(map(str, hosts)))}. On a copied "
+            "database the old content tables are frozen: route the writer "
+            "through core, do not grant.",
+            _WARN,
+            fingerprint=f"frozen_write/{table}/{logger}",
+        )
+        for table, logger, count, last, hosts in rows
+    ]
+    return found or [
+        CheckResult(
+            "infra",
+            "frozen_write",
+            "ok",
+            f"frozen write: no refused write in {_FROZEN_WRITE_WINDOW_H}h",
+            _WARN,
+        )
+    ]
+
+
 #: The registry service name gating the role3 classifier (see
 #: ``workers/registry.py``'s ``classify`` :class:`ServiceSpec`) — the name
 #: :func:`_classify_gate_enabled` looks up.
@@ -2328,6 +2401,7 @@ def _layer1_checks(store: Store) -> list[CheckResult]:
         out.append(_check_post_migration_steps(conn))
         out += _tool_latency_checks(conn)
         out.append(_endpoint_dark_check(conn))
+        out += _frozen_write_checks(conn)
     if not _classify_gate_enabled(store):
         out = [
             _idle_classify_check() if c.name == "chunks_classified" else c for c in out
@@ -2941,6 +3015,7 @@ _PINNED_FINGERPRINTS: dict[tuple[str, str], str] = {
     ("infra", "tool_latency"): "tool_latency",
     ("infra", "tool_latency_regressed"): "tool_latency_regressed",
     ("infra", "endpoint_dark"): "endpoint_dark",
+    ("infra", "frozen_write"): "frozen_write",
     ("deploy", "post_migration_steps"): "post_migration_steps",
     # The graph gardener left the lease cadences for a recurring todo;
     # its watchdog keeps the id the derived lease check used to emit.

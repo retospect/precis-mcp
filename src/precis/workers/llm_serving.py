@@ -11,6 +11,10 @@ probe fails and nothing is written). Decentralised: each host owns only its own
 ``served_by`` entry on a shared card, so the agent host + the GPU node both serving
 the same 27B advertise into one card without clobbering each other's endpoint.
 
+On a copied database the cards live in core (``core.record`` of type ``llm``,
+the old ``refs.meta`` as its data) and are read and written there through
+``mcp_dispatch_pg.Content``; the old ``refs`` table is frozen (gr8888550).
+
 Design-of-record: ``local-model-router-integration`` (git-only).
 """
 
@@ -23,12 +27,15 @@ import platform
 import re
 import urllib.error
 import urllib.request
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from precis.llm_catalog import LLM_KIND, synced_offerings, upsert_card
+from precis.llm_catalog import LLM_KIND, build_meta, synced_offerings, upsert_card
 from precis.workers.llm_reconcile import llm_served_slots_from_cards
 
 if TYPE_CHECKING:
+    from mcp_dispatch_pg import Content, Record
+
     from precis.store.store import Store
 
 log = logging.getLogger(__name__)
@@ -134,42 +141,68 @@ def _served_by_signature(served: list[dict[str, Any]]) -> frozenset[tuple[Any, .
     return frozenset(tuple(sorted(e.items())) for e in served)
 
 
-def advertise_local_llm(
-    store: Store, host: str, *, base_url: str | None = None
-) -> tuple[int, int]:
-    """Reconcile THIS host's local-LLM advertisement to what its llama-swap serves.
+@dataclass(frozen=True, slots=True)
+class _Card:
+    """One ``llm`` card as this pass reads it, from either layout."""
 
-    For each served model: ensure an ``llm`` card exists, set **this host's**
-    ``served_by`` entry (endpoint + server-side model + ``max_parallel``); drop
-    this host's entry from cards for models it no longer serves; then re-derive the
-    ``resource_slots`` from all cards. Best-effort caller (heartbeat swallows).
-    Returns ``(advertised, pruned)``. No-op (``0, 0``) with no local server / a
-    probe blip.
+    id: int
+    meta: dict[str, Any]
 
-    Only touches entries this function itself owns — those with ``source="auto"``
-    (the default for an entry lacking ``source``, back-compat with everything
-    written before that key existed). An entry stamped ``source="static"`` (e.g.
-    :func:`precis.llm_catalog.seed_slullama_card`'s remote-tunnel card) is never
-    added, replaced, or pruned here, even for this same ``host`` — a static entry
-    routes to a model this host's OWN llama-swap will never discover, so treating
-    it as this pass's business would strip it on the very next heartbeat.
+
+@dataclass(slots=True)
+class _Plan:
+    """The card writes one advertise pass decided on, layout-free."""
+
+    #: ``(model_id, served_by entry)`` for each served model with no card yet.
+    create: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    #: ``(card id, model_id, served_by, offerings)`` for each card that changed.
+    update: list[tuple[int, str, list[dict[str, Any]], list[dict[str, Any]]]] = field(
+        default_factory=list
+    )
+    advertised: int = 0
+    pruned: int = 0
+
+
+def _plan(
+    cards: list[_Card], discovered: dict[str, int], host: str, base_url: str
+) -> _Plan:
+    """Decide this host's card writes from the current cards.
+
+    Only touches entries this pass owns — those with ``source="auto"`` (the
+    default for an entry lacking ``source``, back-compat with everything
+    written before that key existed). An entry stamped ``source="static"``
+    (e.g. :func:`precis.llm_catalog.seed_slullama_card`'s remote-tunnel card)
+    is never added, replaced, or pruned here, even for this same ``host`` — a
+    static entry routes to a model this host's OWN llama-swap will never
+    discover, so treating it as this pass's business would strip it on the
+    very next heartbeat.
+
+    A card is written only when its rebuilt ``served_by`` differs,
+    order-insensitively, from what is stored, or its derived local offering
+    is out of sync (gr502698 — the offering mirrors the card-level
+    ``served_by``). Skipping is safe: dispatch liveness comes from the
+    ``resource_slots`` reservation + ``served_by.endpoint``, re-read on a
+    process-local 60s timer, not from this write's cadence.
     """
-    base_url = base_url or local_serve_url()
-    if not base_url:
-        return (0, 0)
-    discovered = discover_local_models(base_url)
-    if discovered is None:
-        return (0, 0)  # transient probe failure — leave the existing advertisement
-
-    cards = store.list_refs(kind=LLM_KIND, limit=1000)
-    by_model = {(c.meta or {}).get("model_id"): c for c in cards}
 
     def _is_auto_here(e: dict[str, Any]) -> bool:
-        # "auto" is the default (back-compat: every entry written before the
-        # source= key existed) — only "static" opts an entry out of this pass.
         return e.get("host") == host and e.get("source", "auto") != "static"
 
-    advertised = 0
+    def _change(card: _Card, served: list[dict[str, Any]], current: Any) -> None:
+        stored = card.meta.get("offerings") or []
+        synced = synced_offerings(
+            card.meta.get("offerings"), served, prev_served_by=current
+        )
+        if (
+            _served_by_signature(served) != _served_by_signature(current)
+            or synced != stored
+        ):
+            plan.update.append(
+                (card.id, str(card.meta.get("model_id")), served, synced)
+            )
+
+    plan = _Plan()
+    by_model = {c.meta.get("model_id"): c for c in cards}
     for model_id, max_parallel in discovered.items():
         entry = {
             "host": host,
@@ -180,72 +213,117 @@ def advertise_local_llm(
         }
         card = by_model.get(model_id)
         if card is None:
-            upsert_card(
-                store, model_id=model_id, text=_auto_prose(model_id), served_by=[entry]
-            )
+            plan.create.append((model_id, entry))
         else:
-            current = (card.meta or {}).get("served_by") or []
+            current = card.meta.get("served_by") or []
             served = [e for e in current if not _is_auto_here(e)]
             served.append(entry)
-            # Dirty-check: skip the refs write when the rebuilt served_by is,
-            # order-insensitively, unchanged from what's already stored AND the
-            # derived local offering is already in sync (gr502698 — the offering
-            # mirrors the card-level served_by). Safe to skip — dispatch liveness
-            # comes from the resource_slots reservation + served_by.endpoint,
-            # re-read on a process-local 60s timer, not from this write's cadence
-            # or updated_at.
-            synced = synced_offerings(
-                (card.meta or {}).get("offerings"), served, prev_served_by=current
-            )
-            if _served_by_signature(served) != _served_by_signature(
-                current
-            ) or synced != ((card.meta or {}).get("offerings") or []):
-                store.update_ref(
-                    card.id, meta_patch={"served_by": served, "offerings": synced}
-                )
-            else:
-                log.debug(
-                    "llm_serving: served_by unchanged for %s on %s, skipping "
-                    "refs write",
-                    model_id,
-                    host,
-                )
-        advertised += 1
-
-    pruned = 0
+            _change(card, served, current)
+        plan.advertised += 1
     for card in cards:
-        card_model_id = (card.meta or {}).get("model_id")
-        served = (card.meta or {}).get("served_by") or []
-        if card_model_id not in discovered and any(_is_auto_here(e) for e in served):
-            pruned_served = [e for e in served if not _is_auto_here(e)]
-            # Same dirty-check as the advertise path above.
-            synced = synced_offerings(
-                (card.meta or {}).get("offerings"),
-                pruned_served,
-                prev_served_by=served,
-            )
-            if _served_by_signature(pruned_served) != _served_by_signature(
-                served
-            ) or synced != ((card.meta or {}).get("offerings") or []):
-                store.update_ref(
-                    card.id,
-                    meta_patch={"served_by": pruned_served, "offerings": synced},
-                )
-            else:
-                log.debug(
-                    "llm_serving: served_by unchanged pruning %s on %s, "
-                    "skipping refs write",
-                    card_model_id,
-                    host,
-                )
-            pruned += 1
+        current = card.meta.get("served_by") or []
+        if card.meta.get("model_id") not in discovered and any(
+            _is_auto_here(e) for e in current
+        ):
+            _change(card, [e for e in current if not _is_auto_here(e)], current)
+            plan.pruned += 1
+    return plan
+
+
+def advertise_local_llm(
+    store: Store, host: str, *, base_url: str | None = None
+) -> tuple[int, int]:
+    """Reconcile THIS host's local-LLM advertisement to what its llama-swap serves.
+
+    For each served model: ensure an ``llm`` card exists, set **this host's**
+    ``served_by`` entry (endpoint + server-side model + ``max_parallel``); drop
+    this host's entry from cards for models it no longer serves; then re-derive the
+    ``resource_slots`` from all cards. Best-effort caller (heartbeat swallows).
+    Returns ``(advertised, pruned)``. No-op (``0, 0``) with no local server / a
+    probe blip. Which entries are this pass's own: :func:`_plan`.
+
+    On a copied database (:func:`precis.content.is_copied`) the old ``refs``
+    table is frozen, so the cards are read and written in core through
+    :func:`_advertise_core` (gr8888550); the old layout keeps its path.
+    """
+    base_url = base_url or local_serve_url()
+    if not base_url:
+        return (0, 0)
+    discovered = discover_local_models(base_url)
+    if discovered is None:
+        return (0, 0)  # transient probe failure — leave the existing advertisement
+
+    from precis import content
+
+    if content.is_copied(store):
+        return _advertise_core(store, host, base_url, discovered)
+
+    cards = store.list_refs(kind=LLM_KIND, limit=1000)
+    plan = _plan(
+        [_Card(c.id, dict(c.meta or {})) for c in cards], discovered, host, base_url
+    )
+    for model_id, entry in plan.create:
+        upsert_card(
+            store, model_id=model_id, text=_auto_prose(model_id), served_by=[entry]
+        )
+    for card_id, _model_id, served, synced in plan.update:
+        store.update_ref(card_id, meta_patch={"served_by": served, "offerings": synced})
 
     # Re-derive the llm: slot rows from the now-updated cards (cards are the truth;
     # the existing full-namespace reconcile keeps every host's slots consistent).
     fresh = store.list_refs(kind=LLM_KIND, limit=1000)
     store.reconcile_llm_served_slots(llm_served_slots_from_cards(fresh))
 
-    return (advertised, pruned)
+    return (plan.advertised, plan.pruned)
+
+
+# ── on core: the copied database ─────────────────────────────────────────
+
+#: Core actor of every card write, as for alerts and system-written memories.
+SYSTEM_ACTOR = "system"
+
+#: ``pg_advisory_xact_lock`` key serialising the card reconcile across hosts:
+#: two hosts serving one model must not both create its card, and two hosts
+#: rewriting one card's ``served_by`` must not drop each other's entry.
+_CARDS_LOCK = 0x6C6C6D5F63617264  # "llm_card"
+
+
+def _core_cards(content: Content) -> list[_Card]:
+    """Every live ``llm`` card in core, paged."""
+    rows: list[Record] = []
+    while True:
+        page = content.find(types=LLM_KIND, limit=1000, offset=len(rows))
+        assert isinstance(page, list)
+        rows.extend(page)
+        if len(page) < 1000:
+            break
+    return [
+        _Card(row.id, dict(row.data) if isinstance(row.data, dict) else {})
+        for row in rows
+    ]
+
+
+def _advertise_core(
+    store: Store, host: str, base_url: str, discovered: dict[str, int]
+) -> tuple[int, int]:
+    """:func:`advertise_local_llm` on core: one transaction for the cards, then
+    the ``llm:`` slots from the cards it committed."""
+    from mcp_dispatch_pg import Content
+
+    with store.pool.connection() as connection, connection.transaction():
+        connection.execute("SELECT pg_advisory_xact_lock(%s)", (_CARDS_LOCK,))
+        content = Content(connection, actor=SYSTEM_ACTOR)
+        plan = _plan(_core_cards(content), discovered, host, base_url)
+        for model_id, entry in plan.create:
+            meta = build_meta(model_id=model_id, served_by=[entry])
+            meta["offerings"] = synced_offerings(None, meta["served_by"])
+            content.put(LLM_KIND, title=_auto_prose(model_id), data=meta)
+        for card_id, _model_id, served, synced in plan.update:
+            patch: dict[str, Any] = {"served_by": served, "offerings": synced}
+            content.edit(card_id, data=patch)
+        fresh = _core_cards(content)
+    store.reconcile_llm_served_slots(llm_served_slots_from_cards(fresh))
+    return (plan.advertised, plan.pruned)
 
 
 __all__ = ["advertise_local_llm", "discover_local_models", "local_serve_url"]
