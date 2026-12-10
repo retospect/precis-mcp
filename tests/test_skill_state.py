@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 
 from precis.dispatch import Hub
+from precis.errors import BadInput
 from precis.handlers.skill import SkillHandler
+from precis.runtime import PrecisRuntime
 from tests._skill_corpus import _install_corpus, _md
 
 
@@ -579,3 +581,66 @@ def test_fleet_utilisation_renders_seeded_pass_durations(store) -> None:
     assert skill_mod._render_fleet_utilisation(None) == [
         "_stateless build — no worker_logs to read_"
     ]
+
+
+# ── synthesised skills read with an extent (gr8887570) ──────────────────
+
+_SYNTH_MARKERS = {
+    "precis-status": "# precis-status",
+    "precis-help": "precis-help",
+    "precis-toc": "precis-toc",
+}
+
+
+@pytest.mark.parametrize("slug", sorted(_SYNTH_MARKERS))
+def test_synthesised_skill_reads_with_an_extent(skill: SkillHandler, slug: str) -> None:
+    """``skill.eye`` serves a synthesised slug instead of raising "no live
+    skill": the extent path used to look only for a skill file."""
+    plain = skill.get(id=slug).body
+    assert _SYNTH_MARKERS[slug] in plain
+    out = skill.eye(id=slug, extent="verbatim")
+    assert _SYNTH_MARKERS[slug] in out.body
+    assert "no live skill" not in out.body
+
+
+@pytest.mark.parametrize("slug", sorted(_SYNTH_MARKERS))
+def test_runtime_serves_a_synthesised_skill_with_an_extent(
+    runtime_with_store: PrecisRuntime, slug: str
+) -> None:
+    body = runtime_with_store.dispatch(
+        "get", {"kind": "skill", "id": slug, "extent": "verbatim"}
+    )
+    assert "no live skill" not in body
+    assert _SYNTH_MARKERS[slug] in body
+
+
+@pytest.mark.parametrize("slug", sorted(_SYNTH_MARKERS))
+def test_synthesised_skill_eye_refuses_a_bad_extent(
+    skill: SkillHandler, slug: str
+) -> None:
+    """The synthesised short-circuit validates like any skill (gr8887571)."""
+    with pytest.raises(BadInput):
+        skill.eye(id=slug, extent="bogus")
+
+
+@pytest.mark.parametrize("slug", sorted(_SYNTH_MARKERS))
+def test_synthesised_skill_eye_refuses_a_bad_ring(
+    skill: SkillHandler, slug: str
+) -> None:
+    with pytest.raises(BadInput):
+        skill.eye(id=slug, extent="fisheye", ring="bogus")
+
+
+@pytest.mark.parametrize("slug", sorted(_SYNTH_MARKERS))
+def test_synthesised_skill_eye_refuses_q_off_the_verbatim_rung(
+    skill: SkillHandler, slug: str
+) -> None:
+    with pytest.raises(BadInput):
+        skill.eye(id=slug, extent="fisheye", q="embedder")
+
+
+def test_synthesised_skill_eye_strips_a_claimed_worktree_prefix(
+    skill: SkillHandler,
+) -> None:
+    out = skill.eye(id="wt-anything/precis-status", extent="verbatim")
+    assert "# precis-status" in out.body

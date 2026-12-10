@@ -1706,13 +1706,37 @@ class SkillHandler(Handler):
         the store for ``sk:`` handles, so a store-less hub is fine.
         """
         from precis.handlers._eye import EYE_NEXT
-        from precis.utils.eye_render import _SKILL_HANDLE_PREFIX, render_eye
+        from precis.utils.eye_render import (
+            _SKILL_HANDLE_PREFIX,
+            RingFilter,
+            parse_extent,
+            render_eye,
+        )
 
         s = str(id).strip() if id is not None else ""
         if not s:
             raise BadInput("the skill eye needs id=<slug>", next=EYE_NEXT)
+        head, sep, rest = s.partition("/")
+        synth = rest if sep and self._worktree_alias_claimed(head) else s
+        if synth in self._SYNTHESIZED_SKILLS:
+            # A synthesised skill has no file for the ladder to cut and
+            # its body is one short live page: serve it whole, whatever
+            # the rung, rather than refuse a call the tool texts advertise
+            # (``extent: verbatim`` on ``precis-status``). The arguments
+            # are still checked like any skill's: nothing is dropped
+            # silently.
+            try:
+                parse_extent(extent)
+                RingFilter.parse(ring)
+            except ValueError as e:
+                raise BadInput(str(e), next=EYE_NEXT) from e
+            if q is not None and str(q).strip():
+                raise BadInput(
+                    f"synthesised skill {synth!r} has no link ring to expand with q=",
+                    next=EYE_NEXT,
+                )
+            return self.get(id=synth)
         corpus: dict[str, str] | None = None
-        head, sep, _rest = s.partition("/")
         if sep and self._worktree_alias_claimed(head):
             corpus = self._worktree_corpus(head)
         try:

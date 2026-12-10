@@ -112,7 +112,7 @@ the background. No `agentlog` run names them, so add one line each:
 | Model | Role | Where to read it |
 |---|---|---|
 | summariser | wrote the passage summaries that search displays | `get {"path": "llm/get", "id": "op:llm_summarize", "view": "stats"}` — the by-model split |
-| embedder | computed the vectors behind semantic search; generates no text | the Embedder block of `get {"path": "skill/get", "id": "precis-status-help"}` |
+| embedder | computed the vectors behind semantic search; generates no text | the Embedder block of `get {"path": "skill/get", "id": "precis-status"}` |
 | claim drafting | drafted the claim hubs the draft cites | the hub's `trust:` line; "unstamped" means unrecorded |
 
 The per-op stats view maps a source to its models (gr725421 fixed it):

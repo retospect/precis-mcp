@@ -648,10 +648,10 @@ def _queue_timeout_message(verb: str, waited_s: float) -> str:
     """
     health = (
         _call_text(
-            'get {"path": "skill/get", "id": "precis-status-help"}',
+            'get {"path": "skill/get", "id": "precis-status"}',
             "get",
             "skill",
-            id="precis-status-help",
+            id="precis-status",
         )
         + " shows server health; "
         if _skill_served()
@@ -759,7 +759,7 @@ class _DetachedCall:
             )
         else:
             health = (
-                ', and get {"path": "skill/get", "id": "precis-status-help"} '
+                ', and get {"path": "skill/get", "id": "precis-status"} '
                 "shows server health"
                 if _skill_served()
                 else ""
@@ -981,7 +981,7 @@ _INSTRUCTIONS = (
     'Gripe: create {"path": "gripe/put", "text": "<command + expected + actual>"} — file '
     "the moment a call or a skill misbehaves, no asking first. "
     'Conduct: get {"path": "skill/get", "id": "soul"}. '
-    'Build/sha/DB: get {"path": "skill/get", "id": "precis-status-help"}.\n'
+    'Build/sha/DB: get {"path": "skill/get", "id": "precis-status"}.\n'
     f"{_VOICE_GUIDANCE}"
 )
 
@@ -1715,7 +1715,7 @@ _COMMAND_TOOL_DESCRIPTION = (
         args={"queries": ["<goal in your own words>", "<rephrase it>"]},
     )
     + f" | {_COMMAND_EXAMPLE}. Build/sha/DB: "
-    + _command_call("get", kind="skill", id="precis-status-help")
+    + _command_call("get", kind="skill", id="precis-status")
     + "."
 )
 

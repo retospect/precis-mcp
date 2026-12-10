@@ -377,7 +377,7 @@ def test_offload_sync_queue_wait_refuses_unrun_with_health_hint(
     finally:
         monkeypatch.setattr(server, "_tool_semaphore", None)
     assert out.startswith("[error:Upstream]"), out
-    assert "NOT run" in out and "precis-status-help" in out
+    assert "NOT run" in out and '"id": "precis-status"}' in out
     assert ran == []
 
 
@@ -480,7 +480,7 @@ def test_offload_sync_abandoned_write_reports_outcome_and_health_hint(
         abandon = _wait_for_log(caplog, "cancelled after dispatch")
         assert abandon is not None
         assert "put kind=-" in abandon and "write may commit" in abandon
-        assert "precis-status-help" in abandon
+        assert '"id": "precis-status"}' in abandon
         assert any(
             r.name == "precis.calllat" and "outcome=abandoned" in r.getMessage()
             for r in caplog.records

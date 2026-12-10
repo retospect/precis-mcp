@@ -29,7 +29,7 @@ search {"t": "alert", "tags": ["severity:critical"]}  # what is open right now
 get {"path": "job/get", "id": "/claim"}                      # what the claim substrate lets run, per type and host
 get {"path": "job/get", "id": "/throughput"}                 # is the fleet claiming and finishing work
 get {"path": "job/get", "id": "/logs?handler=<cadence>&since=24&level=WARNING"}  # the cadence's own warnings
-get {"path": "skill/get", "id": "precis-status-help"}             # the build serving this process
+get {"path": "skill/get", "id": "precis-status"}             # the build serving this process
 search {"t": "gripe", "q": "<the cadence or the error text>"}  # related open gripes
 ```
 

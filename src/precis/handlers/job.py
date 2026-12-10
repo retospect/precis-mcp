@@ -2540,7 +2540,7 @@ class JobHandler(NumericRefHandler):
             render_next_section(
                 [
                     (
-                        'get {"path": "skill/get", "id": "precis-status-help"}',
+                        'get {"path": "skill/get", "id": "precis-status"}',
                         "build staleness, migrations, latency",
                     ),
                     (

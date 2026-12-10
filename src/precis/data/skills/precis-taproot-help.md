@@ -89,7 +89,7 @@ Attaching evidence from a paper tagged `multi-article` (one stored body bundling
 **Every hub hunts its own opposition.** One sweep, three doors, one
 switch (the `conflict_search` service stays dark until you ask a human
 operator to give it a priority; read whether it is lit now under
-**Dark switches** in `get {"path": "skill/get", "id": "precis-status-help"}`).
+**Dark switches** in `get {"path": "skill/get", "id": "precis-status"}`).
 The sweep: LLM-negated paraphrases of the claim are ANN-searched over
 paper/patent/hub passages ("X has no effect" sits far from "X enhances"
 in embedding space), the hits are verify-budgeted by `paper_rank` with

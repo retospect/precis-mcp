@@ -1236,11 +1236,11 @@ def test_the_queue_timeout_names_the_status_skill_in_the_call_form(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     new = server._queue_timeout_message("put", 3.0)
-    assert 'get {"path": "skill/get", "id": "precis-status-help"}' in new
+    assert 'get {"path": "skill/get", "id": "precis-status"}' in new
     assert "kind=" not in new
     monkeypatch.setattr(server, "_mcp_profile", lambda: "typed")
     assert (
-        'get {"path": "skill/get", "id": "precis-status-help"}'
+        'get {"path": "skill/get", "id": "precis-status"}'
         in server._queue_timeout_message("put", 3.0)
     )
 
