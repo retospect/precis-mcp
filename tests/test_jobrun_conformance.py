@@ -685,6 +685,10 @@ def test_get_returns_every_representable_field_and_none_for_an_unknown_number(
         "footprint": {"ru_maxrss_mb": 7},
         "data": pair.scratch[logical],
         "created_at": pair.created[logical],
+        # Result-apply state (job/0011): no writer sets it yet, the old rows have none.
+        "apply": None,
+        "apply_why": None,
+        "applied_at": None,
     }
 
 

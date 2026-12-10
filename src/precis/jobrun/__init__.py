@@ -106,6 +106,9 @@ class Run:
     created_by: str
     served_host: str | None = None
     served_until: datetime | None = None
+    apply: str | None = None
+    apply_why: str | None = None
+    applied_at: datetime | None = None
 
 
 _RUN_SELECT = """r.id, r.record, r.attempt, r.retry_of, r.parent, r.job_type,
@@ -116,6 +119,9 @@ _RUN_SELECT = """r.id, r.record, r.attempt, r.retry_of, r.parent, r.job_type,
     r.handle_open, r.deadline, r.started_at, r.finished_at, r.error,
     r.footprint, r.summary, r.data, r.created_at, r.created_by,
     r.served_host, r.served_until"""
+# The legacy projection in jobrows.names shares _RUN_SELECT and has no
+# result-apply state; its runs keep the None defaults.
+_RUN_COLUMNS = _RUN_SELECT + ", r.apply, r.apply_why, r.applied_at"
 _HOLDER = "ROW(%s, %s, %s)::core.holder"
 
 
@@ -135,7 +141,7 @@ def _scalar(connection: Connection[Any], query: str, values: tuple[Any, ...]) ->
 
 def _runs(connection: Connection[Any], call: str, values: tuple[Any, ...]) -> list[Run]:
     rows = connection.execute(
-        f"SELECT {_RUN_SELECT} FROM {call} AS r WHERE r.id IS NOT NULL", values
+        f"SELECT {_RUN_COLUMNS} FROM {call} AS r WHERE r.id IS NOT NULL", values
     ).fetchall()
     return [
         Run(
@@ -177,6 +183,9 @@ def _runs(connection: Connection[Any], call: str, values: tuple[Any, ...]) -> li
             created_by=row[37],
             served_host=row[38],
             served_until=row[39],
+            apply=row[40],
+            apply_why=row[41],
+            applied_at=row[42],
         )
         for row in rows
     ]
@@ -719,7 +728,7 @@ def _read_runs(
     connection: Connection[Any], clause: str, values: tuple[Any, ...]
 ) -> list[Run]:
     rows = connection.execute(
-        f"SELECT {_RUN_SELECT} FROM job.run AS r {clause}", values
+        f"SELECT {_RUN_COLUMNS} FROM job.run AS r {clause}", values
     ).fetchall()
     return [
         Run(

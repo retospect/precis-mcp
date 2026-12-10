@@ -1080,7 +1080,12 @@ def run_ssh_node_pass(store: Store, *, limit: int = 1) -> dict[str, int]:
 
 
 def _takeover_watch_only(conn: Any, run: jobapi.Run) -> bool:
-    """Recheck only a polling takeover's reserve and claim pause predicates."""
+    """Recheck only a polling takeover's reserve, claim pause and owner hold.
+
+    An owner hold (job/0011) lets a takeover watch an existing process but never
+    start new work, so a held owner keeps the takeover watch-only.
+    """
+    from precis.jobrun import owner_hold
     from precis.workers import claim_pause
     from precis.workers.executors._common import reserve_host
     from precis.workers.service_config import reserve_active
@@ -1097,6 +1102,7 @@ def _takeover_watch_only(conn: Any, run: jobapi.Run) -> bool:
             reserve_active(conn, reserve_host())
             or run.id in claim_pause.paused_records(conn, [run])
             or run.id in claim_pause.paused_parents(conn, [run])
+            or run.id in owner_hold.held(conn, [run.id])
         )
 
 

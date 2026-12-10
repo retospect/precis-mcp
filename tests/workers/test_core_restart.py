@@ -16,6 +16,7 @@ import pytest
 
 from precis import jobapi, jobrun, liveness
 from precis.content import bind
+from precis.jobrun import owner_hold
 from precis.store import Store
 from precis.testing import jobrun as fixtures
 from precis.testing.content import register_type, registry_rows
@@ -429,6 +430,74 @@ def test_parked_land_takeover_keeps_launch_gates(
             "ok": 0,
             "failed": 0,
         }
+    land_spawn.assert_called_once()
+    run = jobrun.get(connection, number)
+    assert run is not None and run.state == "running" and run.handle_open
+    assert run.handle["pid"] == 5151 and "not_before" not in run.handle
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("on", ["parent", "record"])
+def test_a_held_owners_parked_land_is_taken_watch_only_until_release(
+    core_worker: Store,
+    job_store_connection: psycopg.Connection[Any],
+    land_seams: dict[str, Any],
+    land_spawn: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+    on: str,
+) -> None:
+    """job/0011: a hold row alone (no pause tag) lets a dead holder's open-handle
+    run be taken, but the taker launches nothing while the owner is held."""
+    connection = job_store_connection
+    content = bind(connection, actor=jobapi.WORKER_ACTOR)
+    parent = content.put("todo")
+    number = _detached_run(
+        connection,
+        parent.id,
+        OLD,
+        thing=on == "record",
+        params={"todo_id": parent.id, "branch": "slice/test"},
+    )
+    handle = {
+        "not_before": "2000-01-01T00:00:00Z",
+        "flag": "--checked",
+        "worktree": str(land_seams["tree"]),
+        "subject": "test land",
+        "deadline": (datetime.now(UTC) + LEASE).timestamp(),
+    }
+    assert jobrun.handle_set(connection, number, OLD, handle)
+    before = jobrun.get(connection, number)
+    assert before is not None
+    owner = parent.id if on == "parent" else before.record
+    assert owner is not None
+    owner_hold.hold(connection, [owner], "paused", jobapi.WORKER_ACTOR)
+    jobrun.holder_beat(connection, NEW)
+    connection.commit()
+    spec = _spec(
+        submit=Mock(side_effect=AssertionError("already submitted")),
+        poll=land_slice.poll,
+    )
+    monkeypatch.setattr(ssh_node, "get_job_type", lambda name: spec)
+    for _ in range(2):
+        assert ssh_node.run_ssh_node_pass(core_worker) == {
+            "claimed": 0,
+            "ok": 0,
+            "failed": 0,
+        }
+        run = jobrun.get(connection, number)
+        assert run is not None and run.state == "running" and run.claimed_by == NEW
+        land_spawn.assert_not_called()
+        assert (
+            run.handle_open and "not_before" in run.handle and "pid" not in run.handle
+        )
+        assert run.deadline == before.deadline
+    owner_hold.release(connection, [owner])
+    connection.commit()
+    assert ssh_node.run_ssh_node_pass(core_worker) == {
+        "claimed": 0,
+        "ok": 0,
+        "failed": 0,
+    }
     land_spawn.assert_called_once()
     run = jobrun.get(connection, number)
     assert run is not None and run.state == "running" and run.handle_open
