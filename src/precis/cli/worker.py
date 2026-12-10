@@ -82,11 +82,12 @@ def _should_register(
     pass(es) regardless of profile membership. Otherwise always-register
     cases: a pass in this worker's profile rotation (``name in
     profile_passes`` — tied to ``--profile``, restart-time); a
-    formerly-``PRECIS_*_ENABLED``-gated pass (registry's ``enable_env``);
+    formerly-``PRECIS_*_ENABLED``-gated pass (registry's ``enable_env``) or
+    a ``registers_dark`` one;
     an ``axis:<id>`` pseudo-service; a name with NO ``ServiceSpec`` at
     all (a plugin factory's own pass — it already gated its own
     eligibility). A pass with neither profile membership nor
-    ``enable_env`` does not register.
+    ``enable_env`` nor ``registers_dark`` does not register.
     """
     if skip is not None and name in skip:
         return False
@@ -97,7 +98,7 @@ def _should_register(
     spec = SERVICES_BY_NAME.get(name)
     if spec is None:
         return True
-    return bool(spec.enable_env)
+    return bool(spec.enable_env or spec.registers_dark)
 
 
 _AGENT_LANE_TTL_ENV = "PRECIS_AGENT_LANE_TTL_S"

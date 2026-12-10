@@ -7,7 +7,7 @@ groomer's prod `service_config` row agent-host/`backlog_groom` is prio 0, so
 nothing mints `fix_gripe` todos; a hand-`put` job still runs the code and
 skips at the preflight. Re-arm only on Reto's say:
 `precis service prio <agent-host> backlog_groom 5` (plus the push credential
-below). `diagnose_scan` is off too: the agent host `service_config` prio 5 to 0 at 2026-10-02 22:37Z (Reto, review item monitors-that-go-quiet-2); re-arm with `precis service prio <agent-host> diagnose_scan 5`. Gripes are fixed by thread sessions. What
+below). `diagnose_scan` is off too: the agent host `service_config` prio 5 to 0 at 2026-10-02 22:37Z (Reto, review item monitors-that-go-quiet-2); re-arm with `precis service prio <agent-host> diagnose_scan 5`. The diagnose_scan `service_config` priority is the one switch that lights the pass: no env var gates it (`PRECIS_DIAGNOSE_SCAN_ENABLED` was never read and is gone). On core it still mints nothing until `gripe_ops.comment_open_gripe` exists (gr8887901); `PRECIS_DIAGNOSE_SCAN_DRY_RUN=1` reports what it would mint. Gripes are fixed by thread sessions. What
 follows is reference for the trust model and the deployment contract.
 
 **When.** You're standing up or auditing the `job_type='fix_gripe'`

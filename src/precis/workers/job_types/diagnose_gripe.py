@@ -38,8 +38,22 @@ diagnosis never tags anything.
 Registered as a dispatch-protocol plugin (``spec.dispatch``) under
 ``claude_inproc`` — see ``precis.workers.job_types`` for the protocol.
 The minting half (select undiagnosed open gripes, cap the fan-out, dedup
-by idem_key) is :mod:`precis.workers.diagnose_scan`, dark behind
-``PRECIS_DIAGNOSE_SCAN_ENABLED``.
+by idem_key) is :mod:`precis.workers.diagnose_scan`, dark until its
+``service_config`` priority is raised (its one switch; no env var).
+
+**On core** (``gripe`` in ``PRECIS_CORE_KINDS`` and ``PRECIS_JOB_RUN=1``,
+see :func:`layout`) the job reads the gripe and writes its result on core
+content and never touches the frozen tables. It writes before it spends:
+before the clone and before the model call it checks that ``gripe_ops`` has a
+core writer and that the gripe is a live, open core gripe with no diagnosis
+yet, and otherwise finishes ``cancelled`` with the reason in a ``job_event``
+and no model call. The model's text is masked once, then written as a
+``job_result`` under the gripe before any comment is tried; every later step
+(the comment, a reclaim, a deferred retry, an explicit retry with fresh
+scratch data) reads that result before checking the model or the sandbox, so
+none pays twice. The comment and tag go through ``gripe_ops`` (see
+``_WRITER``), which checks under the gripe's lock that it is still open and
+undiagnosed; this module has no gripe writer of its own.
 """
 
 from __future__ import annotations
@@ -49,8 +63,10 @@ import os
 import re
 import shutil
 import subprocess
-from datetime import UTC, datetime
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from precis.utils.claude_agent import (
@@ -59,6 +75,7 @@ from precis.utils.claude_agent import (
     ContainerRequiredError,
 )
 from precis.utils.llm.router import Tier, is_claude_model, resolve_model
+from precis.utils.secret_scan import mask_secrets
 from precis.workers.executors._common import append_chunk as _append_chunk
 from precis.workers.job_types import JobTypeSpec
 from precis.workers.job_types.fix_gripe import (
@@ -96,6 +113,15 @@ DESCRIPTION: str = (
 
 _GRIPE_COMMENT_KIND = "gripe_comment"
 _DIAGNOSIS_PREFIX = "DIAGNOSIS (auto, job {job_id}):"
+#: The literal head of the comment a live diagnosis leaves, up to the job id:
+#: what "this gripe is diagnosed" means on the old tables and on core alike
+#: (diagnoses from before the copy exist only as such comments).
+DIAGNOSIS_MARKER = _DIAGNOSIS_PREFIX.split("{", 1)[0].strip()
+#: The ``job_result`` kind of a saved diagnosis, written under the gripe.
+_RESULT_KIND = "gripe.diagnosis"
+#: Wait before a run whose comment write failed after the model call tries
+#: again; the retry reads the saved result and makes no second call.
+_WRITE_RETRY = timedelta(minutes=5)
 _CONFIDENCE_RE = re.compile(r"Confidence:\s*([01](?:\.\d+)?)", re.IGNORECASE)
 
 #: Iff PRECIS_DIAGNOSE_AUTOPROMOTE=1 AND confidence >= this threshold, the
@@ -105,6 +131,43 @@ _AUTOPROMOTE_THRESHOLD = 0.8
 #: Public — backlog_groom imports this to build its OPEN:auto-fix selection
 #: filter, so the tag string has exactly one owner.
 AUTOFIX_TAG = "auto-fix"
+
+
+class LayoutRefused(RuntimeError):
+    """The scan or the job runs against a mix of old and core layouts."""
+
+
+def layout(store: Any) -> str:
+    """``"core"`` or ``"old"``: where the scan and the job read and write.
+
+    The one check at the top of the scan and of the job, and the one refusal
+    text. Core needs both switches, ``gripe`` in ``PRECIS_CORE_KINDS`` (the
+    gripe, its comments and tags) and ``PRECIS_JOB_RUN=1`` (the mint and the
+    run); one without the other would read one layout and write the other,
+    and neither switch on a copied database would use frozen tables.
+    """
+    from precis import jobapi
+    from precis.todocore import read as todocore_read
+
+    gripe = todocore_read.on_core("gripe")
+    runs = jobapi.on_run()
+    if gripe and runs:
+        return "core"
+    if gripe or runs:
+        raise LayoutRefused(
+            "diagnose_gripe needs both gripe in PRECIS_CORE_KINDS and "
+            f"PRECIS_JOB_RUN=1; this process has gripe {'on' if gripe else 'off'} "
+            f"core and job.run {'on' if runs else 'off'}"
+        )
+    from precis.content import is_copied
+
+    if is_copied(store):
+        raise LayoutRefused(
+            "diagnose_gripe: this database was copied to the new layout but "
+            "neither gripe in PRECIS_CORE_KINDS nor PRECIS_JOB_RUN=1 is set; "
+            "the old tables are frozen"
+        )
+    return "old"
 
 
 def _autopromote_enabled() -> bool:
@@ -364,6 +427,178 @@ def _record_agent_cost(
     )
 
 
+# ── Core layout: check, write, finish ───────────────────────────────
+
+
+def _refuse(ctx: Any, reason: str) -> None:
+    """Finish ``cancelled`` with the named reason and no spend."""
+    log.warning("diagnose_gripe: refused: %s", reason)
+    ctx.append_chunk("job_event", f"diagnose_gripe refused: {reason}.")
+    ctx.set_status("cancelled")
+
+
+def _core_target(store: Any, gripe_id: int) -> tuple[Any, list[Any]] | str:
+    """The live open core gripe and its timeline blocks, or why it cannot be
+    written: the check the job makes before it clones or calls the model."""
+    from precis.todocore import comments, read, status
+
+    with store.pool.connection() as conn:
+        content = read.reader(conn)
+        row = read.one(content, gripe_id)
+        if row is None or row.type != "gripe":
+            return f"gripe gr{gripe_id} not found on core"
+        if row.retired_at is not None:
+            return f"gripe gr{gripe_id} is retired on core"
+        state = status.status_or_open(row)
+        if state != "open":
+            return f"gripe gr{gripe_id} is not open on core (status {state})"
+        pieces = comments.pieces(content, gripe_id, _GRIPE_COMMENT_KIND)
+    texts = [str(piece.text or "") for piece in pieces]
+    if any(text.startswith(DIAGNOSIS_MARKER) for text in texts):
+        return f"gripe gr{gripe_id} already carries a diagnosis"
+    body = SimpleNamespace(text=str(row.text or ""))
+    return row, [body, *(SimpleNamespace(text=text) for text in texts)]
+
+
+#: ``gripe_ops``' core writer the job needs (gr8887901 is making the gripe
+#: operations work on core; this module adds no writer of its own)::
+#:
+#:     comment_open_gripe(store, gid, text, *, tag=None, unless_startswith=None) -> str
+#:
+#: Under the gripe's lock on core it returns ``gone`` (missing or retired),
+#: ``not open`` (STATUS is not open), ``already`` (a comment with exactly this
+#: text is there, the replay case: it still adds ``tag`` while the gripe is
+#: open), ``diagnosed`` (another comment starts with ``unless_startswith``)
+#: or, after writing the comment and then ``tag`` if given, ``written``.
+_WRITER = "comment_open_gripe"
+_NO_WRITER = (
+    f"gripe_ops has no core writer for a diagnosis yet ({_WRITER}, gr8887901); "
+    "a second gripe writer here is ruled out"
+)
+
+
+def _core_writer() -> Callable[..., str] | None:
+    """``gripe_ops``' core diagnosis writer, or None while it does not exist."""
+    from precis.utils import gripe_ops
+
+    writer = getattr(gripe_ops, _WRITER, None)
+    return writer if callable(writer) else None
+
+
+def has_core_writer() -> bool:
+    """Whether a core run could write its diagnosis; the scan's dry run reads it."""
+    return _core_writer() is not None
+
+
+def _saved_result(store: Any, gripe_id: int) -> tuple[str, int | None] | None:
+    """The newest saved diagnosis of this gripe, ``(text, run)``, or None.
+
+    The ``job_result`` record under the gripe outlives the run that paid for
+    it: a reclaim, a deferred retry and an explicit retry (fresh scratch
+    data) all find it here before any spend."""
+    from precis.todocore import read
+
+    with store.pool.connection() as conn:
+        rows = read.reader(conn).find(
+            types="job_result",
+            under=gripe_id,
+            where={"kind": _RESULT_KIND},
+            order="-created",
+            limit=1,
+            mark=None,
+        )
+    assert isinstance(rows, list)
+    for row in rows:
+        text = str(row.text or "").strip()
+        run = row.data.get("run") if isinstance(row.data, dict) else None
+        if text:
+            return text, run if isinstance(run, int) else None
+    return None
+
+
+def _save_result(ctx: Any, gripe_id: int, text: str, model: str) -> bool:
+    """Write the paid ``text`` as a ``job_result`` under the gripe, now, in its
+    own transaction (``ctx.result`` only lands with the success transition,
+    so a crash before it would lose the spend)."""
+    from precis import jobapi, jobrun
+    from precis.workers import run_state
+
+    try:
+        with ctx.store.pool.connection() as conn, conn.transaction():
+            made = jobrun.result(
+                conn,
+                ctx.ref_id,
+                run_state._holder(),
+                "job_result",
+                jobapi.WORKER_ACTOR,
+                title=f"diagnosis of gr{gripe_id}",
+                text=text,
+                data={
+                    "kind": _RESULT_KIND,
+                    "run": ctx.ref_id,
+                    "gripe_id": gripe_id,
+                    "model": model,
+                },
+                under=gripe_id,
+            )
+    except Exception:
+        log.warning("diagnose_gripe: result save failed", exc_info=True)
+        return False
+    return made is not None
+
+
+def _finish_core(ctx: Any, gripe_id: int, text: str, *, run: int) -> None:
+    """Write the saved diagnosis ``text`` (job ``run``'s) through
+    ``gripe_ops`` and end this run.
+
+    A write that fails after the paid call parks the run to try again; the
+    text is already a ``job_result`` under the gripe, so no retry spends."""
+    writer = _core_writer()
+    if writer is None:
+        _refuse(ctx, _NO_WRITER)
+        return
+    confidence = _parse_confidence(text)
+    comment = f"{_DIAGNOSIS_PREFIX.format(job_id=run)}\n{text}"
+    tag = (
+        AUTOFIX_TAG
+        if confidence is not None
+        and confidence >= _AUTOPROMOTE_THRESHOLD
+        and _autopromote_enabled()
+        else None
+    )
+    try:
+        outcome = writer(
+            ctx.store,
+            gripe_id,
+            comment,
+            tag=tag,
+            unless_startswith=DIAGNOSIS_MARKER,
+        )
+    except Exception as exc:
+        note = f"diagnose_gripe: diagnosis saved under gr{gripe_id}, comment write failed: {exc}"
+        log.warning("%s", note, exc_info=True)
+        if not ctx.defer(datetime.now(UTC) + _WRITE_RETRY, note):
+            ctx.record_failure(note)
+        return
+    if confidence is not None:
+        ctx.set_meta(confidence=confidence)
+    if outcome in ("written", "already"):
+        ctx.append_chunk(
+            "job_summary",
+            f"Diagnosed gripe:{gripe_id} (confidence="
+            f"{confidence if confidence is not None else 'unknown'}).",
+        )
+    else:
+        # The gripe closed, was retired or was diagnosed meanwhile: nothing
+        # is written to it, the paid text stays as its job_result.
+        ctx.append_chunk(
+            "job_summary",
+            f"Diagnosis of gripe:{gripe_id} kept as a job_result, not commented: "
+            f"{outcome}.",
+        )
+    ctx.set_status("succeeded")
+
+
 # ── Dispatch (plugin protocol, claude_inproc) ───────────────────────
 
 
@@ -389,6 +624,23 @@ def _dispatch(ctx: Any, spec: Any) -> None:
         ctx.record_failure(f"diagnose_gripe: malformed params ({exc})")
         return
 
+    try:
+        on_core = layout(ctx.store) == "core"
+    except LayoutRefused as exc:
+        _refuse(ctx, str(exc))
+        return
+
+    if on_core:
+        if _core_writer() is None:
+            _refuse(ctx, _NO_WRITER)
+            return
+        saved = _saved_result(ctx.store, gripe_id)
+        if saved is not None:
+            # An earlier run already paid (a reclaim, a deferred or an explicit
+            # retry): write that text, never call the model again.
+            _finish_core(ctx, gripe_id, saved[0], run=saved[1] or ctx.ref_id)
+            return
+
     model = os.environ.get("PRECIS_DIAGNOSE_CLAUDE_MODEL") or resolve_model(Tier.BIG)
     if not is_claude_model(model):
         ctx.append_chunk(
@@ -398,10 +650,22 @@ def _dispatch(ctx: Any, spec: Any) -> None:
         ctx.set_status("cancelled")
         return
 
-    ref = ctx.store.get_ref(kind="gripe", id=gripe_id)
-    if ref is None:
-        ctx.record_failure(f"diagnose_gripe: gripe id={gripe_id} not found")
-        return
+    if on_core:
+        target = _core_target(ctx.store, gripe_id)
+        if isinstance(target, str):
+            _refuse(ctx, target)
+            return
+        row, blocks = target
+        ref_title = str(row.title or "")
+        # resolve_repo_for_gripe reads repo: tags through ``tags_for``.
+        repo_store: Any = SimpleNamespace(tags_for=lambda _id: list(row.tags))
+    else:
+        ref = ctx.store.get_ref(kind="gripe", id=gripe_id)
+        if ref is None:
+            ctx.record_failure(f"diagnose_gripe: gripe id={gripe_id} not found")
+            return
+        ref_title = ref.title
+        repo_store = ctx.store
 
     try:
         cfg = load_config_from_env()
@@ -409,7 +673,7 @@ def _dispatch(ctx: Any, spec: Any) -> None:
         ctx.record_failure(f"diagnose_gripe: {exc}")
         return
     try:
-        repo_dir = resolve_repo_for_gripe(ctx.store, gripe_id, cfg)
+        repo_dir = resolve_repo_for_gripe(repo_store, gripe_id, cfg)
     except ValueError as exc:
         ctx.record_failure(f"diagnose_gripe: {exc}")
         return
@@ -443,11 +707,12 @@ def _dispatch(ctx: Any, spec: Any) -> None:
         ctx.set_status("cancelled")
         return
 
-    blocks = ctx.store.chunks.list_chunks_for_ref(gripe_id)
+    if not on_core:
+        blocks = ctx.store.chunks.list_chunks_for_ref(gripe_id)
     if not blocks:
         ctx.record_failure(f"diagnose_gripe: gripe id={gripe_id} has no body chunk")
         return
-    prompt = _compose_prompt(ref_title=ref.title, blocks=blocks)
+    prompt = _compose_prompt(ref_title=ref_title, blocks=blocks)
 
     clone_dir = cfg.work_dir / "diagnose_clones" / f"gripe_{gripe_id}"
     if clone_dir.exists():
@@ -485,10 +750,22 @@ def _dispatch(ctx: Any, spec: Any) -> None:
         # call returns (success or failure alike).
         shutil.rmtree(clone_dir, ignore_errors=True)
 
-    text = (result.final_text or "").strip()
+    # Masked once: the saved result, the comment and every replay carry the
+    # same text, so a credential the model quotes is written nowhere and a
+    # replay's comment is identical to the first.
+    text = mask_secrets((result.final_text or "").strip())
     _record_agent_cost(ctx, result, model=model, prompt=prompt, gripe_id=gripe_id)
     if not text:
         ctx.record_failure("diagnose_gripe: empty diagnosis")
+        return
+
+    if on_core:
+        # The paid text is saved under the gripe before any write is tried.
+        if not _save_result(ctx, gripe_id, text, model):
+            ctx.append_chunk("job_event", f"diagnosis could not be saved:\n{text}")
+            ctx.record_failure("diagnose_gripe: diagnosis could not be saved")
+            return
+        _finish_core(ctx, gripe_id, text, run=ctx.ref_id)
         return
 
     confidence = _parse_confidence(text)

@@ -129,6 +129,10 @@ class ServiceSpec:
     #: into a row from today's plist flag state, and quest_loop_reconcile's
     #: registration-vs-gate-default alignment test still pins it.
     enable_env: str | None = None
+    #: registers on every worker like an ``enable_env`` pass, with no env var
+    #: naming it: the ``service_config`` priority is its one switch (0 or no
+    #: row = off). For a dark pass whose flag no deploy seed ever mirrored.
+    registers_dark: bool = False
     #: env vars that must ALL be set non-empty on this host for the pass to
     #: default ON when profile membership alone says yes (gr193672: under
     #: ``--profile all`` the union carries the ``_AGT``-only passes onto
@@ -1294,17 +1298,18 @@ SERVICES: tuple[ServiceSpec, ...] = (
     ),
     ServiceSpec(
         # precis.workers.diagnose_scan: mints read-only diagnose_gripe
-        # jobs for open, undiagnosed gripes — same dark-pass shape as
-        # backlog_groom (no default_profiles, `enable_env` check), a separate
-        # flip from it: an operator can run the cheap read-only diagnosis
-        # without also arming the FRONTIER-tier autonomous fixer. Arming
-        # history: docs/runbooks/fix-gripe-ops.md (fix lane OFF since 2026-10-02).
+        # jobs for open, undiagnosed gripes — dark like backlog_groom (no
+        # default_profiles), a separate flip from it: an operator can run the
+        # cheap read-only diagnosis without also arming the FRONTIER-tier
+        # autonomous fixer. One switch: its service_config prio
+        # (`registers_dark`, no env; PRECIS_DIAGNOSE_SCAN_ENABLED was never
+        # read). Arming history: docs/runbooks/fix-gripe-ops.md.
         name="diagnose_scan",
         label="Diagnose scanner",
         category="jobs",
         kind=ServiceKind.PASS,
         ref_pass=True,
-        enable_env="PRECIS_DIAGNOSE_SCAN_ENABLED",
+        registers_dark=True,
         uses_model=True,
         cost_sources=("diagnose_gripe",),
         one_line="Mint read-only root-cause diagnosis jobs for open gripes.",

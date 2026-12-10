@@ -1271,8 +1271,8 @@ def build_ref_passes(
 
         ref_passes.append(_backlog_groom_pass)
 
-    # Diagnose scanner (default-OFF; PRECIS_DIAGNOSE_SCAN_ENABLED, the
-    # backlog_groom dark-pass shape): mint read-only diagnose_gripe jobs
+    # Diagnose scanner (default-OFF; registers_dark, its service_config
+    # prio is the one switch): mint read-only diagnose_gripe jobs
     # for open, undiagnosed gripes so the (separately dark) diagnosis
     # pass upgrades them with a pinned root cause before the expensive
     # fix_gripe / human sweep touches them. See
