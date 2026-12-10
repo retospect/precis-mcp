@@ -215,6 +215,24 @@ _POOL_COLS = (
 )
 
 
+#: Fallback for the ``llm.pool_stale_after_s`` setting.
+DEFAULT_STALE_AFTER_S = 7200
+
+
+def pool_stale_after_s(store: Store) -> int:
+    """The configured age past which a pool's usage report is stale."""
+    value = settings.get_int("llm.pool_stale_after_s", store=store)
+    return DEFAULT_STALE_AFTER_S if value is None else value
+
+
+def report_is_stale(
+    reported_at: datetime | None, *, now: datetime, stale_after_s: int
+) -> bool:
+    """Whether a usage report from ``reported_at`` is stale at ``now``: the one
+    freshness rule :func:`pacing` reads, shared by every reader of a report."""
+    return reported_at is None or now - reported_at > timedelta(seconds=stale_after_s)
+
+
 def _pool_from_row(row: tuple[Any, ...], *, now: datetime, stale_after_s: int) -> Pool:
     return Pool(
         provider=row[0],
@@ -234,7 +252,7 @@ def _pool_from_row(row: tuple[Any, ...], *, now: datetime, stale_after_s: int) -
         resets_at=row[14],
         expires_at=row[15],
         parked_until=row[16],
-        stale=row[10] is None or now - row[10] > timedelta(seconds=stale_after_s),
+        stale=report_is_stale(row[10], now=now, stale_after_s=stale_after_s),
     )
 
 
@@ -249,9 +267,7 @@ def list_pools(store: Store) -> list[Pool]:
             "WHERE provider LIKE %s ORDER BY provider",
             (POOL_PREFIX + "%",),
         ).fetchall()
-    stale_after_s = settings.get_int("llm.pool_stale_after_s", store=store)
-    if stale_after_s is None:
-        stale_after_s = 7200
+    stale_after_s = pool_stale_after_s(store)
     now = datetime.now(UTC)
     return [_pool_from_row(r, now=now, stale_after_s=stale_after_s) for r in rows]
 
@@ -727,6 +743,7 @@ def next_reset(rule: ResetRule, now: datetime) -> datetime:
 __all__ = [
     "CAP_AXES",
     "CLAUDE_SUB_POOLS",
+    "DEFAULT_STALE_AFTER_S",
     "DRAIN_WINDOW",
     "PACE_BAND",
     "PACE_TARGET",
@@ -748,6 +765,8 @@ __all__ = [
     "next_reset",
     "pacing",
     "parse_reset_rule",
+    "pool_stale_after_s",
     "record_pool_failure",
     "record_pool_report",
+    "report_is_stale",
 ]

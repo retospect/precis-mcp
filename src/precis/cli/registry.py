@@ -294,6 +294,11 @@ COMMANDS: tuple[Command, ...] = (
         "Summarise finding-status counts, stub backlog, argument graph.",
     ),
     _c(
+        "load",
+        "load",
+        "One view: vendor quota windows, local inference and host load.",
+    ),
+    _c(
         "resolve",
         "resolve",
         "Substitute finding [pub_id] placeholders with cite_keys.",
