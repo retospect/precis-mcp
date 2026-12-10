@@ -57,9 +57,9 @@ def _handle(
     """Resolve a scope handle; one this caller may not read answers as absent."""
     if value is None:
         return None
-    if type(value) is int and value > 0:
-        return value
-    if isinstance(value, str) and value.strip():
+    # A bare id is judged as a handle is: a scope the caller may not read
+    # answers as absent, never as a filter over records it could not name.
+    if (type(value) is int and value > 0) or (isinstance(value, str) and value.strip()):
         rows = content.get(value, view="keywords", mark=None)
         if rows and gate.readable(handler._principal(), rows[0], door=handler):
             return rows[0].id
@@ -206,10 +206,11 @@ def _select(
             offset=query.offset,
             count=query.count,
         )
-        if handler.owner_private and isinstance(result, list):
-            shown = gate.check_read(
-                handler._principal(), result, door=handler, asked=True
-            )
+        if isinstance(result, list):
+            # Rows the query produced, not records the caller named: judged
+            # as reached (asked=False), so a credential's per-id verdict,
+            # the surface and owner_private apply to each listed record.
+            shown = gate.check_read(handler._principal(), result, door=handler)
             result = [row for row, mask in zip(result, shown, strict=True) if not mask]
     return _Page(query, view, result, notice)
 

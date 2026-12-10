@@ -269,9 +269,11 @@ def test_hits_keep_the_package_score_order_handle_and_snippet(
     record: Record,
 ) -> None:
     handler, content = stub
+    # A memory search finds memory rows; the gate judges each one it lists.
+    memory = replace(record, type="memory")
     rows = [
-        replace(record, rank=0.032, snippet="package <b>term</b>"),
-        replace(record, id=2, handle="cn2", rank=0.016),
+        replace(memory, rank=0.032, snippet="package <b>term</b>"),
+        replace(memory, id=2, handle="cn2", rank=0.016),
     ]
     content.find.return_value = rows
     response = handler.search(q="term")
@@ -293,7 +295,8 @@ def test_a_full_page_echoes_every_selector_in_a_replayable_next_call(
     record: Record,
 ) -> None:
     handler, content = stub
-    content.find.return_value = [record]
+    # A memory search finds memory rows; the gate judges each one it lists.
+    content.find.return_value = [replace(record, type="memory")]
     # The under scope is a record this door may read: one of a served kind.
     content.get.return_value = [replace(record, type="memory")]
     arguments: dict[str, Any] = dict(
@@ -335,6 +338,7 @@ def test_memory_listing_is_one_line_and_keeps_only_its_index_namespaces(
     stub[1].find.return_value = [
         replace(
             record,
+            type="memory",  # a memory listing's row, as the gate judges it
             title="Two\nlines",
             data={"hook": "A\nhook"},
             tags=[

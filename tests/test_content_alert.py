@@ -30,7 +30,7 @@ from mcp_dispatch_pg.registry import link_type_put
 import precis.content as api
 from precis import alert_ids, alerts
 from precis.config import PrecisConfig
-from precis.content import registry
+from precis.content import gate, registry
 from precis.content.handler import ConnectionSource
 from precis.content.kinds.alert import (
     ACKED,
@@ -41,6 +41,7 @@ from precis.content.kinds.alert import (
     AlertHandler,
 )
 from precis.dispatch import Hub
+from precis.errors import Denied
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.testing.content import (
@@ -541,6 +542,92 @@ def test_get_serves_the_open_listing_and_failure_ids(
         "get", {"kind": "alert", "id": "disk_check/host-a:/"}
     )
     assert not failed and "open" in body and f"al{open_id}" in body
+
+
+# ── gr8888540: the lifecycle doors pass the content gate ────────────────────
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"add": ["alert-state:resolved"]},
+        {"remove": ["alert-state:open"]},
+        {"add": ["alert-state:open"]},
+        {"add": ["ack:6h"]},
+        {"remove": ["ack"]},
+    ],
+    ids=["resolve", "resolve-by-removal", "reopen", "ack", "unack"],
+)
+def test_gr8888540_lifecycle_tags_pass_check_write(
+    store: Store,
+    content: Content,
+    runtime: PrecisRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+    change: dict[str, list[str]],
+) -> None:
+    """The kind's tag override ran resolve, reopen and ack without
+    gate.check_write, so no tag rule a kind declares and no system-tag
+    refusal could stop them. A refusing rule now stops each verb before
+    anything is written, and sees the lifecycle tags it is judging."""
+    alert_id, _ = _raise(store)
+    assert alert_id is not None
+    if change.get("add") == ["alert-state:open"]:
+        alerts.resolve_alert(store, alert_id)
+    seen: list[gate.Write] = []
+
+    def refuse(
+        who: gate.Principal, content: Content, write: gate.Write, door: Any
+    ) -> None:
+        seen.append(write)
+        raise Denied("refused by a tag rule", next="ask the owner")
+
+    monkeypatch.setattr(AlertHandler, "tag_rules", (refuse,))
+    before = _one(content, alert_id)
+    body, failed = runtime.dispatch_with_status(
+        "tag", {"kind": "alert", "id": f"al{alert_id}", **change}
+    )
+    assert failed and "refused by a tag rule" in body, body
+    assert [(w.verb, [s.id for s in w.subjects]) for w in seen] == [("tag", [alert_id])]
+    assert (list(seen[0].add), list(seen[0].remove)) == (
+        change.get("add", []),
+        change.get("remove", []),
+    )
+    after = _one(content, alert_id)
+    assert (after.tags, after.state) == (before.tags, before.state)
+
+
+def test_gr8888540_open_listing_and_history_show_only_readable_alerts(
+    store: Store, content: Content, runtime: PrecisRuntime
+) -> None:
+    """get /open and get <source>/<fingerprint> read every alert of the
+    database without gate.check_read: an alert the request's credential is
+    not given was listed with its id and title, and its history named it.
+    Now it answers as if it did not exist."""
+    secret = "zebra-pancake-hidden"
+    shown, _ = _raise(store)
+    hidden, _ = _raise(store, fingerprint="host-h:/", title=f"disk {secret}")
+    assert shown is not None and hidden is not None
+
+    def judge(kind: str, id: int) -> bool:
+        return id != hidden
+
+    with gate.credential(judge):
+        body, failed = runtime.dispatch_with_status(
+            "get", {"kind": "alert", "id": "/open"}
+        )
+        assert not failed and body.startswith("1 open alert(s)"), body
+        assert f"al{shown}" in body and f"al{hidden}" not in body
+        assert secret not in body
+        body, failed = runtime.dispatch_with_status(
+            "get", {"kind": "alert", "id": "disk_check/host-h:/"}
+        )
+        assert not failed, body
+        assert f"al{hidden}" not in body and secret not in body
+        assert "never" in body and "recurrence: 0" in body
+        body, failed = runtime.dispatch_with_status(
+            "get", {"kind": "alert", "id": "disk_check/host-a:/"}
+        )
+        assert not failed and f"al{shown}" in body and "recurrence: 1" in body
 
 
 def test_the_reader_carries_a_raised_total(store: Store, content: Content) -> None:

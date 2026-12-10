@@ -279,7 +279,7 @@ class ContentHandler(Handler):
         """
         with self._request() as content:
             rows = content.get(id, view="keywords", follow=False, mark=None)
-            if rows and gate.nameable(self._principal(), rows[0]):
+            if rows and gate.nameable(self._principal(), rows[0], door=self):
                 return str(rows[0].type)
             return None
 
@@ -309,8 +309,22 @@ class ContentHandler(Handler):
                 for row in content.get(own_ids, mark=None)
                 if row.type == self.type and row.retired_at is None
             ]
-            shown = gate.check_read(self._principal(), rows, door=self, asked=True)
-            rows = [row for row, mask in zip(rows, shown, strict=True) if mask is None]
+            # A row the caller named is asked; a successor the read followed
+            # to was reached, and is judged as reached (the per-id credential).
+            who, named = self._principal(), set(own_ids)
+            asked = [row for row in rows if row.id in named]
+            reached = [row for row in rows if row.id not in named]
+            hidden = {
+                row.id
+                for batch, is_asked in ((asked, True), (reached, False))
+                for row, mask in zip(
+                    batch,
+                    gate.check_read(who, batch, door=self, asked=is_asked),
+                    strict=True,
+                )
+                if mask is not None
+            }
+            rows = [row for row in rows if row.id not in hidden]
             if mark is not None and rows:
                 rows = content.get([row.id for row in rows], mark=mark)
             return rows
@@ -473,6 +487,16 @@ class ContentHandler(Handler):
             )
         return handles
 
+    @classmethod
+    def kept_types(cls) -> tuple[str, ...]:
+        """Every record type this kind keeps: a membership test, never a reverse map.
+
+        The gate asks "does the kind that owns this root keep this type?"; it
+        never reads a type here back to a kind, since piece types are shared
+        between kinds (gate._claims).
+        """
+        return tuple(t for t in (cls.type, cls.comment_type) if t is not None)
+
     def _resolve(
         self, handle: int | str, *, comments: bool = False
     ) -> tuple[Record, str]:
@@ -488,7 +512,12 @@ class ContentHandler(Handler):
         notice = ""
         if row.retired_at is not None and row.replaced_by is not None:
             successors = self._read(handle)
-            if not successors or successors[0].type != row.type:
+            # The successor was reached, not named: judged as reached.
+            if (
+                not successors
+                or successors[0].type != row.type
+                or not gate.readable(self._principal(), successors[0], door=self)
+            ):
                 raise NotFound(
                     f"{handle} has no readable successor of this kind",
                     next="read the successor through its owning kind",

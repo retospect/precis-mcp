@@ -429,6 +429,8 @@ def test_fan_out_adapter_keeps_filters_projections_and_public_strictness(
     content.find.return_value = [
         SimpleNamespace(
             id=ident,
+            # The listing's rows are judged by the gate as memory records.
+            type="memory",
             handle=f"me{ident}",
             title="Saffron",
             data={},

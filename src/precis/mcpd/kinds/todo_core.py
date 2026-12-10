@@ -41,9 +41,9 @@ class Todo(Plugin):
             id: Existing record handle or numeric id; get/tag also accept ordered lists, e.g. "me12".
             view: full is title plus exact text; meta is Record JSON, links lists edges, history is change JSON; fisheye composes depth/limit, e.g. "full". Accepted: full, summary, keywords, fisheye, meta, links, history.
             depth: Fisheye hop depth only, an integer from 1 to 3; default 2, e.g. 2.
-            limit: Positive fisheye neighbourhood cap (default 60); kinds declaring /open also use this as a page size from 1 to 100 (default 10), e.g. 10.
+            limit: Positive fisheye neighbourhood cap (default 60); kinds declaring /open also use this as a page size from 1 to 100 (default 10); kinds keeping a body use it as the size of the body window, e.g. 10.
             mark: Read attention marker; null skips attention, e.g. "read". Accepted: read.
-            offset: Nonnegative page offset for id="/open" only; default 0, e.g. 10.
+            offset: Nonnegative page offset for id="/open"; kinds keeping a body also use it as the first piece (0-based) of the body window; default 0, e.g. 10.
 
         Returns:
             Rendered blocks in caller order, with per-handle errors in a batch.
@@ -123,7 +123,7 @@ class Todo(Plugin):
             data: Alias for meta; copied historical keys survive edits, e.g. {"hook": "Start here"}.
             link: One existing readable record to link on creation; never lazily creates targets, e.g. "me12".
             rel: Alias for relation on link; initial relation on put defaults to related-to, e.g. "cites".
-            id: Existing record to append a comment to, where the kind declares comments; tags and link apply to that record, e.g. 12.
+            id: Existing record to append to: a comment where the kind declares comments (tags and link apply to that record), or pieces at the end of its body where the kind keeps one, e.g. 12.
 
         Returns:
             Created record handle and title.

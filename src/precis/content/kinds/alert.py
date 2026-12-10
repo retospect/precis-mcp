@@ -29,6 +29,11 @@ resolving releases the name and stamps the resolution, reopening takes
 the name back and is refused while the condition is open as another
 alert, and ``ack:<N>m|h|d`` / ``remove=['ack']`` silence and unsilence.
 ``get`` serves ``/open`` and a failure id ``<source>/<fingerprint>``.
+Both still ask the gate (tests/test_content_gate_sweep.py): the lifecycle
+tags pass ``gate.check_write``, and the records behind both listings are
+filtered by ``gate.check_read`` as reached rows (asked=False: the per-id
+credential applies) before anything is derived from them, so a refused
+alert is neither listed nor counted in a history.
 
 Alerts are not embedded, summarised or keyworded: their text is a title
 and a detector's detail line.
@@ -37,6 +42,9 @@ and a detector's detail line.
 from datetime import UTC, datetime
 from typing import Any
 
+from mcp_dispatch_pg import Record
+
+from precis.content import gate
 from precis.content.handler import ContentHandler
 from precis.derive.policy import DerivePolicy
 from precis.errors import BadInput, NotFound
@@ -129,6 +137,20 @@ class AlertHandler(ContentHandler):
             rows = self.records(self._handles(id))
             if not rows:
                 raise NotFound(f"{id} is absent", next="check the handle and try again")
+            # The lifecycle tags are a tag write like any other: the gates
+            # (system tags, the kind's tag rules) judge them before the
+            # producer's operations run.
+            gate.check_write(
+                self._principal(),
+                gate.Write(
+                    "tag",
+                    subjects=rows,
+                    add=[t for t in adds if lifecycle(t)],
+                    remove=[t for t in removes if lifecycle(t)],
+                ),
+                door=self,
+                content=content,
+            )
             lines = []
             for row in rows:
                 if resolve:
@@ -179,10 +201,17 @@ class AlertHandler(ContentHandler):
         """Read handles, the /open listing or a <source>/<fingerprint> history."""
         from precis import alerts
 
+        def readable(rows: list[Record]) -> list[Record]:
+            # Rows a query produced, not records the caller named: judged
+            # as reached (asked=False), so the credential's per-id verdict
+            # applies to each. A refused alert counts nowhere.
+            masks = gate.check_read(self._principal(), rows, door=self)
+            return [row for row, mask in zip(rows, masks, strict=True) if not mask]
+
         if id == "/open":
             self._refuse(unsupported)
             with self._request() as content:
-                rows = alerts.open_core(content)
+                rows = alerts.open_core(content, shown=readable)
             shown = rows[: 50 if limit is None else limit]
             lines = [
                 f"- al{r['ref_id']} [{r['severity']}] {r['source']}/{r['fingerprint']}"
@@ -206,7 +235,10 @@ class AlertHandler(ContentHandler):
             source, _, fingerprint = id.partition("/")
             with self._request() as content:
                 history = alerts.history_core(
-                    content, source=source, fingerprint=fingerprint
+                    content,
+                    source=source,
+                    fingerprint=fingerprint,
+                    shown=readable,
                 )
             lines = [
                 f"{source}/{fingerprint}: {history['state']}",

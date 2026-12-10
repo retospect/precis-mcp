@@ -20,8 +20,11 @@ caller be given that record by its own get? The record's kind must be served
 on this layout and on this surface, the request's credential must admit that
 kind, and a kind that declares owner_private shows a record to its owner
 only. The verdict uses the rows the read already returned: no query per
-record. A record that fails renders as a placeholder that names nothing, or
-answers as absent where the door needs it.
+record. A piece (a record of a type kinds share, such as a paragraph) has no
+kind of its own: its authority is its root's, and the roots of a batch are
+read in one statement; a piece whose root is missing or of no served kind
+fails closed (_judge_pieces). A record that fails renders as a placeholder
+that names nothing, or answers as absent where the door needs it.
 
 The request's credential is bound once, where every request entry passes
 (the server's request guard, through tools.core.request_credential), not per
@@ -169,21 +172,58 @@ def route(args: Mapping[str, Any]) -> tuple[str | None, str | None]:
     return None, api.core_kind_for(args.get("kind"), args.get("id"))
 
 
-def _declared() -> dict[str, type[ContentHandler]]:
-    """Each record type served on this layout, and the kind that serves it.
+def _own_types(cls: type[ContentHandler]) -> tuple[str, ...]:
+    """The record types only this kind keeps: its own type and its comment type."""
+    return tuple(t for t in (cls.type, cls.comment_type) if t is not None)
 
-    Without a selection every declared kind counts: no door runs on a
-    deployment that selected none.
+
+def _claims() -> tuple[dict[str, type[ContentHandler]], frozenset[str]]:
+    """The exclusive types served on this layout, and the types no one owns alone.
+
+    Exclusive: a kind's own type and its comment type. A piece type (a type a
+    kind keeps beyond those two, kept_types) is shared between kinds by
+    schema, a paragraph under a paper and under a draft, so it never names a
+    kind: a piece is judged by its root (_judge_pieces). A type two served
+    kinds claim, or one claims and another keeps as a piece, is ambiguous and
+    names no kind either: its records fail closed instead of following
+    whichever kind sorted last.
     """
     import precis.content as api
     from precis.content import registry
 
-    served: dict[str, type[ContentHandler]] = {}
+    owners: dict[str, set[type[ContentHandler]]] = {}
+    pieces: set[str] = set()
     for kind in sorted(api.core_kinds() or registry.entries()):
         cls = registry.handler_class(kind)
-        served[cls.type] = cls
-        if cls.comment_type is not None:
-            served[cls.comment_type] = cls
+        for kept in _own_types(cls):
+            owners.setdefault(kept, set()).add(cls)
+        pieces.update(t for t in cls.kept_types() if t not in _own_types(cls))
+    ambiguous = frozenset(
+        {t for t, classes in owners.items() if len(classes) > 1}
+        | (pieces & set(owners))
+    )
+    exclusive = {
+        t: next(iter(classes)) for t, classes in owners.items() if t not in ambiguous
+    }
+    return exclusive, ambiguous
+
+
+def _declared() -> dict[str, type[ContentHandler]]:
+    """Each exclusive record type served on this layout, and the kind that serves it.
+
+    Without a selection every declared kind counts: no door runs on a
+    deployment that selected none. Piece types are never keys: see _claims.
+    """
+    return _claims()[0]
+
+
+def _served(door: ContentHandler | None) -> dict[str, type[ContentHandler]]:
+    """The exclusive types, with the door's own when they are not ambiguous."""
+    served, ambiguous = _claims()
+    if door is not None:
+        for kept in _own_types(type(door)):
+            if kept not in ambiguous:
+                served.setdefault(kept, type(door))
     return served
 
 
@@ -193,6 +233,63 @@ def _mine(who: Principal, record: Any, private: bool) -> bool:
         or who.system
         or getattr(record, "owner", None) in (None, who.viewer)
     )
+
+
+def _roots(content: Content | None, rows: Sequence[Any]) -> dict[int, Record]:
+    """The roots of rows, read in one statement; none when no row has one."""
+    wanted = sorted({row.root for row in rows if getattr(row, "root", None)})
+    if not wanted or content is None:
+        return {}
+    return {
+        root.id: root
+        for root in content.get(wanted, view="keywords", follow=False, mark=None)
+    }
+
+
+def _judge_pieces(
+    who: Principal,
+    rows: Sequence[Any],
+    served: Mapping[str, type[ContentHandler]],
+    content: Content | None,
+    *,
+    only: type[ContentHandler] | None = None,
+) -> list[str | None]:
+    """A piece's verdict is its root's: one read of every root, failing closed.
+
+    A row whose type no kind owns alone reads as a piece of the kind that owns
+    its root. That root must be a live-or-retired top-level record of a kind
+    served here (only: of exactly that kind), and that kind must keep the
+    row's type as a piece; the kind's surface, the credential (for the root)
+    and owner_private (for root and row) are judged as for the root itself.
+    No root, a root no served kind owns, or a type the kind does not keep is
+    hidden: never judged under another kind's rules.
+    """
+    roots = _roots(content, rows)
+    verdicts: list[str | None] = []
+    for row in rows:
+        root = roots.get(row.root) if getattr(row, "root", None) else None
+        kind = served.get(root.type) if root is not None else None
+        if (
+            root is None
+            or kind is None
+            or kind.type != root.type
+            or root.root is not None
+            or (only is not None and kind is not only and kind.type != only.type)
+            or row.type in _own_types(kind)
+            or row.type not in kind.kept_types()
+        ):
+            verdicts.append(HIDDEN)
+        elif kind.type in who.disabled:
+            verdicts.append(f"{kind.type} (not available on this surface)")
+        elif (
+            not who.admits(kind.type, root.id)
+            or not _mine(who, root, kind.owner_private)
+            or not _mine(who, row, kind.owner_private)
+        ):
+            verdicts.append(HIDDEN)
+        else:
+            verdicts.append(None)
+    return verdicts
 
 
 def check_read(
@@ -207,35 +304,45 @@ def check_read(
     asked marks records the call named itself: the transport judged that
     call's credential, so only the door's kind, its surface and the owner are
     judged again. Every other record is one the door reached.
+
+    A record of an exclusive type is judged from its own row. Any other
+    record is a piece: it is judged by its root (_judge_pieces), every root
+    read in one statement, and only when the batch holds such a record. When
+    asked, a piece must belong to the door's own kind.
     """
-    if asked:
-        own = (door.type, door.comment_type)
-        gone = f"{door.type} (not available on this surface)"
-        return [
-            HIDDEN
-            if row.type not in own or not _mine(who, row, door.owner_private)
-            else gone
-            if door.type in who.disabled
-            else None
-            for row in records
-        ]
-    served = _declared()
-    served.setdefault(door.type, type(door))
-    if door.comment_type is not None:
-        served.setdefault(door.comment_type, type(door))
-    verdicts: list[str | None] = []
-    for row in records:
+    served = _served(door)
+    verdicts: list[str | None] = [None] * len(records)
+    pieces: list[int] = []
+    gone = f"{door.type} (not available on this surface)"
+    for index, row in enumerate(records):
         kind = served.get(row.type)
         if kind is None:
-            verdicts.append(HIDDEN)
+            pieces.append(index)
+        elif asked:
+            verdicts[index] = (
+                HIDDEN
+                if row.type not in _own_types(type(door))
+                or not _mine(who, row, door.owner_private)
+                else gone
+                if door.type in who.disabled
+                else None
+            )
         elif kind.type in who.disabled:
-            verdicts.append(f"{kind.type} (not available on this surface)")
+            verdicts[index] = f"{kind.type} (not available on this surface)"
         elif not who.admits(kind.type, row.id) or not _mine(
             who, row, kind.owner_private
         ):
-            verdicts.append(HIDDEN)
-        else:
-            verdicts.append(None)
+            verdicts[index] = HIDDEN
+    if pieces:
+        judged = _judge_pieces(
+            who,
+            [records[index] for index in pieces],
+            served,
+            door._content(),
+            only=type(door) if asked else None,
+        )
+        for index, verdict in zip(pieces, judged, strict=True):
+            verdicts[index] = verdict
     return verdicts
 
 
@@ -246,13 +353,28 @@ def readable(
     return check_read(who, [record], door=door, asked=asked)[0] is None
 
 
-def nameable(who: Principal, record: Any) -> bool:
+def nameable(
+    who: Principal, record: Any, *, door: ContentHandler | None = None
+) -> bool:
     """Whether a bare-id probe may say what type a record is.
 
     A kind that is not served here keeps its typed refusal for a caller whose
     credential covers that kind. Anyone else learns nothing about the record.
+    A record of a type some served kind (or the probing door) keeps as a
+    piece, or of an ambiguous type, is judged by its root, read through the
+    door's open request; it answers nothing when no served kind owns it.
     """
-    kind = _declared().get(record.type)
+    # The runtime probes with a bare ContentHandler, which is no kind.
+    kept = door if getattr(door, "type", None) is not None else None
+    served = _served(kept)
+    kind = served.get(record.type)
+    keepers = {*served.values(), *([type(kept)] if kept is not None else [])}
+    if kind is None and (
+        record.type in _claims()[1]
+        or any(record.type in cls.kept_types() for cls in keepers)
+    ):
+        content = door._content() if door is not None else None
+        return _judge_pieces(who, [record], served, content)[0] is None
     name = kind.type if kind is not None else record.type
     return (
         name not in who.disabled

@@ -796,12 +796,27 @@ def _row_dict(row: Record) -> dict[str, Any]:
     }
 
 
-def open_core(content: Content, *, include_acked: bool = False) -> list[dict[str, Any]]:
+#: A reader's filter: the records of a batch that reader may be shown.
+Shown = Callable[[list["Record"]], list["Record"]]
+
+
+def _every(rows: list[Record]) -> list[Record]:
+    return rows
+
+
+def open_core(
+    content: Content, *, include_acked: bool = False, shown: Shown = _every
+) -> list[dict[str, Any]]:
     """:func:`list_open_alerts` rows read through ``content`` (the agent
-    door shares this with the producer)."""
+    door shares this with the producer).
+
+    ``shown`` filters the records before anything is derived from them: the
+    agent door passes the content gate's verdict, so an alert its caller may
+    not read is never listed.
+    """
     now = datetime.now(UTC)
     out = []
-    for row in _all(content, tags=[STATE_OPEN]):
+    for row in shown(_all(content, tags=[STATE_OPEN])):
         acked = _acked_until(row)
         live_ack = acked is not None and acked > now
         if live_ack and not include_acked:
@@ -818,14 +833,25 @@ def _history_core(store: Any, *, source: str, fingerprint: str) -> dict[str, Any
         return history_core(content, source=source, fingerprint=fingerprint)
 
 
-def history_core(content: Content, *, source: str, fingerprint: str) -> dict[str, Any]:
-    """:func:`alert_history` over every alert record of the condition."""
-    rows = _of(
-        _all(content, tags=[f"alert-source:{source}"], retired=True),
-        source,
-        fingerprint,
+def history_core(
+    content: Content, *, source: str, fingerprint: str, shown: Shown = _every
+) -> dict[str, Any]:
+    """:func:`alert_history` over every alert record of the condition.
+
+    ``shown`` filters the records first (see :func:`open_core`): a record the
+    reader may not see counts nowhere, not in the state, the recurrence nor
+    any date.
+    """
+    rows = shown(
+        _of(
+            _all(content, tags=[f"alert-source:{source}"], retired=True),
+            source,
+            fingerprint,
+        )
     )
     live = _open_core(content, source, fingerprint)
+    if live is not None and not shown([live]):
+        live = None
     seen = [_row_dict(row)["updated_at"] for row in rows]
     closes = [at for at in map(_resolved_at, rows) if at is not None]
     out: dict[str, Any] = {
