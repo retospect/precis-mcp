@@ -11,6 +11,10 @@ token + one output token.
 Failure modes are non-fatal: if the binary is missing or the response
 has no ``rate_limits`` (free-tier accounts), the helper logs and the
 pass reports ``failed=0`` so the cascade keeps running.
+
+Quota snapshots still refresh when auth alerts stand down to an in-process
+ledger on a copied database. If an auth-alert write is refused, the pass
+logs the refusal and continues processing the refresh result.
 """
 
 from __future__ import annotations
