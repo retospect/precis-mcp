@@ -194,7 +194,6 @@
   "src/precis/workers/factory_rescue.py": 44,
   "src/precis/workers/fetch_google_patents.py": 7,
   "src/precis/workers/gripe_autoclose.py": 1,
-  "src/precis/workers/gripe_dispatch.py": 17,
   "src/precis/workers/gripe_parents.py": 2,
   "src/precis/workers/gripe_triage.py": 23,
   "src/precis/workers/halt_policy.py": 3,
