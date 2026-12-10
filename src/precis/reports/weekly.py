@@ -11,6 +11,9 @@ import os
 import re
 import subprocess
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -21,12 +24,66 @@ from precis.jobrows.history import outside as job_history_outside
 Rows = dict[str, list[dict[str, Any]]]
 
 
+class FrozenLayout(RuntimeError):
+    """The database was copied to the new layout; an old-table write is refused."""
+
+
+class NoDraftHeading(ValueError):
+    """The draft and section do not name a live heading: a parameter error."""
+
+
+_decided: ContextVar[tuple[Any, bool] | None] = ContextVar(
+    "weekly_report_layout", default=None
+)
+
+
+@contextmanager
+def decided(store: Any, copied: bool) -> Iterator[bool]:
+    """Answer every layout question about ``store`` with ``copied`` inside.
+
+    The one owner of the layout decision. An operation (the weekly job) reads
+    the copy ledger once and opens this scope; ``collect`` and ``write_tables``
+    inside it ask :func:`layout_of` and get that answer without reading the
+    ledger again. Outside the scope, or for any other store, nothing is
+    vouched for: the decision belongs to the operation that read it, not to
+    the rows it produced.
+    """
+    token = _decided.set((store, copied))
+    try:
+        yield copied
+    finally:
+        _decided.reset(token)
+
+
+def layout_of(store: Any) -> bool:
+    """Whether ``store``'s database is copied: the open decision, else its ledger."""
+    open_ = _decided.get()
+    if open_ is not None and open_[0] is store:
+        return open_[1]
+    from precis.content import is_copied
+
+    return is_copied(store)
+
+
+def stood_down(why: str) -> list[dict[str, Any]]:
+    """The one row of a section that cannot read the current layout."""
+    return [{"note": f"stood down: {why}"}]
+
+
 def bound(value: str | datetime) -> datetime:
     """Parse a UTC report bound, accepting ISO dates and timestamps."""
     result = datetime.fromisoformat(value) if isinstance(value, str) else value
     return (
         result.replace(tzinfo=UTC) if result.tzinfo is None else result.astimezone(UTC)
     )
+
+
+def window(since: str | datetime, until: str | datetime) -> tuple[datetime, datetime]:
+    """Parse and check the report window; a bad one is a parameter error."""
+    lo, hi = bound(since), bound(until)
+    if lo >= hi:
+        raise ValueError("since must be before until")
+    return lo, hi
 
 
 def git_rows(since: datetime, until: datetime) -> list[dict[str, Any]]:
@@ -175,10 +232,15 @@ def _land_success(
 
 
 def collect(store: Any, since: str | datetime, until: str | datetime) -> Rows:
-    """Collect named row lists without generating prose or mutating records."""
-    lo, hi = bound(since), bound(until)
-    if lo >= hi:
-        raise ValueError("since must be before until")
+    """Collect named row lists without generating prose or mutating records.
+
+    Every section follows :func:`layout_of` (the caller's open
+    :func:`decided` scope, else the copy ledger, read once here): a section
+    that cannot read the current layout prints a stated stand-down row, never
+    numbers from frozen rows.
+    """
+    lo, hi = window(since, until)
+    copied = layout_of(store)
     data: Rows = {}
     # One status row per ref prevents tag joins multiplying the counts.
     common = """
@@ -209,16 +271,23 @@ def collect(store: Any, since: str | datetime, until: str | datetime) -> Rows:
         for s in SERVICES
         if s.kind == ServiceKind.COMPUTE or "autocatpath" in s.placement
     ] + ["pourbaix_bulk"]
-    with store.pool.connection() as conn:
-        rows = _job_counts(conn, common, sims, lo, hi)
-    data["Jobs"] = [
-        dict(zip(["class", "job_type", "state", "count"], row, strict=True))
-        for row in rows
-    ]
-    from precis.content import is_copied
-
-    on_core = is_copied(store)
-    if on_core:
+    # Job rows live in job.run once it is selected; on a copied database the
+    # old job rows are frozen, so without it the job sections cannot be read.
+    jobs_readable = jobapi.on_run() or not copied
+    no_runs = (
+        "this database was copied to the new layout and the job.run reads are "
+        "off (PRECIS_JOB_RUN); the old job rows are frozen"
+    )
+    if jobs_readable:
+        with store.pool.connection() as conn:
+            rows = _job_counts(conn, common, sims, lo, hi)
+        data["Jobs"] = [
+            dict(zip(["class", "job_type", "state", "count"], row, strict=True))
+            for row in rows
+        ]
+    else:
+        data["Jobs"] = stood_down(no_runs)
+    if copied:
         from precis.reports import gripes
 
         with store.pool.connection() as conn, conn.transaction():
@@ -267,32 +336,52 @@ def collect(store: Any, since: str | datetime, until: str | datetime) -> Rows:
         )
     if not data["Gripes by origin and goal"]:
         data["Gripes by origin and goal"] = [{"note": "origin/goal not stamped yet"}]
-    with store.pool.connection() as conn:
-        rows = _releases(conn, common, lo, hi)
-    data["Releases"] = [
-        dict(zip(["job", "event", "release", "sha", "date_UTC"], row, strict=True))
-        for row in rows
-    ]
-    with store.pool.connection() as conn:
-        rows = _land_success(conn, common, lo, hi)
-    data["Land slice success"] = [
-        dict(zip(["succeeded", "terminal", "success_percent"], row, strict=True))
-        for row in rows
-    ]
-    with store.pool.connection() as conn:
-        rows = job_history_outside.weekly_active_quests(
-            conn,
-            common_sql=common,
-            tick_since=lo,
-            tick_until=hi,
-            simulation_types=sims,
-            simulation_since=lo,
-            simulation_until=hi,
+    if jobs_readable:
+        with store.pool.connection() as conn:
+            rows = _releases(conn, common, lo, hi)
+        data["Releases"] = [
+            dict(zip(["job", "event", "release", "sha", "date_UTC"], row, strict=True))
+            for row in rows
+        ]
+        with store.pool.connection() as conn:
+            rows = _land_success(conn, common, lo, hi)
+        data["Land slice success"] = [
+            dict(zip(["succeeded", "terminal", "success_percent"], row, strict=True))
+            for row in rows
+        ]
+    else:
+        data["Releases"] = stood_down(no_runs)
+        data["Land slice success"] = stood_down(no_runs)
+    if copied or jobapi.on_run():
+        # The statement below reads quests, their job refs and tick chunks,
+        # all old layout. It is right only when quests and job data are both
+        # old: a copied database froze them, and with job.run selected the
+        # ticks and simulations are there. precis.jobapi has no read that
+        # lists the active quests or counts a quest's ticks and simulations,
+        # so the section says so rather than print zeros.
+        data["Active quests"] = stood_down(
+            "quests are not on the new layout yet, and precis.jobapi has no "
+            "read of a quest's ticks and simulations"
+            if copied
+            else "quests are on the old layout and job rows are in job.run; "
+            "precis.jobapi has no read of a quest's ticks and simulations"
         )
-    data["Active quests"] = [
-        dict(zip(["quest", "ticks", "simulations"], row, strict=True)) for row in rows
-    ]
-    if on_core:
+    else:
+        with store.pool.connection() as conn:
+            rows = job_history_outside.weekly_active_quests(
+                conn,
+                common_sql=common,
+                tick_since=lo,
+                tick_until=hi,
+                simulation_types=sims,
+                simulation_since=lo,
+                simulation_until=hi,
+            )
+        data["Active quests"] = [
+            dict(zip(["quest", "ticks", "simulations"], row, strict=True))
+            for row in rows
+        ]
+    if copied:
         data["Open gripes"] = core_gripes["Open gripes"]
     else:
         query(
@@ -361,8 +450,17 @@ def write_tables(store: Any, draft: str, section: str, data: Rows) -> None:
     """Replace direct table children, keeping prose and nested sections intact.
 
     A section lock serializes retries; the outer transaction makes the draft
-    store's nested writes atomic on its thread-bound connection.
+    store's nested writes atomic on its thread-bound connection. A copied
+    database is refused by name before any statement: its draft tables are
+    frozen. The layout is this store's (:func:`layout_of`), never the rows':
+    rows say nothing about where they are written.
     """
+    if layout_of(store):
+        raise FrozenLayout(
+            "weekly_report write_tables: this database was copied to the new "
+            "layout, its draft tables are frozen and the draft kind is not on "
+            "it; nothing was written"
+        )
     ref = store.get_ref(kind="draft", id=draft)
     heading = store.drafts.get_draft_chunk(section)
     if (
@@ -372,7 +470,7 @@ def write_tables(store: Any, draft: str, section: str, data: Rows) -> None:
         or heading.ref_id != ref.id
         or heading.chunk_kind != "heading"
     ):
-        raise ValueError("draft and section must identify a live draft heading")
+        raise NoDraftHeading("draft and section must identify a live draft heading")
     from precis.utils.table_data import table_to_markdown
 
     with store.atomic() as conn:
