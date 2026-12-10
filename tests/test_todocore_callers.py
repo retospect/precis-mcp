@@ -569,7 +569,16 @@ def test_gripe_dispatch_rechecks_core_gripe_links_before_minting(
     target = content.put("todo", title="target")
     content.link(source.id, "blocked-by", target.id)
     content_db.commit()
-    monkeypatch.setattr(read, "on_core", lambda kind: kind == "gripe")
+    monkeypatch.setenv("PRECIS_JOB_RUN", "1")
+    monkeypatch.setattr(gripe_dispatch.jobapi, "SWITCH_BLOCKERS", {})
+    seen_kinds: list[str] = []
+    real_blocked = gripe_dispatch.dispatch_blocked_by
+
+    def spy_blocked(*args: Any, **kwargs: Any) -> set[int]:
+        seen_kinds.append(kwargs["kind"])
+        return real_blocked(*args, **kwargs)
+
+    monkeypatch.setattr(gripe_dispatch, "dispatch_blocked_by", spy_blocked)
     for module, name, value in (
         (gripe_dispatch, "gripe_dispatch_enabled", True),
         (plan_dispatch, "read_only_reason", None),
@@ -598,6 +607,7 @@ def test_gripe_dispatch_rechecks_core_gripe_links_before_minting(
     mint = Mock()
     monkeypatch.setattr(gripe_dispatch, "mint_gripe_fix_direct", mint)
     result = gripe_dispatch.run_gripe_dispatch_pass(store)
+    assert seen_kinds == ["gripe"]
     assert result.extra["held"] == [source.id]
     assert (result.claimed, result.ok, result.failed) == (1, 0, 0)
     mint.assert_not_called()

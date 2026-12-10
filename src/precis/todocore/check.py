@@ -3166,6 +3166,218 @@ CLAIM_READS = (
 CHECKS.update((c.name, c) for c in CLAIM_READS)
 
 
+# ── the checks: the gripe dispatch pass's candidate read ──────────────────
+
+#: Which candidate list to read: the supported gripes, those naming another
+#: repository's project, and the two release-waiver splits.
+_GRIPE_QUEUE_VARIANTS: tuple[tuple[bool, bool | None], ...] = (
+    (True, None),
+    (False, None),
+    (True, True),
+    (True, False),
+)
+
+
+def _gripe_queue_calls(inputs: Inputs) -> list[Call]:
+    return [
+        {"supported": supported, "waiver": waiver}
+        for supported, waiver in _GRIPE_QUEUE_VARIANTS
+    ]
+
+
+def _gripe_queue_rules() -> Any:
+    """Rules with no release reservation and every filer trusted: the copied
+    database says nothing about either, and both sides read the same."""
+    from types import SimpleNamespace
+
+    from precis.todocore import gripe_rules
+
+    return gripe_rules.queue_rules(
+        SimpleNamespace(pending_all=False, pending=set()), trust_all=True
+    )
+
+
+def _old_dispatchable(conn: Connection[Any], call: Call) -> list[tuple[Any, ...]]:
+    from types import SimpleNamespace
+
+    from precis.todocore import gripe_rules
+
+    # One clock for both sides: the old SQL reads the transaction's now(),
+    # and the core read is handed the same instant (the harness runs the old
+    # side first).
+    row = conn.execute("SELECT now()").fetchone()
+    assert row is not None
+    call["now"] = row[0]
+    rows = gripe_rules.old_dispatchable_rows(
+        conn,
+        SimpleNamespace(pending_all=False, pending=set()),
+        trust_all=True,
+        limit=1_000_000,
+        supported_projects=call["supported"],
+        waiver=call["waiver"],
+    )
+    return [(int(r[0]), str(r[1] or ""), float(r[2]), bool(r[3])) for r in rows]
+
+
+def _new_dispatchable(content: Content, call: Call) -> list[tuple[Any, ...]]:
+    from precis.todocore import gripe_queue
+
+    return [
+        (p.id, p.title, p.score, p.waiver)
+        for p in gripe_queue.dispatchable(
+            content,
+            _gripe_queue_rules(),
+            limit=1_000_000,
+            supported_projects=call["supported"],
+            waiver=call["waiver"],
+            now=call.get("now"),
+        )
+    ]
+
+
+def _close_score(left: float, right: float) -> bool:
+    return (
+        math.isfinite(left)
+        and math.isfinite(right)
+        and (abs(left - right) <= 1e-6 * max(1.0, abs(left), abs(right)))
+    )
+
+
+def _same_pick(old_row: tuple[Any, ...], new_row: tuple[Any, ...]) -> bool:
+    """One pick row matches: exact id, title and waiver; score within drift."""
+    return (
+        old_row[0] == new_row[0]
+        and old_row[1] == new_row[1]
+        and old_row[3] == new_row[3]
+        and _close_score(float(old_row[2]), float(new_row[2]))
+    )
+
+
+def _same_picks(old: Any, new: Any) -> bool:
+    """The same gripes in the same order, every field equal (scores within drift)."""
+    return len(old) == len(new) and all(_same_pick(a, b) for a, b in zip(old, new))
+
+
+def _dispatchable_reasons(
+    inputs: Inputs,
+    call: Call,
+    old: Any,
+    new: Any,
+    content: Content,
+    conn: Connection[Any],
+) -> str | None:
+    """The differences the copy explains.
+
+    * related-to has no direction on core: a gripe the old read picked is
+      held on core by a live todo reached through the gripe's own end of a
+      related-to edge (the old read followed only the todo's end). The
+      surviving rows must still match (or differ only by a tie reorder).
+    * equal scores: the same gripes with matching fields, reordered only
+      within ties.
+
+    Any other difference (the age clock included: the copy kept each
+    tagging's set time, but a copy rule that moved one is not known here)
+    is unexpected and stays visible.
+    """
+    from precis.todocore import gripe_queue
+
+    rules = _gripe_queue_rules()
+    old_ids = {r[0] for r in old}
+    new_ids = {r[0] for r in new}
+    only_old = old_ids - new_ids
+    only_new = new_ids - old_ids
+    if only_new:
+        return None
+    if only_old:
+        held = gripe_queue.holders(
+            content,
+            only_old,
+            terminal_todo=rules.terminal_todo,
+            factory_build_tag=rules.factory_build_tag,
+            outgoing_only=True,
+        )
+        if set(held) != only_old:
+            return None
+        surviving = [r for r in old if r[0] not in only_old]
+        if _same_picks(surviving, new):
+            return (
+                "related-to has no direction on core: "
+                "a todo holds the gripe from its own end"
+            )
+        if _same_ids_other_order(surviving, new):
+            return (
+                "related-to has no direction on core: "
+                "a todo holds the gripe from its own end (and ties reordered)"
+            )
+        return None
+    if _same_ids_other_order(old, new):
+        return "equal scores: order differs only among ties"
+    return None
+
+
+def _same_ids_other_order(old: Any, new: Any) -> bool:
+    """The same gripes with matching fields, reordered only within a tie."""
+    if len(old) != len(new):
+        return False
+    old_by_id = {r[0]: r for r in old}
+    new_by_id = {r[0]: r for r in new}
+    if len(old_by_id) != len(old) or len(new_by_id) != len(new):
+        return False
+    if old_by_id.keys() != new_by_id.keys():
+        return False
+    if [r[0] for r in old] == [r[0] for r in new]:
+        return False
+    if not all(_same_pick(old_by_id[gid], new_by_id[gid]) for gid in old_by_id):
+        return False
+    return all(
+        a[3] == b[3] and _close_score(float(a[2]), float(b[2]))
+        for a, b in zip(old, new)
+        if a[0] != b[0]
+    )
+
+
+def _moot_calls(inputs: Inputs) -> list[Call]:
+    return [{}]
+
+
+def _old_moot(conn: Connection[Any], call: Call) -> list[tuple[Any, ...]]:
+    from precis.todocore import gripe_rules
+
+    row = conn.execute("SELECT now()").fetchone()
+    assert row is not None
+    call["now"] = row[0]
+    rows = gripe_rules.old_moot_rows(conn, limit=1_000_000)
+    return [(int(r[0]), str(r[1] or "")) for r in rows]
+
+
+def _new_moot(content: Content, call: Call) -> list[tuple[Any, ...]]:
+    from precis.todocore import gripe_queue, gripe_rules
+
+    return list(
+        gripe_queue.moot_candidates(
+            content,
+            _gripe_queue_rules(),
+            recheck_key=gripe_rules.MOOT_RECHECK_META,
+            limit=1_000_000,
+            now=call.get("now"),
+        )
+    )
+
+
+GRIPE_QUEUE = (
+    Check(
+        "queues.dispatchable_gripes",
+        _gripe_queue_calls,
+        _old_dispatchable,
+        _new_dispatchable,
+        _dispatchable_reasons,
+        _same_picks,
+    ),
+    Check("queues.moot_gripes_for_recheck", _moot_calls, _old_moot, _new_moot),
+)
+CHECKS.update((c.name, c) for c in GRIPE_QUEUE)
+
+
 # ── the command ───────────────────────────────────────────────────────────
 
 

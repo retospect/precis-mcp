@@ -270,29 +270,44 @@ def test_live_runs_match_the_node_as_parent(monkeypatch: pytest.MonkeyPatch) -> 
     assert seen[0].record is None
 
 
-def test_mint_refuses_a_gripe_with_an_unlanded_chain(
+def test_mint_is_the_passes_guarded_mint_and_refuses_work_in_flight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from precis.plans import templates
     from precis.workers import gripe_dispatch
 
     monkeypatch.setenv("PRECIS_CORE_KINDS", "memory,todo,gripe")
     closed: list[bool] = []
     store = SimpleNamespace(pool=SimpleNamespace(close=lambda: closed.append(True)))
     monkeypatch.setattr(kit, "_store", lambda url, production: store)
-    monkeypatch.setattr(
-        gripe_dispatch, "open_build_roots", lambda s, ids: {ids[0]: [41, 42]}
-    )
-    monkeypatch.setattr(
-        templates,
-        "mint_gripe_fix_direct",
-        lambda *a, **k: pytest.fail("minted a second chain"),
-    )
+    calls: list[tuple[Any, int]] = []
+
+    def refuse(s: Any, gripe_id: int, **kwargs: Any) -> Any:
+        calls.append((s, gripe_id))
+        raise gripe_dispatch.ChainExists(gripe_id, [41, 42])
+
+    monkeypatch.setattr(gripe_dispatch, "mint_once", refuse)
     with pytest.raises(
-        SystemExit, match=r"gr7 already has an unlanded chain \(td41, td42\)"
+        SystemExit, match=r"gr7 already has work in flight \(td41, td42\)"
     ):
         kit.mint("postgresql://unused", 7, production=False)
+    assert calls == [(store, 7)]
     assert closed == [True]
+
+
+def test_mint_returns_the_root_the_shared_mint_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from precis.workers import gripe_dispatch
+
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory,todo,gripe")
+    store = SimpleNamespace(pool=SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(kit, "_store", lambda url, production: store)
+    monkeypatch.setattr(
+        gripe_dispatch,
+        "mint_once",
+        lambda s, gripe_id, **k: SimpleNamespace(root_id=99),
+    )
+    assert kit.mint("postgresql://unused", 7, production=False) == 99
 
 
 def test_cancel_goes_through_the_job_door(monkeypatch: pytest.MonkeyPatch) -> None:

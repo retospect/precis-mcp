@@ -179,6 +179,18 @@ Each fire:
 
 The pass bills no model call and holds no transaction across the mint
 (each mint is the template's own transaction).
+
+**On core.** With gripe, todo and ``PRECIS_JOB_RUN=1`` all selected the pass
+runs on the copied layout and touches no old table: candidates come from
+:func:`precis.todocore.gripe_queue.dispatchable`, queue supply from
+``job.run``, the mint, comments, asks and stall tags through ``Content``.
+Any one of the three selected without the others raises
+:class:`LayoutMismatch` naming the missing ones, before the pass reads
+anything. :func:`mint_once` is the one mint (the pass and ``core_gripe_run``
+share it): under a per-gripe advisory lock it refuses a gripe that already
+has work in flight (:func:`precis.todocore.gripe_queue.holders`). Not yet on
+core: the lane breaker (it reads ended old job rows) is skipped on
+``job.run`` with an info line.
 """
 
 from __future__ import annotations
@@ -189,8 +201,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from mcp_dispatch_pg import Content
+
+from precis import jobapi
 from precis import settings as psettings
 from precis.jobrows.live import factory as jobrow_live
+from precis.jobrun import Where
 from precis.plans import governs as _governs
 from precis.plans import lane_breaker as _lane_breaker
 from precis.plans import lanes as _lanes
@@ -200,14 +216,22 @@ from precis.plans.templates import gripe_report_texts, mint_gripe_fix_direct
 from precis.plans.todo_chain import FACTORY_BUILD_TAG, SOURCE_TODO_KEY
 from precis.principal import worker_comment_meta
 from precis.store import Store
+from precis.store.advisory import try_xact_advisory_lock
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
-from precis.todo import TERMINAL_TODO_STATUSES, blocker_terminal_sql
+from precis.todo import (
+    TERMINAL_TODO_STATUSES,
+)
 from precis.todo.blocked import dispatch_blocked_by
 from precis.todo.guards import check_ask_meta
+from precis.todocore import comments as todocore_comments
+from precis.todocore import gripe_queue as todocore_gripe_queue
+from precis.todocore import gripe_rules
 from precis.todocore import plan as todocore_plan
 from precis.todocore import read as todocore_read
+from precis.todocore import status as todocore_status
 from precis.todocore import tags as todocore_tags
-from precis.todorows import activity as todorows_activity
+from precis.todocore import verify as todocore_verify
+from precis.todocore import write as todocore_write
 from precis.todorows import body as todorows_body
 from precis.todorows import data as todorows_data
 from precis.todorows import locks as todorows_locks
@@ -217,37 +241,18 @@ from precis.todorows import tree as todorows_tree
 from precis.utils import dispatch_score as _dscore
 from precis.utils.hostname import host_name
 from precis.workers.job_types import _slice_ws
-from precis.workers.job_types.ci_watch import WORKER_PRINCIPAL as _CI_WATCH_PRINCIPAL
 from precis.workers.runner import BatchResult, inner_result_payload
 from precis.workers.service_config import ALL_HOSTS, ServiceConfigResolver
 
 log = logging.getLogger(__name__)
 
 SERVICE_NAME = "gripe_dispatch"
-#: Wait after triage, not filing: an old report may only just have been
-#: classified as code work, and the filer needs time to retract that decision.
-_MIN_AGE_MINUTES = 15
-#: ``project:`` values that live in another repository: the factory does not
-#: build them. Owner ruling (Reto, 2026-11-22): "taproot is precis, a
-#: subproject ... All these gripes should be either autocatpath or precis."
-#: So a gripe is this repository or autocatpath, a separate checkout the
-#: factory cannot land (gr611473); ``catpath`` is the legacy spelling of
-#: autocatpath. Every other value, and no tag at all, is this repository
-#: (gr752647), including infra/cluster/dft/local-compute/ops/deploy: those
-#: still pass the ``FIX_CLASS_TAGS`` filter and the builders' own stop rules for
-#: host steps. ``todo_dispatch`` reads the same set.
-_ELSEWHERE_PROJECTS: frozenset[str] = frozenset({"catpath", "autocatpath"})
-_PROJECT_SKIP_PREFIX = "dispatch: skipped unsupported project:"
-#: Gripe tags that mark fixable work: code, skill, docs, web or MCP-surface
-#: changes (Reto 2026-11-10). All of them land through the same
-#: ``gripe-fix-direct`` chain and its repo-wide ``scripts/ship`` land.
-FIX_CLASS_TAGS: tuple[str, ...] = (
-    "fix:code",
-    "fix:skill",
-    "fix:docs",
-    "fix:web",
-    "fix:mcp",
-)
+# The candidate read's constants live in ``precis.todocore.gripe_rules``,
+# below this worker so the todorows-diff checks can read them too.
+_MIN_AGE_MINUTES = gripe_rules.MIN_AGE_MINUTES
+_ELSEWHERE_PROJECTS: frozenset[str] = gripe_rules.ELSEWHERE_PROJECTS
+_PROJECT_SKIP_PREFIX = gripe_rules.PROJECT_SKIP_PREFIX
+FIX_CLASS_TAGS: tuple[str, ...] = gripe_rules.FIX_CLASS_TAGS
 #: Task class the chain's build carries (templates leave it unset → code).
 #: Every :data:`FIX_CLASS_TAGS` class mints it: a ``docs`` class fits only
 #: the kimi lane (and ``*`` lanes), while a ``code`` build fits every
@@ -261,45 +266,15 @@ _BUILD_TASK_CLASS = "code"
 #: carries none of these ops or a non-code ``task_class``, so a chain
 #: that has landed stops holding a slot while it waits on them.
 _BUILD_OPS: tuple[str, ...] = ("run_slice", "land_slice")
-#: Tags that keep a gripe out of the lane by this door. ``hold:no-autoclose``
-#: marks Reto's never-close gripes (me547530): a land would write
-#: ``resolved:`` on one, so they never enter a chain by this door (BUILDER
-#: 2026-11-05). ``rescue:intake`` marks a gripe that failed three mints —
-#: rescue state, not dispatchable work (td574946 S1, ruling 10).
-#: ``cluster:dark-factory`` is deliberately absent (gr591017): it is also
-#: the cluster label humans, agents and ``gripe_triage`` put on every
-#: engine design gripe, while the rescue-filed gripes it was meant to
-#: hold never carry ``fix:code`` (``factory_rescue._file_sig_gripe``) —
-#: holding it starved the factory's own engine fixes and guarded nothing.
-HOLD_TAGS: tuple[str, ...] = (
-    "fix:reto",
-    "reto:ask",
-    "disagreement",
-    "flood",
-    "hold:no-dispatch",
-    "hold:no-autoclose",
-    "rescue:intake",
-)
-#: STATUS values a gripe may carry to be dispatched.
-_DISPATCH_STATUSES: tuple[str, ...] = ("open", "triaged", "ready_for_fix")
+HOLD_TAGS: tuple[str, ...] = gripe_rules.HOLD_TAGS
+_DISPATCH_STATUSES: tuple[str, ...] = gripe_rules.DISPATCH_STATUSES
 #: Plan-root STATUS values that no longer hold a lane slot.
 _TERMINAL_STATUSES: tuple[str, ...] = ("done", "won't-do")
-#: ``meta.filed_by.client`` prefix of a Claude Code session.
-_AGENT_CLIENT_PREFIX = "claude-code/"
-#: ``meta.filed_by.actor`` prefix of a human account
-#: (:mod:`precis.acting_user`).
-_HUMAN_ACTOR_PREFIX = "user:"
-#: Tag prefix of a release-waiver gripe (``release-waiver:r<N>``,
-#: ``plans/red_waiver``) — a broken build: it skips the settle delay and
-#: the filer-trust check, mints ahead of the lane slots, and its chain
-#: claims in the release band. Honored only with ``meta.release_waiver``
-#: too (a JSON object, not null), which the waiver writer alone sets.
-WAIVER_TAG_PREFIX = "release-waiver:"
-_WAIVER_META_KEY = "release_waiver"
-#: The predicate over ``refs r`` — module constants only, never row data.
-_WAIVER_SQL = todorows_tags.release_waiver_sql(
-    tag_prefix=WAIVER_TAG_PREFIX, meta_key=_WAIVER_META_KEY
-)
+_AGENT_CLIENT_PREFIX = gripe_rules.AGENT_CLIENT_PREFIX
+_HUMAN_ACTOR_PREFIX = gripe_rules.HUMAN_ACTOR_PREFIX
+WAIVER_TAG_PREFIX = gripe_rules.WAIVER_TAG_PREFIX
+_WAIVER_META_KEY = gripe_rules.WAIVER_META_KEY
+_WAIVER_SQL = gripe_rules.WAIVER_SQL
 #: Waiver gripes minted per fire, over and above the lane slots.
 _WAIVER_BATCH = 5
 #: Open tag a coordinator sets on a gripe after reading its report
@@ -343,13 +318,8 @@ DISPATCH_COOLDOWN_META = "dispatch_cooldown_until"
 #: (:func:`moot_cooldown_hours`).
 MOOT_COOLDOWN_KEY = "factory.gripe_dispatch.moot_cooldown_hours"
 DEFAULT_MOOT_COOLDOWN_HOURS = 6
-#: Prefix of the dispatch-outcome comment a chain's moot drop leaves on
-#: its gripe (``plan_dispatch._gripe_verdict_note``: ``moot: gr<N>
-#: already fixed by <sha> — plan dropped (td<M>)``, gr759153).
-_MOOT_PREFIX = "moot:"
-#: Prefix of a triage comment (``gripe_triage``'s ``triage: …`` or a
-#: human's): a re-triage after a moot re-opens the gripe to dispatch.
-_TRIAGE_PREFIX = "triage:"
+_MOOT_PREFIX = gripe_rules.MOOT_PREFIX
+_TRIAGE_PREFIX = gripe_rules.TRIAGE_PREFIX
 #: The sha a ``moot:`` comment names as the fix already on main. Read by
 #: :func:`resolve_moot_gripes` and by ``ci_watch`` (its stale-run check).
 MOOT_FIXED_RE = re.compile(
@@ -361,39 +331,12 @@ _MOOT_TODO_RE = re.compile(r"\(td(\d+)\)\s*$")
 _MOOT_GRIPE_RE = re.compile(r"\bgr(\d+)\b", re.IGNORECASE)
 #: Moot gripes the resolve sweep reads per pass.
 _MOOT_SWEEP_BATCH = 50
-#: The predicate over ``refs r`` (gr759153): the gripe's newest ``moot:``
-#: comment is newer than its newest ``triage:`` comment and its newest
-#: STATUS stamp — the dispatcher's own chain already found the fix on
-#: main and nobody has re-triaged or re-opened the gripe since. Two
-#: ``%s`` parameters: ``_MOOT_PREFIX + '%'`` then ``_TRIAGE_PREFIX + '%'``.
-_MOOT_SINCE_TRIAGE_SQL = todorows_activity.moot_since_triage_sql()
-#: Open tags marking a CI-signature gripe — what ``ci_watch._insert_gripe``
-#: stamps on every gripe it files (``origin:ci-watch``, plus ``ci:nightly``
-#: for a nightly red). The moot resolve and the moot guard apply to these
-#: only (coordinator ruling, gr759153): a wrong ancestry-only close
-#: self-corrects there — a later red nightly on a newer head re-reports or
-#: re-files the signature — while on any other gripe it would close a real
-#: report silently (their unverified moots ride ``plan_dispatch``'s
-#: dispatch cooldown instead).
-CI_SIGNATURE_TAGS: tuple[str, ...] = ("origin:ci-watch", "ci:nightly")
-#: The predicate over ``refs r``: the gripe carries a
-#: :data:`CI_SIGNATURE_TAGS` tag — module constants only, never row data.
-_CI_SIGNATURE_SQL = todorows_tags.ci_signature_sql(
-    tag_values_sql=", ".join(f"'{t}'" for t in CI_SIGNATURE_TAGS)
-)
-#: Gripe ``meta`` key :func:`resolve_moot_gripes` stamps when neither
-#: GitHub nor the local repo could answer for the moot's sha: an ISO-8601
-#: UTC time before which the sweep does not ask again.
-MOOT_RECHECK_META = "moot_recheck_after"
+_MOOT_SINCE_TRIAGE_SQL = gripe_rules.MOOT_SINCE_TRIAGE_SQL
+CI_SIGNATURE_TAGS: tuple[str, ...] = gripe_rules.CI_SIGNATURE_TAGS
+_CI_SIGNATURE_SQL = gripe_rules.CI_SIGNATURE_SQL
+MOOT_RECHECK_META = gripe_rules.MOOT_RECHECK_META
 _MOOT_RECHECK_HOURS = 1
-#: The predicate over ``refs r``: no future :data:`MOOT_RECHECK_META`
-#: stamp (a malformed one fails open toward the re-check).
-_MOOT_RECHECK_DUE_SQL = (
-    f"CASE WHEN r.meta->>'{MOOT_RECHECK_META}' "
-    "~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?Z$' "
-    f"AND pg_input_is_valid(r.meta->>'{MOOT_RECHECK_META}', 'timestamptz') "
-    f"THEN (r.meta->>'{MOOT_RECHECK_META}')::timestamptz <= now() ELSE TRUE END"
-)
+_MOOT_RECHECK_DUE_SQL = gripe_rules.MOOT_RECHECK_DUE_SQL
 
 
 def gripe_trust(store: Store) -> str:
@@ -491,6 +434,12 @@ class Chain:
 def _plan_nodes(store: Store, roots: list[int]) -> dict[int, tuple[int, ...]]:
     """``{root: every live todo tagged plan:<root>}``."""
     with store.pool.connection() as conn:
+        if todocore_read.on_core("todo"):
+            content = todocore_read.reader(conn)
+            return {
+                root: tuple(row.id for row in todocore_plan.members(content, root))
+                for root in roots
+            }
         rows = todorows_tree.live_plan_nodes(conn, root_ids=roots)
     out: dict[int, list[int]] = {}
     for root, node in rows:
@@ -695,10 +644,12 @@ def resolve_moot_gripes(store: Store) -> list[dict[str, Any]]:
     whose newest ``moot:`` comment is newer than its last triage or
     status change (:data:`_MOOT_SINCE_TRIAGE_SQL`) and names ``already
     fixed by <sha>`` for this gripe gets, when the sha is verified on
-    main (:func:`_sha_on_main`), the land's own
-    ``resolved:`` writer (``land_slice._resolve_gripe``): ``resolved:
+    main (:func:`_sha_on_main`), ``resolved:
     <sha9> (main, release pending) — moot: already fixed (td<M>)`` and
-    ``STATUS:auto_verify``; ``gripe_validate`` closes it once the sha is
+    ``STATUS:auto_verify`` (on core via :func:`precis.todocore.verify.move`
+    so the moot predicate re-check and the write share one locked
+    transaction; off core via ``land_slice._resolve_gripe``);
+    ``gripe_validate`` closes it once the sha is
     on prod. An unverified sha, a moot naming another gripe, or a gripe
     tagged ``hold:no-autoclose`` is left alone — the candidate read still
     keeps it out of dispatch. A sha neither GitHub nor the local repo
@@ -710,16 +661,15 @@ def resolve_moot_gripes(store: Store) -> list[dict[str, Any]]:
     from precis.workers.job_types import land_slice as _ls
 
     with store.pool.connection() as conn:
-        rows = todorows_queues.moot_gripes_for_recheck(
-            conn,
-            moot_pattern=_MOOT_PREFIX + "%",
-            statuses=list(_DISPATCH_STATUSES),
-            triage_pattern=_TRIAGE_PREFIX + "%",
-            limit=_MOOT_SWEEP_BATCH,
-            ci_signature_sql=_CI_SIGNATURE_SQL,
-            moot_since_triage_sql=_MOOT_SINCE_TRIAGE_SQL,
-            recheck_due_sql=_MOOT_RECHECK_DUE_SQL,
-        )
+        if todocore_read.on_core("gripe"):
+            rows: list[Any] = todocore_gripe_queue.moot_candidates(
+                todocore_read.reader(conn),
+                _queue_rules(_ownership(store), trust_all=True),
+                recheck_key=MOOT_RECHECK_META,
+                limit=_MOOT_SWEEP_BATCH,
+            )
+        else:
+            rows = gripe_rules.old_moot_rows(conn, limit=_MOOT_SWEEP_BATCH)
     resolved: list[dict[str, Any]] = []
     for gid_raw, text_raw in rows:
         gid, text = int(gid_raw), str(text_raw or "")
@@ -734,16 +684,24 @@ def resolve_moot_gripes(store: Store) -> list[dict[str, Any]]:
             verdict = _sha_on_main(store, sha)
             if verdict is None:
                 until = datetime.now(UTC) + timedelta(hours=_MOOT_RECHECK_HOURS)
-                store.stamp_ref_meta(
+                if _stamp_gripe_if_moot(
+                    store,
                     gid,
+                    text,
                     {MOOT_RECHECK_META: until.isoformat().replace("+00:00", "Z")},
-                )
-                log.info(
-                    "gripe_dispatch: gr%d moot sha %s unanswered — recheck after %s",
-                    gid,
-                    sha[:9],
-                    until.isoformat(),
-                )
+                ):
+                    log.info(
+                        "gripe_dispatch: gr%d moot sha %s unanswered — recheck after %s",
+                        gid,
+                        sha[:9],
+                        until.isoformat(),
+                    )
+                else:
+                    log.info(
+                        "gripe_dispatch: gr%d is no longer the moot candidate read "
+                        "— left as it stands",
+                        gid,
+                    )
                 continue
             if not verdict:
                 log.info(
@@ -754,6 +712,16 @@ def resolve_moot_gripes(store: Store) -> list[dict[str, Any]]:
                 continue
             td = _MOOT_TODO_RE.search(text)
             detail = "moot: already fixed" + (f" (td{td.group(1)})" if td else "")
+            if todocore_read.on_core("gripe"):
+                if _resolve_moot_on_core(store, gid, sha, detail, text):
+                    resolved.append({"gripe": gid, "sha": sha[:9]})
+                else:
+                    log.info(
+                        "gripe_dispatch: gr%d is no longer the moot candidate read "
+                        "— left as it stands",
+                        gid,
+                    )
+                continue
             did = _ls._resolve_gripe(store, gid, sha, detail, status="auto_verify")
         except Exception:
             log.warning(
@@ -765,12 +733,86 @@ def resolve_moot_gripes(store: Store) -> list[dict[str, Any]]:
     return resolved
 
 
+def _resolve_moot_on_core(
+    store: Store, gripe_id: int, sha: str, detail: str, text: str
+) -> bool:
+    """On core, re-check the full moot predicate and write ``resolved:`` and
+    ``STATUS:auto_verify`` inside one locked ``todocore.verify.move``
+    transaction."""
+    rules = _queue_rules(_ownership(store), trust_all=True)
+    comment = f"resolved: {sha[:9]} (main, release pending) — {detail}"
+
+    def _compose(content: Content) -> str | None:
+        if not todocore_gripe_queue.still_moot(
+            content,
+            gripe_id,
+            rules,
+            recheck_key=MOOT_RECHECK_META,
+            text=text,
+        ):
+            return None
+        return comment
+
+    with store.pool.connection() as conn:
+        outcome = todocore_verify.move(
+            conn,
+            gripe_id,
+            _compose,
+            "auto_verify",
+            only_from=rules.statuses,
+        )
+    return outcome == "moved"
+
+
+def _stamp_gripe_if_moot(
+    store: Store, gripe_id: int, text: str, values: dict[str, Any]
+) -> bool:
+    """Merge ``values`` into the gripe's metadata; on core, re-check the
+    moot predicate and write inside the same locked transaction."""
+    if not todocore_read.on_core("gripe"):
+        store.stamp_ref_meta(gripe_id, values)
+        return True
+    rules = _queue_rules(_ownership(store), trust_all=True)
+    with store.pool.connection() as conn, conn.transaction():
+        content = todocore_read.reader(conn)
+        if not todocore_verify.is_live(content, gripe_id):
+            return False
+        content.lock([gripe_id], wait=True)
+        if not todocore_gripe_queue.still_moot(
+            content,
+            gripe_id,
+            rules,
+            recheck_key=MOOT_RECHECK_META,
+            text=text,
+        ):
+            return False
+        todocore_write.stamp(content, gripe_id, values)
+    return True
+
+
 def _idle_hours(store: Store, node_ids: tuple[int, ...]) -> float:
     """Hours since anything moved on ``node_ids`` (the whole plan): a
     node's ``updated_at``, any tag stamp on it (a STATUS or hold tag), or
     a job under it."""
+    return plan_idle_hours(store, list(node_ids))
+
+
+def plan_idle_hours(store: Store, node_ids: list[int]) -> float:
+    """Hours since the nodes, their tags or their jobs last moved: on
+    ``job.run`` the runs parented on the nodes, else the old job rows."""
     with store.pool.connection() as conn:
-        row = jobrow_live.plan_idle_hours(conn, node_ids=list(node_ids))
+        if jobapi.on_run():
+            runs = jobapi.runs(conn, Where(parent=node_ids))
+            return todocore_gripe_queue.idle_hours(
+                todocore_read.reader(conn),
+                node_ids,
+                [
+                    t
+                    for r in runs
+                    for t in (r.created_at, r.claimed_at, r.started_at, r.finished_at)
+                ],
+            )
+        row = jobrow_live.plan_idle_hours(conn, node_ids=node_ids)
     return float(row[0]) if row and row[0] is not None else 0.0
 
 
@@ -778,6 +820,11 @@ def _open_ask(store: Store, root_id: int) -> bool:
     """A non-terminal ask todo (``ask-user`` tag or ``meta.ask``) sits in
     the plan: a human may be waiting, so the chain is not stalled."""
     with store.pool.connection() as conn:
+        if todocore_read.on_core("todo"):
+            return todocore_plan.ask(
+                todocore_plan.members(todocore_read.reader(conn), root_id),
+                TERMINAL_TODO_STATUSES,
+            )
         return (
             todorows_tree.live_plan_ask(
                 conn,
@@ -791,10 +838,19 @@ def _open_ask(store: Store, root_id: int) -> bool:
 def _stall_count(store: Store, gripe_id: int) -> tuple[int, list[str]]:
     """The gripe's ``chain-stalls:<n>`` count and the tag values held."""
     with store.pool.connection() as conn:
-        rows = todorows_tags.matching_open_values(
-            conn, ref_id=gripe_id, pattern=STALL_TAG_PREFIX + "%"
-        )
-    values = [str(r[0]) for r in rows]
+        if todocore_read.on_core("gripe"):
+            values = [
+                name
+                for name in todocore_tags.open_tags(
+                    todocore_read.reader(conn), [gripe_id]
+                ).get(gripe_id, [])
+                if name.startswith(STALL_TAG_PREFIX)
+            ]
+        else:
+            rows = todorows_tags.matching_open_values(
+                conn, ref_id=gripe_id, pattern=STALL_TAG_PREFIX + "%"
+            )
+            values = [str(r[0]) for r in rows]
     count = 0
     for v in values:
         tail = v[len(STALL_TAG_PREFIX) :]
@@ -803,8 +859,25 @@ def _stall_count(store: Store, gripe_id: int) -> tuple[int, list[str]]:
     return count, values
 
 
+def _set_stall_tag(store: Store, id: int, held: list[str], stalls: int) -> None:
+    """Replace the held ``chain-stalls:<n>`` tags with ``chain-stalls:<stalls>``."""
+    if todocore_read.on_core("gripe"):
+        with store.pool.connection() as conn, conn.transaction():
+            todocore_read.reader(conn).tag(
+                id, remove=held, add=[f"{STALL_TAG_PREFIX}{stalls}"]
+            )
+        return
+    for v in held:
+        store.remove_tag(id, Tag.open(v))
+    store.add_tag(id, Tag.open(f"{STALL_TAG_PREFIX}{stalls}"), set_by="system")
+
+
 def _comment_todo(store: Store, todo_id: int, text: str) -> None:
     """A worker-stamped ``todo_comment`` on a plan root."""
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn, conn.transaction():
+            todocore_write.append_comment(todocore_read.reader(conn), todo_id, text)
+        return
     existing = store.chunks.list_chunks_for_ref(todo_id)
     ord_ = max((int(c.ord) for c in existing), default=0) + 1
     store.chunks.insert_chunks(
@@ -1006,6 +1079,20 @@ def _mint_stalled_ask(
 ) -> int:
     """The ask todo itself, linked ``blocked-by`` from every build node of
     the chain — one transaction, ending in ``finish_mint``."""
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn, conn.transaction():
+            content = todocore_read.reader(conn)
+            ask = todocore_write.mint_ask(
+                content,
+                title=title,
+                text=body,
+                parent_id=c.root_id,
+                meta=meta,
+                tags=["STATUS:open", "ask-user", "showstopper"],
+            )
+            for build in c.build_ids:
+                content.link(build, "blocked-by", ask)
+        return ask
     with store.tx() as conn:
         ref = store.insert_ref(
             kind="todo",
@@ -1117,9 +1204,7 @@ def _write_stalled_ask(store: Store, c: Chain, idle: float) -> dict[str, Any]:
     for gid in c.gripe_ids:
         prev, held = _stall_count(store, gid)
         stalls = prev + 1
-        for v in held:
-            store.remove_tag(gid, Tag.open(v))
-        store.add_tag(gid, Tag.open(f"{STALL_TAG_PREFIX}{stalls}"), set_by="system")
+        _set_stall_tag(store, gid, held, stalls)
         _append_comment(
             store,
             gid,
@@ -1129,9 +1214,7 @@ def _write_stalled_ask(store: Store, c: Chain, idle: float) -> dict[str, Any]:
     for tid in c.todo_ids:
         prev, held = _stall_count(store, tid)
         stalls = prev + 1
-        for v in held:
-            store.remove_tag(tid, Tag.open(v))
-        store.add_tag(tid, Tag.open(f"{STALL_TAG_PREFIX}{stalls}"), set_by="system")
+        _set_stall_tag(store, tid, held, stalls)
         _comment_todo(
             store,
             tid,
@@ -1150,20 +1233,7 @@ def _write_stalled_ask(store: Store, c: Chain, idle: float) -> dict[str, Any]:
     return out
 
 
-#: gr761574: a non-terminal todo (alias ``t``) whose ``related-to`` edge
-#: holds a gripe out of dispatch — a plan root (the chain test
-#: :func:`_unlanded_chains` uses), an open ask (``meta.ask``, the
-#: coordinator route's and the stall sweep's), or a hand build: a live
-#: ``claimed-by:`` lease or STATUS ``doing`` (``scripts/fleet-wave``
-#: claims the todo and never moves the gripe), or a todo-factory build:
-#: the source todo carries ``factory:build`` (:data:`FACTORY_BUILD_TAG`)
-#: from mint until its chain closes, queued or running, while the chain
-#: root is ``related-to`` the todo, not the gripe. ``%%`` because both users
-#: run it with bound parameters; never NULL (a todo with no ``meta.ask``
-#: reads FALSE), so :func:`plain_related_todos` can negate it.
-_RELATED_HOLD_SQL = todorows_tree.related_work_in_flight_sql(
-    factory_build_tag=FACTORY_BUILD_TAG
-)
+_RELATED_HOLD_SQL = gripe_rules.RELATED_HOLD_SQL
 
 
 def plain_related_todos(
@@ -1187,6 +1257,17 @@ def plain_related_todos(
     return [int(r[0]) for r in rows]
 
 
+def _ownership(store: Store) -> Any:
+    from precis.workers import release_test_fixes
+
+    return release_test_fixes.ownership(store)
+
+
+def _queue_rules(ownership: Any, *, trust_all: bool) -> todocore_gripe_queue.Rules:
+    """The candidate read's constants and reservations, for the core reader."""
+    return gripe_rules.queue_rules(ownership, trust_all=trust_all)
+
+
 def candidates(store: Store, limit: int) -> list[DispatchPick]:
     """The next ``limit`` dispatchable gripes, release-waiver gripes first,
     then hottest score then oldest."""
@@ -1205,43 +1286,27 @@ def _candidate_picks(
     them, ``None`` keeps both (waivers sort first either way)."""
     if limit <= 0:
         return []
-    waiver_filter = {None: "TRUE", True: _WAIVER_SQL, False: f"NOT {_WAIVER_SQL}"}[
-        waiver
-    ]
-    from precis.workers import release_test_fixes
-
-    ownership = release_test_fixes.ownership(store)
+    ownership = _ownership(store)
     trust_all = gripe_trust(store) == TRUST_ALL
-    fix_tags = list(FIX_CLASS_TAGS)
     with store.pool.connection() as conn:
-        rows = todorows_queues.dispatchable_gripes(
+        if todocore_read.on_core("gripe"):
+            return [
+                DispatchPick(p.id, p.title, p.score, p.waiver)
+                for p in todocore_gripe_queue.dispatchable(
+                    todocore_read.reader(conn),
+                    _queue_rules(ownership, trust_all=trust_all),
+                    limit=limit,
+                    supported_projects=supported_projects,
+                    waiver=waiver,
+                )
+            ]
+        rows = gripe_rules.old_dispatchable_rows(
             conn,
-            statuses=list(_DISPATCH_STATUSES),
-            pending_all=ownership.pending_all,
-            pending_signatures=sorted(ownership.pending),
-            fix_tags=fix_tags,
-            min_age_minutes=_MIN_AGE_MINUTES,
+            ownership,
             trust_all=trust_all,
-            agent_client_pattern=_AGENT_CLIENT_PREFIX + "%",
-            human_actor_pattern=_HUMAN_ACTOR_PREFIX + "%",
-            ci_watch_principal=_CI_WATCH_PRINCIPAL,
-            elsewhere_projects=sorted(_ELSEWHERE_PROJECTS),
-            unsupported_projects=not supported_projects,
-            supported_projects=supported_projects,
-            project_skip_pattern=_PROJECT_SKIP_PREFIX + "%",
-            hold_tags=list(HOLD_TAGS),
-            moot_pattern=_MOOT_PREFIX + "%",
-            triage_pattern=_TRIAGE_PREFIX + "%",
-            terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES),
             limit=limit,
-            score_sql=_dscore.score_sql(),
-            waiver_sql=_WAIVER_SQL,
-            waiver_filter_sql=waiver_filter,
-            test_gripe_sql=release_test_fixes.TEST_GRIPE_SQL,
-            ci_signature_sql=_CI_SIGNATURE_SQL,
-            moot_since_triage_sql=_MOOT_SINCE_TRIAGE_SQL,
-            terminal_sql=blocker_terminal_sql(),
-            related_hold_sql=_RELATED_HOLD_SQL,
+            supported_projects=supported_projects,
+            waiver=waiver,
         )
     return [
         DispatchPick(int(r[0]), str(r[1] or ""), float(r[2]), bool(r[3])) for r in rows
@@ -1281,8 +1346,7 @@ def build_queue_supply(
             cap, reserve = claims.executor_lane_limits(conn, "ssh_node", host)
             if cap is None:
                 continue
-            rows = jobrow_live.running_build_types(conn, host=host)
-            running = {str(jt): int(n) for jt, n in rows}
+            running = _running_build_counts(conn, host)
             total = sum(running.values())
             own = reserve.get("run_slice", 0)
             available = max(cap - (sum(reserve.values()) - own) - total, 0)
@@ -1293,6 +1357,20 @@ def build_queue_supply(
                     available, max(build_cap - running.get("run_slice", 0), 0)
                 )
             free += available
+        if jobapi.on_run():
+            queued_runs = jobapi.runs(
+                conn, Where(job_type="run_slice", states=("queued",))
+            )
+            return free, todocore_gripe_queue.queued_builds(
+                todocore_read.reader(conn),
+                [r.parent for r in queued_runs],
+                terminal_todo=TERMINAL_TODO_STATUSES,
+                exclude_todo_chains=exclude_todo_chains,
+                build_ops=_BUILD_OPS,
+                build_task_class=_BUILD_TASK_CLASS,
+                source_todo_key=SOURCE_TODO_KEY,
+                terminal_statuses=_TERMINAL_STATUSES,
+            )
         row = jobrow_live.queued_build_supply(
             conn,
             terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES),
@@ -1309,6 +1387,123 @@ def build_queue_supply(
     return free, int(row[0]) if row else 0
 
 
+def _running_build_counts(conn: Any, host: str) -> dict[str, int]:
+    """``{job_type: running ssh_node runs}`` the host holds: ``job.run`` rows
+    when selected, else the old job rows."""
+    if jobapi.on_run():
+        counted = jobapi.count(
+            conn,
+            Where(executor="ssh_node", states=("running",), holder_host=host),
+            by=("job_type",),
+        )
+        return {str(c.key[0]): c.n for c in counted if c.n}
+    return {
+        str(jt): int(n) for jt, n in jobrow_live.running_build_types(conn, host=host)
+    }
+
+
+def running_build_counts(store: Store, host: str) -> dict[str, int]:
+    """:func:`_running_build_counts` on a pooled connection."""
+    with store.pool.connection() as conn:
+        return _running_build_counts(conn, host)
+
+
+class LayoutMismatch(RuntimeError):
+    """Gripes, todos and job runs are not all on core or all off it."""
+
+
+class MintBusy(RuntimeError):
+    """Another worker holds the gripe's mint lock; try again next pass."""
+
+
+#: First key of the two-int4 advisory lock a mint holds on its gripe; the
+#: second is ``hashtext('gr<id>')`` (``precis.store.advisory``).
+_MINT_LOCK_NAMESPACE = 0x67724D54
+
+
+class ChainExists(RuntimeError):
+    """The gripe already has work in flight; no second chain is minted."""
+
+    def __init__(self, gripe_id: int, todo_ids: list[int]) -> None:
+        self.gripe_id = gripe_id
+        self.todo_ids = todo_ids
+        roots = ", ".join(f"td{t}" for t in todo_ids)
+        super().__init__(f"gr{gripe_id} already has work in flight ({roots})")
+
+
+def require_layout() -> None:
+    """Refuse a half-core database before the pass reads or writes anything.
+
+    The pass reads gripes, mints todos and counts queue supply: when any of
+    the three has moved to core (``PRECIS_CORE_KINDS`` naming gripe or todo,
+    ``PRECIS_JOB_RUN=1``) all must have, or a read and the write it feeds
+    would disagree about which tables hold the work.
+    """
+    have = {
+        "gripe": todocore_read.on_core("gripe"),
+        "todo": todocore_read.on_core("todo"),
+        "PRECIS_JOB_RUN=1": jobapi.on_run(),
+    }
+    if any(have.values()) and not all(have.values()):
+        missing = ", ".join(name for name, on in have.items() if not on)
+        raise LayoutMismatch(
+            f"gripe_dispatch: refusing a half-core database; missing: {missing} "
+            "(PRECIS_CORE_KINDS must name gripe and todo, and PRECIS_JOB_RUN must "
+            "be 1, or none of them)"
+        )
+
+
+def mint_once(store: Store, gripe_id: int, *, claim_band: str | None = None) -> Any:
+    """Mint ``gripe-fix-direct`` for a gripe that has no work in flight, and
+    leave the ``dispatch:`` comment naming the root.
+
+    The one duplicate guard (:func:`precis.todocore.gripe_queue.holders`) the
+    pass and ``core_gripe_run mint`` share. It exists on core only: off core
+    the pass relies on its candidate SQL excluding gripes with a chain, as it
+    always did, and ``core_gripe_run`` requires core before it gets here. On
+    core it runs under a
+    transaction-scoped advisory lock on the gripe, held across the guard,
+    the mint and the comment: a second worker that finds the lock taken
+    raises :class:`MintBusy` (the next pass sees the chain), and one that
+    wins it after the first released reads the committed chain and raises
+    :class:`ChainExists`. A record lock (``Content.lock``) cannot do this
+    job: the template mints on its own connection, and its link to the
+    gripe locks the gripe's record, so the mint would wait on the lock its
+    own caller holds.
+    """
+    if not todocore_read.on_core("gripe"):
+        chain = mint_gripe_fix_direct(store, gripe_id=gripe_id, claim_band=claim_band)
+        _comment_after_mint(store, gripe_id, chain.root_id)
+        return chain
+    if store.dsn is None:
+        raise RuntimeError("gripe_dispatch: a core mint needs the store's dsn to lock")
+    with try_xact_advisory_lock(
+        store.dsn, _MINT_LOCK_NAMESPACE, text_key=f"gr{gripe_id}"
+    ) as got:
+        if not got:
+            raise MintBusy(f"gr{gripe_id} is being minted by another worker")
+        with store.pool.connection() as conn:
+            held = todocore_gripe_queue.holders(
+                todocore_read.reader(conn),
+                [gripe_id],
+                terminal_todo=TERMINAL_TODO_STATUSES,
+                factory_build_tag=FACTORY_BUILD_TAG,
+            )
+        if gripe_id in held:
+            raise ChainExists(gripe_id, held[gripe_id])
+        chain = mint_gripe_fix_direct(store, gripe_id=gripe_id, claim_band=claim_band)
+        _comment_after_mint(store, gripe_id, chain.root_id)
+    return chain
+
+
+def _comment_after_mint(store: Store, gripe_id: int, root_id: int) -> None:
+    """The chain exists either way: a failed comment is logged, not raised."""
+    try:
+        _comment(store, gripe_id, root_id)
+    except Exception:  # pragma: no cover
+        log.warning("gripe_dispatch: comment on gr%d failed", gripe_id, exc_info=True)
+
+
 def run_gripe_dispatch_pass(store: Store, *, host: str | None = None) -> BatchResult:
     """One fire: queue deficit → candidates → one chain each. ``claimed`` is
     the number of gripes the tick tried, ``ok`` the chains minted. Every
@@ -1322,6 +1517,7 @@ def run_gripe_dispatch_pass(store: Store, *, host: str | None = None) -> BatchRe
             extra={"payload": inner_result_payload(result)},
         )
         return result
+    require_layout()
     from precis.workers.job_types.plan_dispatch import read_only_reason
 
     reason = read_only_reason(store)
@@ -1469,15 +1665,26 @@ def run_gripe_dispatch_pass(store: Store, *, host: str | None = None) -> BatchRe
                     exc_info=True,
                 )
                 continue
+            if ask_id is None:
+                log.info(
+                    "gripe_dispatch: gr%d already held or worked — no coordinator ask",
+                    c.gripe_id,
+                )
+                extra.setdefault("held", []).append(c.gripe_id)
+                continue
             ok += 1
             extra.setdefault("routed", []).append({"gripe": c.gripe_id, "ask": ask_id})
             continue
         try:
-            mint = mint_gripe_fix_direct(
+            mint = mint_once(
                 store,
-                gripe_id=c.gripe_id,
+                c.gripe_id,
                 claim_band=_dscore.RELEASE_CLAIM_BAND if c.waiver else None,
             )
+        except (ChainExists, MintBusy) as exists:
+            log.info("gripe_dispatch: %s — no mint", exists)
+            extra.setdefault("held", []).append(c.gripe_id)
+            continue
         except Exception as exc:
             failed += 1
             log.warning("gripe_dispatch: mint for gr%d failed: %s", c.gripe_id, exc)
@@ -1504,12 +1711,6 @@ def run_gripe_dispatch_pass(store: Store, *, host: str | None = None) -> BatchRe
             continue
         ok += 1
         extra["minted"].append({"gripe": c.gripe_id, "root": mint.root_id})
-        try:
-            _comment(store, c.gripe_id, mint.root_id)
-        except Exception:  # pragma: no cover — the chain exists either way
-            log.warning(
-                "gripe_dispatch: comment on gr%d failed", c.gripe_id, exc_info=True
-            )
     enqueue_roots(store, [m["root"] for m in extra["minted"]])
     result = BatchResult(
         handler=SERVICE_NAME, claimed=len(picks), ok=ok, failed=failed, extra=extra
@@ -1533,6 +1734,12 @@ def _run_breaker(store: Store) -> list[dict[str, Any]]:
     (:func:`precis.plans.lane_breaker.detect`). A blip never stops the
     pass: it logs and reports nothing."""
     opened: list[dict[str, Any]] = []
+    if jobapi.on_run():
+        # The breaker reads ended jobs from the old job rows; on ``job.run``
+        # that read raises (and would poison a shared transaction). Skipped
+        # until lane_breaker reads runs, and said so instead of a traceback.
+        log.info("gripe_dispatch: lane breaker not on job.run yet — skipped")
+        return opened
     try:
         k = _lane_breaker.breaker_parks(store)
         for trip in _lane_breaker.detect(store, k):
@@ -1585,13 +1792,15 @@ def _route_report(store: Store, pick: DispatchPick) -> str:
 
 def _route_to_coordinator(
     store: Store, pick: DispatchPick, why: str, report: str
-) -> int:
+) -> int | None:
     """File the one ``ask-coordinator`` ask a routed gripe becomes
     (gr645163): the report rides the ask body — the ruling's "with the
     diff/brief attached" — the ask's ``related-to`` link keeps the gripe
     out of ``candidates`` while it is open, and ``hold:no-dispatch``
     keeps it out after, until a human re-judges the work (the
-    coordinator removes the tag to release the gripe back to dispatch)."""
+    coordinator removes the tag to release the gripe back to dispatch).
+    Returns ``None`` on core when another pass or human already held or
+    started work on the gripe before the record lock was acquired."""
     handle = f"gr{pick.gripe_id}"
     meta: dict[str, Any] = {
         "ask": {
@@ -1612,6 +1821,62 @@ def _route_to_coordinator(
         "removing `hold:no-dispatch` returns it to dispatch.\n\n---\n\n"
         + report.strip()[:4000]
     )
+    if todocore_read.on_core("todo"):
+        with store.pool.connection() as conn, conn.transaction():
+            content = todocore_read.reader(conn)
+            if not todocore_verify.is_live(content, pick.gripe_id):
+                return None
+            content.lock([pick.gripe_id], wait=True)
+            row = todocore_read.live(content, [pick.gripe_id], types=["gripe"]).get(
+                pick.gripe_id
+            )
+            if (
+                row is None
+                or todocore_status.status(row) not in _DISPATCH_STATUSES
+                or bool(set(HOLD_TAGS) & set(todocore_tags.open_names(row)))
+            ):
+                return None
+            held = todocore_gripe_queue.holders(
+                content,
+                [pick.gripe_id],
+                terminal_todo=TERMINAL_TODO_STATUSES,
+                factory_build_tag=FACTORY_BUILD_TAG,
+            )
+            if pick.gripe_id in held:
+                return None
+            ask_id = todocore_write.mint_ask(
+                content,
+                title=f"{handle}: {why} — a coordinator call",
+                text=body,
+                parent_id=None,
+                meta=meta,
+                tags=[
+                    "STATUS:open",
+                    "ask-coordinator",
+                    "ask-user",
+                    "showstopper",
+                ],
+                links=[("related-to", pick.gripe_id)],
+            )
+            content.tag(pick.gripe_id, add=["hold:no-dispatch"])
+            todocore_write.append_event(
+                conn,
+                pick.gripe_id,
+                "hold",
+                payload={
+                    "reason": f"gripe_dispatch routed to the coordinator: {why}"[:400],
+                    "review_by": f"{(datetime.now(UTC) + timedelta(days=14)):%Y-%m-%d}",
+                    "tag": "hold:no-dispatch",
+                },
+            )
+        _append_comment(
+            store,
+            pick.gripe_id,
+            f"dispatch: routes to the coordinator — report {why}; ask td{ask_id}. "
+            "No chain minted; `hold:no-dispatch` holds the gripe — remove the "
+            "tag to release it back to dispatch.",
+        )
+        return ask_id
     with store.tx() as conn:
         ref = store.insert_ref(
             kind="todo",
@@ -1768,6 +2033,14 @@ def _record_mint_failure(store: Store, gripe_id: int, exc: Exception) -> list[st
     ``dispatch: mint failed:`` comment text on the gripe, oldest first."""
     _append_comment(store, gripe_id, f"{_MINT_FAIL_PREFIX} {exc}")
     with store.pool.connection() as conn:
+        if todocore_read.on_core("gripe"):
+            return [
+                str(piece.text or "")
+                for piece in todocore_comments.pieces(
+                    todocore_read.reader(conn), gripe_id, "gripe_comment"
+                )
+                if (piece.text or "").startswith(_MINT_FAIL_PREFIX)
+            ]
         rows = todorows_body.ordered_matching_gripe_comments(
             conn, ref_id=gripe_id, pattern=_MINT_FAIL_PREFIX + "%"
         )

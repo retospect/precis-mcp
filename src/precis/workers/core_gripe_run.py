@@ -360,25 +360,24 @@ def mint(url: str, gripe_id: int, *, production: bool) -> int:
     """Mint ``gripe-fix-direct`` for one gripe as ``gripe_dispatch`` does.
 
     The chain comment on the gripe follows, as the dispatch pass writes it.
-    Returns the chain root id. Like the dispatch pass, it refuses a gripe
-    that already has an unlanded chain (``open_build_roots``): the
-    template itself mints a second chain beside it.
+    Returns the chain root id. It is :func:`gripe_dispatch.mint_once`, the
+    pass's own mint and its one duplicate guard: a gripe with work in
+    flight (a live todo ``fixes`` it, or ``related-to`` it as a plan root,
+    open ask, hand build or todo-factory build) is refused, because the
+    template itself would mint a second chain beside it.
     """
-    from precis.plans.templates import mint_gripe_fix_direct
     from precis.workers import gripe_dispatch
 
     require_core()
     store = _store(url, production=production)
     try:
-        existing = gripe_dispatch.open_build_roots(store, [gripe_id]).get(gripe_id)
-        if existing:
-            roots = ", ".join(f"td{r}" for r in existing)
-            raise SystemExit(
-                f"refusing: gr{gripe_id} already has an unlanded chain ({roots}). "
-                "Close its root and open nodes won't-do first."
-            )
-        chain = mint_gripe_fix_direct(store, gripe_id=gripe_id)
-        gripe_dispatch._comment(store, gripe_id, chain.root_id)
+        chain = gripe_dispatch.mint_once(store, gripe_id)
+    except gripe_dispatch.ChainExists as exists:
+        roots = ", ".join(f"td{r}" for r in exists.todo_ids)
+        raise SystemExit(
+            f"refusing: gr{gripe_id} already has work in flight ({roots}). "
+            "Close its root and open nodes won't-do first."
+        ) from exists
     finally:
         store.pool.close()
     return int(chain.root_id)
