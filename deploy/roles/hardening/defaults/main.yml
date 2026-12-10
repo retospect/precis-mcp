@@ -20,7 +20,7 @@ hardening_os_update_offset_min: >-
          if inventory_hostname in groups.get(hardening_os_update_stagger_group, []) else 0),
       hardening_os_update_max_offset_min | int] | min }}
 # Start = 03:00Z + offset on hardening_os_update_day, so 03:00-04:00Z, inside
-# the 03:00-04:20Z no-deploy window (offset 60 -> 04:00). The timeout is
+# the 00:30-04:30Z no-deploy window (offset 60 -> 04:00). The timeout is
 # (80 - offset - 5) min, so a hung apt run (and any reboot) always ends by
 # 04:15Z: offset 0 -> 75min, offset 60 -> 15min.
 hardening_os_update_oncalendar: >-

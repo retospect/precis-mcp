@@ -20,7 +20,7 @@ NOW = datetime(2026, 11, 16, 12, tzinfo=UTC)
 @pytest.fixture
 def policy(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     facts: dict[str, Any] = {
-        "window": "03:00-04:20",
+        "window": "00:30-04:30",
         "pass": None,
         "round": None,
         "compare": {"status": "ahead", "ahead_by": 1, "behind_by": 0},

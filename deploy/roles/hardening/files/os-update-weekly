@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Weekly unattended OS update with a guarded reboot (gr491172; Reto ruling
-# 2026-10-16). Runs from os-update-weekly.timer inside the 03:00-04:20Z
+# 2026-10-16). Runs from os-update-weekly.timer inside the 00:30-04:30Z
 # no-deploy window. apt-get update + upgrade always run; the reboot happens
 # only when all hold:
 #   * the reboot-required marker exists;

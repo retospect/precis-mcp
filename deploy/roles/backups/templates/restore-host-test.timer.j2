@@ -1,0 +1,14 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Schedule for the weekly restore test
+
+[Timer]
+# The overlay's restore_host_oncalendar (required once enabled). The fallback
+# only keeps a disabled unit loadable; it never fires while the timer is off.
+OnCalendar={{ restore_host_oncalendar | default('', true) or 'Sat *-*-* 09:00:00 UTC' }}
+# No catch-up at boot: a missed run would start at an unplanned time, maybe
+# into the dump window. A missed week ages the last-success metric and alerts.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

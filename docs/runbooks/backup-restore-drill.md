@@ -26,8 +26,9 @@ one HNSW index build. Budget 5 h.
   through another machine and no pull key.
 - **Schedule**: the nightly dump starts at 01:00 UTC on the live database host
   (on 2026-12-09 it finished about 03:47). The role default
-  (`pg_backup_cron_hour` / `pg_backup_cron_minute`) still says 03:30. Keep the
-  drill clear of the dump and of the nightly reboot.
+  (`pg_backup_cron_hour` / `pg_backup_cron_minute`) is the same 01:00, with
+  the deploy no-go window 00:30–04:30 (gr8888552). Keep the drill clear of the
+  dump and of the nightly reboot.
 - **Extracted dump directory**: `chmod 755` it. `tar` leaves it mode 700, and
   the container's postgres uid cannot read it.
 - **Shared memory**: `--shm-size` of at least 48g. With 8g the parallel HNSW
@@ -45,9 +46,9 @@ one HNSW index build. Budget 5 h.
   ```
 
 - **The old weekly script stays OFF.** `restore_test.sh` restores into the live
-  database server. Its cron line on the database host is commented out. The
-  `backups` role still has a "Schedule weekly restore test" task, so check the
-  crontab after any apply of that role to the database host.
+  database server. The `backups` role removes its cron line on the database
+  host (state absent), and `restore_test_db_node_enabled: true` fails the play
+  (gr8888552). The weekly test runs on a restore host instead (below).
 
 ## Drill pull access (for a restore host without the NAS mount)
 
@@ -218,6 +219,45 @@ NAS; this role does not touch it (it belongs with WAL archiving).
 `monitoring_restic_papers: true` and, when the owner agrees, 
 `restic_nas_retention_dry_run: false`. The env file and password file already
 exist on the NAS; the other restic variables stay empty.
+
+## Weekly restore test on a restore host (gr8888390)
+
+The 2026-12-09 drill, automated. It replaces the old `restore_test.sh` on the
+database host, which restored into the live server (gr807802): that cron is
+now removed by the role and `restore_test_db_node_enabled: true` fails the
+play (gr8888552). Nothing here touches `roles/postgres` or the live server.
+
+- **Baseline** (data node, `restore_baseline_enabled`): at the backup window's
+  end, `restore_baseline.sh` runs `roles/backups/files/restore_baseline.sql`
+  read-only and writes `precis_prod_<date>.baseline.tsv` beside the archive.
+- **Test** (`restore_test_hosts`, third play of `11-backups.yml`;
+  `restore_host_enabled` starts the systemd timer at `restore_host_oncalendar`):
+  `precis-restore-test.sh` refuses a database host (overlay names, a local
+  Postgres socket or a 5432/6432 listener; the deploy tasks fail on the same),
+  checks Docker, the pinned image and >= 350 GB free, stages the newest
+  archive by name, restores into a pgvector container (`--network none`,
+  random password, `--shm-size 48g`, throwaway settings, `-j 8`), and checks:
+  pg_restore exit 0 and zero error lines; vector version >= the pin and
+  production's; exact counts of refs/chunks/core.record/state/blob, restore <=
+  production within 2 %; every core/job/vault table; newest ledger rows (a
+  row applied after the dump is expected to be missing); zero invalid
+  indexes; the cosine query with the partial-index predicate uses
+  `chunk_embeddings_vec_hnsw_idx` (full mode); the `core.embedding_memory`
+  HNSW index is usable. The EXIT trap always removes the container, pgdata
+  (from inside the image) and the scratch dir.
+- **Modes**: quick (default) leaves the big HNSW index out via the TOC filter
+  (~25 min); the first run of each month builds everything (~4 h 10 min,
+  `TimeoutStartSec` 6 h). `--quick`/`--full` force one by hand.
+- **Result**: `<state dir>/last-result.tsv` (one `check` line each) and
+  `precis_restore_test.prom` in the textfile dir. With
+  `monitoring_restore_test` the rules alert on a failed run, no pass in 9
+  days, or a restore host without the metric.
+- **Rollout** (Reto): apply `11-backups.yml` to the data node with
+  `restore_baseline_enabled`; add the restore host to `restore_test_hosts`
+  (overlay: archive dir, scratch root, refused host names, calendar), load the
+  image, apply `18-node-exporter.yml` and `11-backups.yml` there, run the
+  script once by hand, then set `monitoring_restore_test` and apply
+  `08-monitoring.yml`.
 
 ## Drill log
 

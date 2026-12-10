@@ -1,0 +1,136 @@
+---
+# Weekly restore test on a RESTORE HOST (gr8888390): the restore_test_hosts
+# group (playbooks/11-backups.yml, third play). Installs the test script, the
+# baseline SQL it shares with the DB node, a systemd service and timer. DARK:
+# the timer runs only when restore_host_enabled is true; otherwise it is
+# installed stopped and disabled. Never touches roles/postgres, never
+# connects to the live server: the restore lands in a throwaway container.
+#
+# Linux only (systemd, Docker, GNU tools). The host needs the pinned image
+# loaded, the NAS archive directory mounted and node_exporter's textfile
+# collector (roles/node_exporter renders the flag for this group).
+
+# gr8888552 (c): the host must not run the production server. FAIL, never
+# skip: a restore host that is the database host is a misconfigured overlay.
+- name: The restore host is not a database host (inventory)
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname not in (groups['data'] | default([]))
+      - inventory_hostname not in (restore_host_refuse_hostnames | default([]))
+    fail_msg: >-
+      {{ inventory_hostname }} is in the data group or in
+      restore_host_refuse_hostnames: it runs the production server. The
+      weekly restore test never runs there (gr8888552); pick an idle node.
+    quiet: true
+
+- name: Probe for a Postgres server on the restore host
+  ansible.builtin.shell: |
+    set -u
+    for d in {{ restore_host_pg_socket_dirs | map('quote') | join(' ') }}; do
+      for s in "$d"/.s.PGSQL.*; do
+        [ -S "$s" ] && echo "socket $s"
+      done
+    done
+    if command -v ss >/dev/null 2>&1; then
+      ss -Hltn | awk '$4 ~ /:(5432|6432)$/ {print "listener " $4}'
+    fi
+    hostname -s
+  args:
+    executable: /bin/bash
+  register: _restore_host_pg_probe
+  changed_when: false
+  # Read-only, and the guard below needs its output: it must run in the
+  # mandatory --check --diff pass too, or that pass skips the refusal.
+  check_mode: false
+
+- name: The restore host does not run a Postgres server
+  ansible.builtin.assert:
+    that:
+      - _restore_host_pg_probe.stdout_lines[:-1] | length == 0
+      - (_restore_host_pg_probe.stdout_lines[-1] | default('')) not in (restore_host_refuse_hostnames | default([]))
+    fail_msg: >-
+      {{ inventory_hostname }} shows a Postgres server or a database host
+      name ({{ _restore_host_pg_probe.stdout_lines | join('; ') }}). The weekly
+      restore test refuses to install on it (gr8888552).
+    quiet: true
+
+- name: The overlay values are well formed
+  ansible.builtin.assert:
+    that:
+      - os_family == 'linux'
+      - restore_host_image | length > 0
+      - restore_host_min_free_gb | int >= 1
+      - restore_host_quick_skip_indexes is sequence
+      - restore_host_quick_skip_indexes | reject('match', '^[a-z0-9_]+$') | list | length == 0
+      - restore_host_vector_index is match('^[a-z0-9_]+$')
+      - restore_host_memory_embedder is match('^[A-Za-z0-9_.-]+$')
+      - restore_host_server_settings | reject('match', '^[a-z_]+=[A-Za-z0-9_.]+$') | list | length == 0
+      - (not (restore_host_enabled | bool)) or (restore_host_archive_dir is match('^/.'))
+      - (not (restore_host_enabled | bool)) or (restore_host_scratch_root is match('^/.'))
+      - (not (restore_host_enabled | bool)) or (restore_host_oncalendar | length > 0)
+    fail_msg: >-
+      The restore host needs Linux, an image, index names and settings of the
+      documented shape, and, once restore_host_enabled is true, absolute
+      restore_host_archive_dir / restore_host_scratch_root and a
+      restore_host_oncalendar slot (see roles/backups/defaults/main.yml).
+    quiet: true
+
+- name: Docker answers on the restore host
+  ansible.builtin.command: docker version
+  changed_when: false
+  check_mode: false
+
+- name: Ensure the state directory exists
+  ansible.builtin.file:
+    path: "{{ restore_host_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Ensure the textfile collector directory exists
+  ansible.builtin.file:
+    path: "{{ restore_host_prom_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Install the baseline SQL (the same file the DB node runs)
+  ansible.builtin.copy:
+    src: restore_baseline.sql
+    dest: "{{ restore_host_state_dir }}/restore_baseline.sql"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the restore test script
+  ansible.builtin.template:
+    src: restore_host_test.sh.j2
+    dest: "{{ restore_host_script_path }}"
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install the systemd service unit
+  ansible.builtin.template:
+    src: restore-host-test.service.j2
+    dest: "{{ restore_host_unit_dir }}/{{ restore_host_unit_name }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the systemd timer unit
+  ansible.builtin.template:
+    src: restore-host-test.timer.j2
+    dest: "{{ restore_host_unit_dir }}/{{ restore_host_unit_name }}.timer"
+    owner: root
+    group: root
+    mode: "0644"
+
+# Dark by default: installed, stopped and disabled until the overlay sets
+# restore_host_enabled.
+- name: Enable or keep disabled the timer
+  ansible.builtin.systemd:
+    name: "{{ restore_host_unit_name }}.timer"
+    daemon_reload: true
+    enabled: "{{ restore_host_enabled | bool }}"
+    state: "{{ 'started' if restore_host_enabled | bool else 'stopped' }}"

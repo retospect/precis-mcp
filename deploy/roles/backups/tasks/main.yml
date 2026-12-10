@@ -138,12 +138,8 @@
     owner: "{{ pg_user }}"
   become: true
 
-# 03:30, kept as-is: where enabled (hardening_macos_nightly_reboot, optional
-# per host), the daily-update-reboot root cron drains Postgres and reboots at
-# 03:00 UTC. Running the dump 30 min after gives the DB time to come back and
-# lets the backup grow toward a ~23 h budget before the next reboot, instead
-# of the old 02:00 slot's hard 60-min ceiling.
-# The slot and the deploy no-go window it implies are both in
+# 01:00 UTC, the live slot (gr8888552). The slot and the deploy no-go window
+# it implies are both in
 # defaults/main.yml — change them there, together.
 - name: Schedule nightly pg_dump via cron
   ansible.builtin.cron:
@@ -154,7 +150,7 @@
     user: "{{ pg_user }}"
   become: true
 
-# 21:45 UTC, nightly: outside the 03:00–04:20 backup window AND clear of the
+# 21:45 UTC, nightly: outside the 00:30–04:30 backup window AND clear of the
 # optional 03:00 reboot, ~6 h off the legacy dump so the two chains give
 # distinct restore points rather than back-to-back copies. Runtime ~60–90
 # min (measured: the -Z6 dump is 62 min; -Z0 drops the zlib CPU and the
@@ -183,13 +179,55 @@
     job: "{{ host_local_root | default(shared_mount) }}/scripts/usb_backup.sh >> {{ host_local_root | default(shared_mount) }}/logs/backup-usb.log 2>&1"
   become: true
 
-- name: Schedule weekly restore test
+# gr8888552: restore_test.sh restores into the LIVE server (gr807802), and
+# every host this play reaches is the database host (playbooks/11-backups.yml
+# `hosts: data`). Turning it on FAILS the play instead of scheduling it; the
+# weekly test runs on a restore host (tasks/restore_host.yml).
+- name: Refuse the weekly restore test on the database host
+  ansible.builtin.fail:
+    msg: >-
+      restore_test_db_node_enabled is true, but {{ inventory_hostname }} runs
+      the production server: restore_test.sh would restore a second copy into
+      its data volume (gr807802, gr8888552). Leave it false and use the
+      restore_test_hosts play (restore_host_* variables) instead.
+  when: restore_test_db_node_enabled | default(false) | bool
+
+# state absent: an apply removes the entry the old default wrote (the live
+# line was commented out by hand on 2026-12-06; absent also clears that).
+- name: Keep the weekly restore test off the database host
   ansible.builtin.cron:
     name: "weekly restore test"
-    minute: "0"
-    hour: "6"
-    weekday: "1"
-    job: "{{ host_local_root | default(shared_mount) }}/scripts/restore_test.sh >> {{ host_local_root | default(shared_mount) }}/logs/backup-tests.log 2>&1"
+    state: absent
+    user: "{{ pg_user }}"
+  become: true
+
+# Restore-test baseline (gr8888390): read-only facts of production right
+# after the dump, beside the archive on the NAS, for the restore host to
+# compare against. Script and SQL always deployed; the cron only when the
+# overlay sets restore_baseline_enabled.
+- name: Deploy the restore-test baseline SQL
+  ansible.builtin.copy:
+    src: restore_baseline.sql
+    dest: "{{ host_local_root | default(shared_mount) }}/scripts/restore_baseline.sql"
+    mode: "0640"
+    owner: "{{ pg_user }}"
+  become: true
+
+- name: Deploy the restore-test baseline script
+  ansible.builtin.template:
+    src: restore_baseline.sh.j2
+    dest: "{{ host_local_root | default(shared_mount) }}/scripts/restore_baseline.sh"
+    mode: "0750"
+    owner: "{{ pg_user }}"
+  become: true
+
+- name: Schedule the restore-test baseline after the nightly dump
+  ansible.builtin.cron:
+    name: "restore-test baseline"
+    state: "{{ 'present' if restore_baseline_enabled | bool else 'absent' }}"
+    minute: "{{ restore_baseline_cron_minute }}"
+    hour: "{{ restore_baseline_cron_hour }}"
+    job: "{{ host_local_root | default(shared_mount) }}/scripts/restore_baseline.sh >> {{ host_local_root | default(shared_mount) }}/logs/backup-tests.log 2>&1"
     user: "{{ pg_user }}"
   become: true
 

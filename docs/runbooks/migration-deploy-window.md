@@ -41,7 +41,7 @@ Other owner-only CLI steps (`precis backfill-embedding-kinds --apply`) run on
 the gateway as the deploy user with the owner DSN; raw `psql` against prod
 likewise: [`prod-db-access`](./prod-db-access.md).
 
-## ⚠ No-deploy windows: 03:00–04:20 and 21:30–23:30 UTC
+## ⚠ No-deploy windows: 00:30–04:30 and 21:30–23:30 UTC
 
 `scripts/deploy` reads both windows and their cron slots from
 `deploy/roles/backups/defaults/main.yml`. Each window's end is exclusive.
@@ -57,7 +57,7 @@ an unknown set as a migration deploy.
   blocks the deploy at any hour (gr511981).
 - Outside both windows, a migration deploy proceeds with a clear or
   unavailable probe. Inside either window, it proceeds only with a clear
-  probe at or after that window's cron slot (03:30 UTC for the morning dump,
+  probe at or after that window's cron slot (01:00 UTC for the morning dump,
   21:45 UTC for the directory dump). Before the slot or when the probe
   cannot run, the clock window blocks the migration deploy.
 
@@ -65,9 +65,9 @@ Operators can override a refusal with `--ignore-backup-window` after
 checking on the DB node that the dump has exited.
 `DEPLOY_NOW_UTC=HH:MM` sets the clock to rehearse the guard's message.
 
-The prod DB node reboots at 03:00 UTC (`daily-update-reboot.sh`).
-The morning `pg_dump --jobs=4` starts at 03:30 UTC and typically holds
-its locks for about 48 minutes, until 04:18 UTC. The directory dump starts
+The optional nightly reboot of the prod DB node is at 03:00 UTC (`daily-update-reboot.sh`).
+The morning `pg_dump --jobs=4` starts at 01:00 UTC (the live slot, gr8888552); with the ~81 GB dump of 2026-12
+the run ended (NAS archive verified) at 03:47 UTC. The directory dump starts
 at 21:45 UTC and typically takes 60–90 minutes. Both dumps hold
 **ACCESS SHARE** locks that can block migration DDL such as
 `ALTER TABLE … ADD COLUMN`, which needs **ACCESS EXCLUSIVE**. If a deploy

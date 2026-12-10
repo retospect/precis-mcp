@@ -156,7 +156,7 @@ when no subagent runtime exists.
    ownership; say so. The marker binds `scripts/release` only — a hand-run
    `scripts/round deploy`/`--confirm-runtime` ignores it, so don't run those
    on a release another tree owns. Main pushes after the cut never touch the
-   open release. In 03:00–04:20 and 21:30–23:30 UTC (ends exclusive), deploy
+   open release. In 00:30–04:30 and 21:30–23:30 UTC (ends exclusive), deploy
    refuses a release that adds a migration beyond prod; re-run after the window.
 
 ## Verify, confirm, close

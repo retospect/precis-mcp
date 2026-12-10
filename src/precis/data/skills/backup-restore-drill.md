@@ -75,8 +75,9 @@ assume it is current: read the `precis-offsite-db-ok` stamp's age.
 
 **The old weekly script (`restore_test.sh`) stays OFF**: it restores into the
 live database server. Do not run it or uncomment its cron line. The `backups`
-role still has a task that schedules it, so check the crontab after any apply to
-the database host.
+role removes that cron line on any apply, and `restore_test_db_node_enabled:
+true` fails the play (gr8888552). The weekly test runs on a restore host
+(`restore_test_hosts`, see the runbook).
 
 Prod facts to compare against, measured 2026-10-01 20:4x UTC: server PG 17.9;
 extensions vector 0.8.2, pg_trgm 1.6, pgcrypto 1.3, btree_gist 1.7,

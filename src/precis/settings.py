@@ -444,7 +444,7 @@ REGISTRY: dict[str, SettingSpec] = {
             key="release.no_release_windows",
             type="str",
             env_var="PRECIS_RELEASE_NO_RELEASE_WINDOWS",
-            default="03:00-04:20",
+            default="00:30-04:30",
             doc="Comma-separated UTC HH:MM-HH:MM windows inside which "
             "release_poll never mints a release-pass "
             "(precis.workers.job_types.release_poll). Each pair is "
@@ -454,7 +454,8 @@ REGISTRY: dict[str, SettingSpec] = {
             "backup_window_start_utc / backup_window_end_utc); the "
             "21:30-23:30Z directory-backup window is deliberately NOT in "
             "the default — adding it is a settings change, not code. An "
-            "unparsable value blocks the pass (fail-safe).",
+            "unparsable value blocks the pass (fail-safe). A test pins the "
+            "default to the backups role pair so the two cannot drift.",
         ),
         SettingSpec(
             key="release.stage_deadlines",

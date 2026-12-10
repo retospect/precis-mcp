@@ -173,7 +173,7 @@
 - id: container-ops/backup-window-no-migration-deploy
   file: docs/conventions/container-ops.md
   section: "Ship vs deploy — surfacing lag, never auto-deploying"
-  title: "Do not deploy a migration inside the 03:00-04:20 UTC backup window."
+  title: "Do not deploy a migration inside the 00:30-04:30 UTC backup window."
   body: >-
     pg_dump holds ACCESS SHARE on every table and migration DDL would hang
     behind it. Code-only deploys warn and proceed; --ignore-backup-window overrides.
@@ -797,7 +797,7 @@
 - id: shipping/no-deploy-window
   file: docs/conventions/shipping.md
   section: "Rounds and the fleet"
-  title: "Deploys wait out 03:00-04:20Z; answer 'after 04:20Z', never a time inside the window."
+  title: "Deploys wait out 00:30-04:30Z; answer 'after 04:30Z', never a time inside the window."
   body: >-
     The ruling covers any deploy, code-only included. scripts/deploy enforces
     only the migration side mechanically.

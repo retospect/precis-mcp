@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Weekly restore test of the newest database archive (throwaway container)
+Wants=docker.service
+After=docker.service network-online.target remote-fs.target
+
+[Service]
+Type=oneshot
+# One log file, appended; per-run results and pg_restore logs sit beside it.
+ExecStart=/bin/bash -c 'exec {{ restore_host_script_path }} >> {{ restore_host_state_dir }}/restore-test.log 2>&1'
+# A full (monthly) run measured ~4 h 10 min. On the limit systemd sends
+# SIGTERM and the script's EXIT trap tears the container and scratch down.
+TimeoutStartSec={{ restore_host_timeout }}
+TimeoutStopSec=15min
+Nice=10

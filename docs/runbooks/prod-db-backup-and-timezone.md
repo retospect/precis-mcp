@@ -42,7 +42,8 @@ the v17 server.
 | time | what |
 |------|------|
 | 03:00 | `daily-update-reboot.sh` (root cron, ansible-managed): OS updates → graceful PG drain → reboot. The nightly fleet-wide `PoolTimeout` blips at ~03:02 are this reboot, not the backup. |
-| 03:30 | `pg_dump` (`/opt/shared/scripts/pg_backup.sh` from `deploy/roles/backups/templates/pg_backup.sh.j2`; log `/opt/shared/logs/backup-pg.log`). Moved *behind* the reboot 2026-08-11Z: a ~23 h growth budget instead of a 60-min ceiling. ~48 min. |
+| 01:00 | `pg_dump` (`/opt/shared/scripts/pg_backup.sh` from `deploy/roles/backups/templates/pg_backup.sh.j2`; log `/opt/shared/logs/backup-pg.log`). The live slot, and since gr8888552 also the role default (it said 03:30, so an apply would have moved the dump back). 2026-12-09: an ~81 GB dump, NAS archive verified and `backup.last_run_at` stamped at 03:47, so the window now ends 04:30 and `PgBackupNearWindowEnd` warns on a dump finishing within 20 minutes of it. |
+| 01:05 | restore-test baseline (`restore_baseline.sh`, only with `restore_baseline_enabled`; the dump's slot plus `restore_baseline_delay_minutes`, just past its snapshot so the counts drift little): read-only counts, tables, ledgers of production beside today's archive on the NAS, for the weekly restore test on a restore host (gr8888390, [`backup-restore-drill`](./backup-restore-drill.md)). The old weekly `restore_test.sh` on this host is off and refused (it restored into the live server; gr807802, gr8888552). |
 | daily (NAS) | restic off-site leg: uploads the newest verified archive and the papers set (systemd timer, `restic_nas_oncalendar`). The plaintext `b2 sync` at 04:30 is gone (gr460347). |
 
 Rotation: 90 days NAS, **no local copy**. The nightly dumps into the local
@@ -54,7 +55,7 @@ survives only when the archive step fails; the age prune
 (`pg_backup_local_retention_days`, default 2) then reclaims it. Setting the flag
 false in host_vars restores the old keep-three-locally behaviour. A dump is
 ~34 GB (2026-11) and the volume also holds Postgres and the cluster share.
-**No migration deploys 03:00–04:20Z or 21:30–23:30Z** (the directory dump) — `pg_dump` blocks `ADD COLUMN`;
+**No migration deploys 00:30–04:30Z or 21:30–23:30Z** (the directory dump) — `pg_dump` blocks `ADD COLUMN`;
 see [`migration-deploy-window`](./migration-deploy-window.md).
 
 A same-day re-run is safe: the NAS archive is named by date, but the new one

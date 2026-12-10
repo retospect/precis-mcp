@@ -2201,9 +2201,9 @@ def test_backups_role_provisions_the_prom_dir_for_pg_user() -> None:
 
 
 def test_pg_backup_dir_slot_outside_the_backup_window() -> None:
-    # The cron slot must stay clear of 03:00–04:20 UTC (backup-window guard)
-    # and of the optional 03:00 reboot; the defaults file is the single
-    # source the task consumes.
+    # The cron slot must stay clear of the nightly backup window (00:30–04:30
+    # UTC by default, read from the same defaults file) and of the optional
+    # 03:00 reboot; the defaults file is the single source the task consumes.
     defaults = (_ROLES / "backups/defaults/main.yml").read_text(encoding="utf-8")
     for key in (
         "pg_backup_dir_cron_hour",
@@ -2223,6 +2223,17 @@ def test_pg_backup_dir_slot_outside_the_backup_window() -> None:
     minute_m = re.search(r"\npg_backup_dir_cron_minute: *\"?(\d+)", defaults)
     assert hour_m and minute_m
     hour, minute = int(hour_m.group(1)), int(minute_m.group(1))
-    assert not (hour == 3 or (hour == 4 and minute < 20)), (
-        f"dir-dump slot {hour:02d}:{minute:02d} falls inside 03:00–04:20 UTC"
+    bounds = []
+    for key in ("backup_window_start_utc", "backup_window_end_utc"):
+        m = re.search(rf'\n{key}: "(\d{{2}}):(\d{{2}})"', defaults)
+        assert m, f"defaults/main.yml lacks {key}"
+        bounds.append(int(m.group(1)) * 60 + int(m.group(2)))
+    start, end = bounds
+    assert (start, end) == (30, 270), "window moved: update the 00:30–04:30 prose"
+    slot = hour * 60 + minute
+    inside = start <= slot < end if start <= end else (slot >= start or slot < end)
+    assert not inside and hour != 3, (
+        f"dir-dump slot {hour:02d}:{minute:02d} falls inside "
+        f"{start // 60:02d}:{start % 60:02d}–{end // 60:02d}:{end % 60:02d} UTC "
+        "or the 03:00 reboot hour"
     )

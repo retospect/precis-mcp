@@ -45,7 +45,7 @@
 #      whose rsync failed must not linger on the DB node any more than a
 #      partial pg_dump does.
 #
-# The legacy 03:30 tar+zstd chain (pg_backup.sh) still runs in parallel
+# The legacy 01:00 tar+zstd chain (pg_backup.sh) still runs in parallel
 # until the first restic restore drill passes — nothing here retires it.
 set -euo pipefail
 

@@ -151,7 +151,7 @@ def test_bounds_live_next_to_the_backup_cron_and_contain_it() -> None:
         f"pg_dump cron slot {slot.stdout.strip()} is outside the window {start}–{end}"
     )
     # The documented numbers; a deliberate schedule change updates this line.
-    assert (start, end, slot.stdout.strip()) == ("03:00", "04:20", "03:30")
+    assert (start, end, slot.stdout.strip()) == ("00:30", "04:30", "01:00")
 
 
 def test_bounds_file_missing_or_malformed_is_a_tree_error(tmp_path: Path) -> None:
@@ -174,7 +174,7 @@ def test_windows_lists_every_pair_with_its_cron_slot() -> None:
     r = _lib("backup_window_windows", str(REPO_ROOT))
     assert r.returncode == 0, r.stderr
     rows = [line.split() for line in r.stdout.splitlines()]
-    assert rows == [["03:00", "04:20", "03:30"], ["21:30", "23:30", "21:45"]]
+    assert rows == [["00:30", "04:30", "01:00"], ["21:30", "23:30", "21:45"]]
 
 
 def test_dir_dump_cron_slot_sits_inside_its_own_window() -> None:
@@ -530,7 +530,7 @@ def test_guard_proceeds_on_a_clear_probe_after_the_slot(
     f.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(REPO_ROOT / DEFAULTS_REL, f)
     _stub_prod_psql(repo, "#!/bin/sh\nprintf 'BEGIN\\nCOMMIT\\n'\n")
-    r = _lib("backup_window_guard", str(repo), shas["mig"], "0", DEPLOY_NOW_UTC="04:05")
+    r = _lib("backup_window_guard", str(repo), shas["mig"], "0", DEPLOY_NOW_UTC="03:45")
     assert r.returncode == 0, r.stdout + r.stderr
     assert r.stdout.startswith("NOTE: live check")
 
@@ -694,8 +694,8 @@ def test_deploy_refuses_migration_inside_window_before_ansible(
     r = deploy_fx.run(deploy_fx.shas["mig"], now="03:40")
     assert r.returncode != 0
     out = r.stdout + r.stderr
-    assert "REFUSING TO DEPLOY" in out and "03:00–04:20 UTC" in out
-    assert "ends at 04:20 UTC" in out and "0002_new.sql" in out
+    assert "REFUSING TO DEPLOY" in out and "00:30–04:30 UTC" in out
+    assert "ends at 04:30 UTC" in out and "0002_new.sql" in out
     assert "backup-window guard refused" in out
     assert deploy_fx.ansible_called() == set()
 
@@ -706,7 +706,7 @@ def test_deploy_warns_and_proceeds_without_migration_inside_window(
     """(b) through the real script."""
     r = deploy_fx.run(deploy_fx.shas["code"], now="03:40")
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "WARNING: inside the 03:00–04:20 UTC backup window" in r.stdout
+    assert "WARNING: inside the 00:30–04:30 UTC backup window" in r.stdout
     assert deploy_fx.ansible_called() == {"ansible", "ansible-playbook"}
 
 

@@ -1,0 +1,601 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# Weekly restore test on a RESTORE HOST (gr8888390, from the 2026-12-09
+# drill: docs/runbooks/backup-restore-drill.md). It proves the newest nightly
+# archive restores, on an idle node, into a THROWAWAY pgvector container:
+#
+#   guards   not the live server (overlay host names, no local Postgres socket
+#            or listener), Docker answers, the pinned image is on the host
+#            (cluster nodes cannot pull), >= MIN_FREE_GB free on the scratch
+#            volume
+#   stage    newest NAS archive by NAME -> scratch dir (zstd | tar)
+#   restore  pgvector container: --network none (no port at all), random
+#            password, large --shm-size (8g broke the parallel HNSW builds),
+#            throwaway server settings; pg_restore -j N --no-owner
+#            --no-privileges. Quick mode (the default) leaves the big HNSW
+#            index out via a TOC filter (~25 min instead of ~4 h); the
+#            monthly mode builds everything.
+#   verify   pg_restore exit 0 and zero error lines; vector extversion; the
+#            baseline the DB node wrote beside the archive
+#            (restore_baseline.sh, the same restore_baseline.sql run here):
+#            exact counts restore <= production with small drift, every
+#            core/job/vault table, the newest migration ledger rows; zero
+#            invalid indexes; the cosine query WITH the partial-index
+#            predicate uses the big HNSW index (full mode); the
+#            core.embedding_memory HNSW index is usable.
+#   always   tear down (EXIT trap: container, pgdata from inside the image,
+#            scratch dir), free space before/after, a result file under the
+#            state dir and a textfile metric for node_exporter; a failed run
+#            or one that never writes alerts (roles/monitoring).
+#
+# It never connects to the live server and never touches roles/postgres:
+# every SQL statement runs through `docker exec` in the throwaway container.
+set -euo pipefail
+umask 022
+
+ARCHIVE_DIR={{ restore_host_archive_dir | quote }}
+SCRATCH_ROOT={{ (restore_host_scratch_root | regex_replace('/+$', '')) | quote }}
+STATE_DIR={{ restore_host_state_dir | quote }}
+PROM_DIR={{ restore_host_prom_dir | quote }}
+SQL_FILE={{ (restore_host_state_dir ~ '/restore_baseline.sql') | quote }}
+IMAGE={{ restore_host_image | quote }}
+MIN_VECTOR={{ restore_host_min_vector_version | quote }}
+MIN_FREE_GB={{ restore_host_min_free_gb | int }}
+MAX_ARCHIVE_AGE_DAYS={{ restore_host_max_archive_age_days | int }}
+SHM_SIZE={{ restore_host_shm_size | quote }}
+JOBS={{ restore_host_jobs | int }}
+MWM={{ restore_host_maintenance_work_mem | quote }}
+MPMW={{ restore_host_max_parallel_maintenance_workers | int }}
+DRIFT_PCT={{ restore_host_count_drift_pct | float }}
+VECTOR_INDEX={{ restore_host_vector_index | quote }}
+MEMORY_EMBEDDER={{ restore_host_memory_embedder | quote }}
+MEMORY_DIM={{ restore_host_memory_dim | int }}
+MONTHLY_FULL={{ 1 if restore_host_monthly_full | bool else 0 }}
+KEEP_RESULTS={{ restore_host_keep_results | int }}
+READY_TIMEOUT_S={{ restore_host_ready_timeout_s | int }}
+QUICK_SKIP=({% for i in restore_host_quick_skip_indexes %} {{ i | quote }}{% endfor %} )
+SERVER_SETTINGS=({% for s in restore_host_server_settings %} {{ s | quote }}{% endfor %} )
+REFUSE_HOSTNAMES=({% for h in restore_host_refuse_hostnames %} {{ h | quote }}{% endfor %} )
+PG_SOCKET_DIRS=({% for d in restore_host_pg_socket_dirs %} {{ d | quote }}{% endfor %} )
+CONTAINER_PREFIX=precis-restore-test
+SCRATCH_PREFIX=precis-restore-test.
+LABEL=precis.restore-test=1
+PROM_FILE="${PROM_DIR}/precis_restore_test.prom"
+
+usage() { echo "usage: $0 [--quick|--full]   (default: full in the first week of a month when monthly full builds are on, else quick)" >&2; }
+MODE=auto
+case "${1:-}" in
+    --quick) MODE=quick ;;
+    --full) MODE=full ;;
+    "") ;;
+    *) usage; exit 2 ;;
+esac
+
+log() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*"; }
+
+# One run at a time. A second start exits before the trap is armed, so it
+# writes no result and never tears down the running test's container.
+mkdir -p "${STATE_DIR}/results"
+exec 9>"${STATE_DIR}/lock"
+if ! flock -n 9; then
+    log "another restore test holds ${STATE_DIR}/lock; not starting"
+    exit 75
+fi
+
+RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
+START_S=$(date -u +%s)
+CHECKS="${STATE_DIR}/results/${RUN_ID}.checks.partial"
+RESTORE_LOG="${STATE_DIR}/results/${RUN_ID}.pg_restore.log"
+: > "${CHECKS}"
+FAILED=0
+STEP="start"
+SCRATCH=""
+CONTAINER=""
+ARCHIVE=""
+BASELINE=""
+DUMP_NAME=""
+FREE_BEFORE_KB=0
+FREE_AFTER_KB=0
+STAGE_S=0
+RESTORE_S=0
+VERIFY_S=0
+
+check() {
+    printf 'check\t%s\t%s\t%s\n' "$1" "$2" "$3" >> "${CHECKS}"
+    if [ "$2" = fail ]; then
+        FAILED=$((FAILED + 1))
+    fi
+    log "check $1: $2 - $3"
+}
+
+free_kb() {
+    df -Pk "${SCRATCH_ROOT}" 2>/dev/null | awk 'NR == 2 {print $4 + 0}'
+}
+
+# Remove one scratch dir, only ever under SCRATCH_ROOT with the fixed prefix
+# and mktemp's six-character suffix. pgdata belongs to the image's postgres
+# uid (999) at mode 0700, so it is deleted from inside the image first.
+remove_scratch() {
+    local dir="$1"
+    case "${dir}" in
+        "${SCRATCH_ROOT}/${SCRATCH_PREFIX}"??????) ;;
+        *)
+            log "REFUSING to remove '${dir}': not ${SCRATCH_ROOT}/${SCRATCH_PREFIX}XXXXXX" >&2
+            return 1
+            ;;
+    esac
+    [ -d "${dir}" ] || return 0
+    if [ -d "${dir}/pgdata" ]; then
+        docker run --rm --network none --label "${LABEL}" -v "${dir}:/scratch" \
+            --entrypoint /bin/sh "${IMAGE}" -c 'rm -rf /scratch/pgdata' >/dev/null 2>&1 \
+            || log "WARN: could not delete ${dir}/pgdata from inside the image" >&2
+    fi
+    rm -rf -- "${dir}"
+}
+
+teardown() {
+    if [ -n "${CONTAINER}" ]; then
+        docker rm -f "${CONTAINER}" >/dev/null 2>&1 || true
+    fi
+    if [ -n "${SCRATCH}" ]; then
+        remove_scratch "${SCRATCH}" || true
+    fi
+}
+
+write_result() {
+    local verdict="$1" end_s="$2" out="${STATE_DIR}/results/${RUN_ID}.tsv"
+    {
+        printf 'verdict\t%s\n' "${verdict}"
+        printf 'run_id\t%s\n' "${RUN_ID}"
+        printf 'mode\t%s\n' "${MODE}"
+        printf 'host\t%s\n' "$(hostname 2>/dev/null || echo unknown)"
+        printf 'archive\t%s\n' "${ARCHIVE##*/}"
+        printf 'baseline\t%s\n' "${BASELINE##*/}"
+        printf 'dump\t%s\n' "${DUMP_NAME}"
+        printf 'image\t%s\n' "${IMAGE}"
+        printf 'started\t%s\n' "${START_S}"
+        printf 'finished\t%s\n' "${end_s}"
+        printf 'duration_s\t%s\n' "$((end_s - START_S))"
+        printf 'stage_s\t%s\n' "${STAGE_S}"
+        printf 'restore_s\t%s\n' "${RESTORE_S}"
+        printf 'verify_s\t%s\n' "${VERIFY_S}"
+        printf 'free_gb_before\t%s\n' "$((FREE_BEFORE_KB / 1048576))"
+        printf 'free_gb_after\t%s\n' "$((FREE_AFTER_KB / 1048576))"
+        cat "${CHECKS}"
+    } > "${out}.partial"
+    mv -f "${out}.partial" "${out}"
+    cp -f "${out}" "${STATE_DIR}/last-result.tsv.partial"
+    mv -f "${STATE_DIR}/last-result.tsv.partial" "${STATE_DIR}/last-result.tsv"
+    rm -f "${CHECKS}"
+    if [ "${verdict}" = PASS ]; then
+        echo "${end_s}" > "${STATE_DIR}/last-success"
+    fi
+}
+
+# node_exporter textfile metric (roles/monitoring alerts on it): written on
+# every run that got past the lock, pass or fail. last_success comes from the
+# state dir, so a failing week keeps the last good time and ages.
+write_prom() {
+    local verdict="$1" end_s="$2" ok=0 full=0 last_ok tmp
+    [ "${verdict}" = PASS ] && ok=1
+    [ "${MODE}" = full ] && full=1
+    last_ok=$(cat "${STATE_DIR}/last-success" 2>/dev/null || echo 0)
+    case "${last_ok}" in '' | *[!0-9]*) last_ok=0 ;; esac
+    if [ ! -d "${PROM_DIR}" ]; then
+        log "WARN: textfile dir ${PROM_DIR} is missing; no metric written (the absent-metric alert covers it)" >&2
+        return 0
+    fi
+    tmp="${PROM_FILE}.$$"
+    {
+        echo "# HELP precis_restore_test_success 1 when the last restore test passed, 0 when it failed."
+        echo "# TYPE precis_restore_test_success gauge"
+        echo "precis_restore_test_success ${ok}"
+        echo "# HELP precis_restore_test_last_success_timestamp_seconds End of the last passing restore test."
+        echo "# TYPE precis_restore_test_last_success_timestamp_seconds gauge"
+        echo "precis_restore_test_last_success_timestamp_seconds ${last_ok}"
+        echo "# HELP precis_restore_test_last_run_timestamp_seconds End of the last restore test, pass or fail."
+        echo "# TYPE precis_restore_test_last_run_timestamp_seconds gauge"
+        echo "precis_restore_test_last_run_timestamp_seconds ${end_s}"
+        echo "# HELP precis_restore_test_duration_seconds Wall time of the last restore test."
+        echo "# TYPE precis_restore_test_duration_seconds gauge"
+        echo "precis_restore_test_duration_seconds $((end_s - START_S))"
+        echo "# HELP precis_restore_test_full_build 1 when the last run built every index (monthly mode)."
+        echo "# TYPE precis_restore_test_full_build gauge"
+        echo "precis_restore_test_full_build ${full}"
+        echo "# HELP precis_restore_test_checks_failed Failed checks in the last restore test."
+        echo "# TYPE precis_restore_test_checks_failed gauge"
+        echo "precis_restore_test_checks_failed ${FAILED}"
+        echo "# HELP precis_restore_test_scratch_free_bytes Free bytes on the scratch volume before and after the run."
+        echo "# TYPE precis_restore_test_scratch_free_bytes gauge"
+        echo "precis_restore_test_scratch_free_bytes{when=\"before\"} $((FREE_BEFORE_KB * 1024))"
+        echo "precis_restore_test_scratch_free_bytes{when=\"after\"} $((FREE_AFTER_KB * 1024))"
+    } > "${tmp}" && mv -f "${tmp}" "${PROM_FILE}" \
+        || { rm -f "${tmp}"; log "WARN: could not write ${PROM_FILE}" >&2; }
+}
+
+prune_results() {
+    local old
+    ls -1 "${STATE_DIR}/results" 2>/dev/null | sed -n 's/\.tsv$//p' | sort -r \
+        | awk -v k="${KEEP_RESULTS}" 'NR > k' | while IFS= read -r old; do
+            rm -f "${STATE_DIR}/results/${old}.tsv" "${STATE_DIR}/results/${old}.pg_restore.log"
+        done
+}
+
+on_exit() {
+    local rc=$? end_s verdict=PASS
+    set +e
+    trap - EXIT
+    teardown
+    FREE_AFTER_KB=$(free_kb)
+    FREE_AFTER_KB=${FREE_AFTER_KB:-0}
+    if [ "${rc}" -ne 0 ] && [ "${FAILED}" -eq 0 ]; then
+        check run fail "stopped with exit ${rc} during: ${STEP}"
+    fi
+    if [ "${rc}" -ne 0 ] || [ "${FAILED}" -ne 0 ]; then
+        verdict=FAIL
+    fi
+    end_s=$(date -u +%s)
+    write_result "${verdict}" "${end_s}"
+    write_prom "${verdict}" "${end_s}"
+    prune_results
+    log "free on ${SCRATCH_ROOT}: $((FREE_BEFORE_KB / 1048576)) GB before, $((FREE_AFTER_KB / 1048576)) GB after"
+    log "restore test ${verdict} (${MODE}, ${FAILED} failed checks, $((end_s - START_S)) s): ${STATE_DIR}/results/${RUN_ID}.tsv"
+    if [ "${verdict}" = PASS ]; then
+        exit 0
+    fi
+    exit 1
+}
+trap on_exit EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
+
+log "restore test ${RUN_ID} starting (mode ${MODE})"
+
+# ── guards: nothing below them is mutated until they pass ──
+STEP="guards"
+case "${SCRATCH_ROOT}" in
+    /?*) ;;
+    *) check config fail "restore_host_scratch_root must be an absolute path other than / (got '${SCRATCH_ROOT}')"; exit 1 ;;
+esac
+case "${ARCHIVE_DIR}" in
+    /?*) ;;
+    *) check config fail "restore_host_archive_dir must be an absolute path (got '${ARCHIVE_DIR}')"; exit 1 ;;
+esac
+
+# Never the live server. The deploy refuses a host in the data group; this
+# is the run-time half: the overlay's DB host names, then any local Postgres
+# socket or a listener on 5432/6432 (the throwaway has no network at all, so
+# it can never be what these find).
+live=""
+this_host=$(hostname -s 2>/dev/null || hostname)
+for h in ${REFUSE_HOSTNAMES[@]+"${REFUSE_HOSTNAMES[@]}"}; do
+    if [ "${this_host}" = "${h}" ]; then
+        live="${live} host name ${this_host} is a database host;"
+    fi
+done
+for d in ${PG_SOCKET_DIRS[@]+"${PG_SOCKET_DIRS[@]}"}; do
+    for s in "${d}"/.s.PGSQL.*; do
+        if [ -S "${s}" ]; then
+            live="${live} Postgres socket ${s};"
+        fi
+    done
+done
+if command -v ss >/dev/null 2>&1; then
+    if ss -Hltn 2>/dev/null | awk '$4 ~ /:(5432|6432)$/ {f = 1} END {exit !f}'; then
+        live="${live} a listener on 5432/6432;"
+    fi
+fi
+if [ -n "${live}" ]; then
+    check not_live_server fail "refusing to run on a database host:${live}"
+    exit 1
+fi
+check not_live_server ok "no database host name, socket or listener"
+
+if ! docker info >/dev/null 2>&1; then
+    check docker fail "docker info failed: no Docker daemon reachable"
+    exit 1
+fi
+if ! docker image inspect "${IMAGE}" >/dev/null 2>&1; then
+    check image fail "${IMAGE} is not on this host (load it; cluster nodes cannot pull)"
+    exit 1
+fi
+check docker ok "daemon answers, ${IMAGE} present"
+
+# Leftovers of a run killed without its trap (power loss, SIGKILL): the lock
+# is held, so anything carrying the label or the prefix is stale.
+for c in $(docker ps -aq --filter "label=${LABEL}" 2>/dev/null); do
+    log "removing stale container ${c}"
+    docker rm -f "${c}" >/dev/null 2>&1 || true
+done
+for d in "${SCRATCH_ROOT}/${SCRATCH_PREFIX}"??????; do
+    if [ -d "${d}" ]; then
+        log "removing stale scratch dir ${d}"
+        remove_scratch "${d}" || true
+    fi
+done
+
+FREE_BEFORE_KB=$(free_kb)
+FREE_BEFORE_KB=${FREE_BEFORE_KB:-0}
+if [ "${FREE_BEFORE_KB}" -lt $((MIN_FREE_GB * 1048576)) ]; then
+    check free_space fail "$((FREE_BEFORE_KB / 1048576)) GB free on ${SCRATCH_ROOT} < ${MIN_FREE_GB} GB"
+    exit 1
+fi
+check free_space ok "$((FREE_BEFORE_KB / 1048576)) GB free on ${SCRATCH_ROOT} (>= ${MIN_FREE_GB} GB)"
+
+# ── stage: the newest archive by NAME (the fixed-width date), never mtime ──
+STEP="stage"
+for a in "${ARCHIVE_DIR}"/precis_prod_[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].tar.zst; do
+    if [ -s "${a}" ]; then
+        ARCHIVE="${a}"
+    fi
+done
+if [ -z "${ARCHIVE}" ]; then
+    check archive fail "no precis_prod_YYYY-MM-DD.tar.zst under ${ARCHIVE_DIR} (NAS not mounted?)"
+    exit 1
+fi
+archive_date=${ARCHIVE##*/precis_prod_}
+archive_date=${archive_date%.tar.zst}
+age_days=$(( ( $(date -u +%s) - $(date -u -d "${archive_date}" +%s 2>/dev/null || date -u -j -f %Y-%m-%d "${archive_date}" +%s) ) / 86400 ))
+if [ "${age_days}" -gt "${MAX_ARCHIVE_AGE_DAYS}" ]; then
+    check archive fail "newest archive ${ARCHIVE##*/} is ${age_days} days old (> ${MAX_ARCHIVE_AGE_DAYS})"
+else
+    check archive ok "${ARCHIVE##*/}, ${age_days} days old"
+fi
+BASELINE="${ARCHIVE%.tar.zst}.baseline.tsv"
+if [ ! -s "${BASELINE}" ]; then
+    check baseline fail "no ${BASELINE##*/} beside the archive (restore_baseline on the DB node off or failed); counts, tables and ledgers cannot be compared"
+    BASELINE=""
+fi
+
+SCRATCH=$(mktemp -d "${SCRATCH_ROOT}/${SCRATCH_PREFIX}XXXXXX")
+chmod 755 "${SCRATCH}"
+mkdir "${SCRATCH}/dump" "${SCRATCH}/work" "${SCRATCH}/pgdata"
+t0=$(date -u +%s)
+log "staging ${ARCHIVE} into ${SCRATCH}/dump"
+zstd -dcq -T0 < "${ARCHIVE}" | tar -xf - -C "${SCRATCH}/dump" --no-same-owner
+DUMP=$(find "${SCRATCH}/dump" -mindepth 1 -maxdepth 1 -type d -name 'precis_prod_*' | sort | tail -n 1)
+if [ -z "${DUMP}" ] || [ ! -f "${DUMP}/toc.dat" ]; then
+    check archive_contents fail "${ARCHIVE##*/} holds no precis_prod_* dump dir with a toc.dat"
+    exit 1
+fi
+DUMP_NAME=${DUMP##*/}
+# tar leaves the dir 0700 to the extracting user; the image's postgres uid
+# (999) must read it.
+chmod -R a+rX "${SCRATCH}/dump"
+STAGE_S=$(( $(date -u +%s) - t0 ))
+log "staged ${DUMP_NAME} in ${STAGE_S} s"
+# precis_prod_YYYYMMDD_HHMMSS (UTC, the dump's start) -> ISO, to compare with
+# the baseline's taken_at and the ledgers' applied_at.
+dump_ts=${DUMP_NAME#precis_prod_}
+dump_ts=${dump_ts#manual_}
+DUMP_ISO="${dump_ts:0:4}-${dump_ts:4:2}-${dump_ts:6:2}T${dump_ts:9:2}:${dump_ts:11:2}:${dump_ts:13:2}Z"
+
+if [ "${MODE}" = auto ]; then
+    dom=$(date -u +%d)
+    if [ "${MONTHLY_FULL}" = 1 ] && [ $((10#${dom})) -le 7 ]; then
+        MODE=full
+    else
+        MODE=quick
+    fi
+fi
+
+# ── restore into the throwaway container ──
+STEP="container"
+CONTAINER="${CONTAINER_PREFIX}-${RUN_ID}"
+SERVER_ARGS=()
+for s in ${SERVER_SETTINGS[@]+"${SERVER_SETTINGS[@]}"}; do
+    SERVER_ARGS+=(-c "${s}")
+done
+# /dump is the directory that holds toc.dat (tar unpacks the dump dir UNDER
+# ${SCRATCH}/dump), so pg_restore reads it as a directory-format archive.
+# The password lives only in this process's environment for the one docker
+# call (-e NAME passes it without putting it on a command line).
+POSTGRES_PASSWORD=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+export POSTGRES_PASSWORD
+docker run -d --name "${CONTAINER}" --label "${LABEL}" --network none \
+    --shm-size "${SHM_SIZE}" \
+    -e POSTGRES_PASSWORD -e POSTGRES_DB=restore \
+    -e PGDATA=/var/lib/postgresql/data/pgdata \
+    -v "${SCRATCH}/pgdata:/var/lib/postgresql/data" \
+    -v "${DUMP}:/dump:ro" -v "${SCRATCH}/work:/work:ro" \
+    "${IMAGE}" postgres ${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"} >/dev/null
+unset POSTGRES_PASSWORD
+
+# Ready = the entrypoint finished its init pass (it restarts the server once)
+# AND the server answers. The log is captured whole, never piped into an
+# early-exiting `grep -q`: under pipefail that SIGPIPEs `docker logs` and the
+# condition reads false however ready the server is.
+server_ready() {
+    local logs
+    logs=$(docker logs "${CONTAINER}" 2>&1) || return 1
+    case "${logs}" in
+        *'PostgreSQL init process complete'*) ;;
+        *) return 1 ;;
+    esac
+    docker exec "${CONTAINER}" pg_isready -q -U postgres -d restore >/dev/null 2>&1
+}
+waited=0
+until server_ready; do
+    if [ "$(docker inspect --format '{% raw %}{{.State.Running}}{% endraw %}' "${CONTAINER}" 2>/dev/null)" != true ]; then
+        check container fail "the throwaway container stopped before it was ready"
+        exit 1
+    fi
+    if [ "${waited}" -ge "${READY_TIMEOUT_S}" ]; then
+        check container fail "the throwaway server was not ready after ${READY_TIMEOUT_S} s"
+        exit 1
+    fi
+    sleep 2
+    waited=$((waited + 2))
+done
+
+STEP="restore"
+docker exec "${CONTAINER}" pg_restore -l /dump > "${SCRATCH}/work/toc.full"
+LIST_ARGS=()
+if [ "${MODE}" = quick ]; then
+    cp "${SCRATCH}/work/toc.full" "${SCRATCH}/work/toc.list"
+    for idx in ${QUICK_SKIP[@]+"${QUICK_SKIP[@]}"}; do
+        pattern="^[0-9]+;.* INDEX [^ ]+ ${idx} "
+        if ! grep -Eq "${pattern}" "${SCRATCH}/work/toc.list"; then
+            check toc_filter fail "quick mode: the dump's TOC has no INDEX named ${idx} (renamed?); refusing an unplanned full build"
+            exit 1
+        fi
+        log "quick mode leaves out: $(grep -E "${pattern}" "${SCRATCH}/work/toc.list")"
+        grep -Ev "${pattern}" "${SCRATCH}/work/toc.list" > "${SCRATCH}/work/toc.next"
+        mv -f "${SCRATCH}/work/toc.next" "${SCRATCH}/work/toc.list"
+    done
+    chmod a+r "${SCRATCH}/work/toc.list"
+    check toc_filter ok "quick mode leaves out ${QUICK_SKIP[*]-nothing}"
+    LIST_ARGS=(-L /work/toc.list)
+fi
+t0=$(date -u +%s)
+log "pg_restore -j ${JOBS} (${MODE}) -> ${RESTORE_LOG}"
+restore_rc=0
+docker exec -e PGOPTIONS="-c maintenance_work_mem=${MWM} -c max_parallel_maintenance_workers=${MPMW}" \
+    "${CONTAINER}" pg_restore -U postgres -d restore -j "${JOBS}" --no-owner --no-privileges -v \
+    ${LIST_ARGS[@]+"${LIST_ARGS[@]}"} /dump > "${RESTORE_LOG}" 2>&1 || restore_rc=$?
+RESTORE_S=$(( $(date -u +%s) - t0 ))
+if [ "${restore_rc}" -eq 0 ]; then
+    check pg_restore_exit ok "exit 0 in ${RESTORE_S} s"
+else
+    check pg_restore_exit fail "exit ${restore_rc} after ${RESTORE_S} s (${RESTORE_LOG})"
+fi
+errors=$(grep -c 'pg_restore: error' "${RESTORE_LOG}" || true)
+if [ "${errors:-0}" -eq 0 ]; then
+    check pg_restore_errors ok "0 error lines"
+else
+    check pg_restore_errors fail "${errors} 'pg_restore: error' lines in ${RESTORE_LOG}"
+fi
+
+# ── verify ──
+STEP="verify"
+t0=$(date -u +%s)
+psql_r() {
+    docker exec -i "${CONTAINER}" psql -X -At -v ON_ERROR_STOP=1 -U postgres -d restore "$@"
+}
+psql_r -c "ANALYZE public.chunk_embeddings; ANALYZE core.embedding_memory" >/dev/null 2>&1 \
+    || log "WARN: ANALYZE of the vector tables failed (the checks below say why)"
+RESTORED="${SCRATCH}/work/restored.tsv"
+if ! psql_r < "${SQL_FILE}" > "${RESTORED}" 2>"${SCRATCH}/work/restored.err"; then
+    check restored_facts fail "restore_baseline.sql failed on the copy: $(head -c 300 "${SCRATCH}/work/restored.err" | tr '\n' ' ')"
+    : > "${RESTORED}"
+fi
+
+fact() {  # kind file -> second field of the first line of that kind
+    awk -F'\t' -v k="$1" '$1 == k {print $2; exit}' "$2"
+}
+version_ge() {  # a >= b, version order
+    [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$2" ]
+}
+vector_v=$(fact vector "${RESTORED}")
+if [ -z "${vector_v}" ]; then
+    check vector_extversion fail "no vector extension in the restored database"
+elif ! version_ge "${vector_v}" "${MIN_VECTOR}"; then
+    check vector_extversion fail "restored vector ${vector_v} < pinned minimum ${MIN_VECTOR}"
+elif [ -n "${BASELINE}" ] && ! version_ge "${vector_v}" "$(fact vector "${BASELINE}")"; then
+    check vector_extversion fail "restored vector ${vector_v} < production's $(fact vector "${BASELINE}") (re-pin restore_host_image)"
+else
+    check vector_extversion ok "${vector_v}"
+fi
+
+# Baseline vs restore. Counts: restore <= production and the gap within
+# DRIFT_PCT (the baseline is taken after the dump, so production can only
+# have grown). Tables and ledgers: what the baseline lists must be restored;
+# a ledger row applied after the dump started is expected to be missing,
+# and then so may a table that migration created.
+compare_baseline() {
+    awk -F'\t' -v dump="${DUMP_ISO}" -v pct="${DRIFT_PCT}" '
+        FNR == NR {
+            if ($1 == "taken_at") taken = $2
+            else if ($1 == "count") bc[$2] = $3
+            else if ($1 == "table") bt[$2] = 1
+            else if ($1 == "ledger") { k = $2 " " $3; bl[k] = $4; ba[k] = $5 }
+            next
+        }
+        $1 == "count" { rc[$2] = $3 }
+        $1 == "table" { rt[$2] = 1 }
+        $1 == "ledger" { rl[$2 " " $3] = $4 }
+        END {
+            if (taken == "" || taken < dump)
+                printf "baseline_after_dump\tfail\tbaseline taken %s, before the dump started %s\n", taken, dump
+            else
+                printf "baseline_after_dump\tok\tbaseline %s, dump %s\n", taken, dump
+            late = 0
+            for (k in ba) if (ba[k] > dump) late = 1
+            for (t in bc) {
+                if (!(t in rc)) { printf "count %s\tfail\tnot counted in the restore\n", t; continue }
+                r = rc[t] + 0; b = bc[t] + 0
+                if (r > b)
+                    printf "count %s\tfail\trestore %d > production %d\n", t, r, b
+                else if (b - r > b * pct / 100)
+                    printf "count %s\tfail\trestore %d is %d below production %d (> %s%%)\n", t, r, b - r, b, pct
+                else
+                    printf "count %s\tok\trestore %d, production %d\n", t, r, b
+            }
+            n = 0; missing = ""; extra = 0
+            for (t in bt) { n++; if (!(t in rt)) missing = missing " " t }
+            if (missing == "")
+                printf "tables\tok\tall %d core/job/vault tables present\n", n
+            else if (late)
+                printf "tables\tok\tmissing%s, created by a migration applied after the dump\n", missing
+            else
+                printf "tables\tfail\tmissing from the restore:%s\n", missing
+            for (k in bl) {
+                if (rl[k] == bl[k])
+                    printf "ledger %s\tok\t%s\n", k, bl[k]
+                else if (ba[k] > dump)
+                    printf "ledger %s\tok\trestore %s; production %s applied %s, after the dump\n", k, rl[k], bl[k], ba[k]
+                else
+                    printf "ledger %s\tfail\trestore %s, production %s (applied %s, before the dump)\n", k, rl[k], bl[k], ba[k]
+            }
+        }' "${BASELINE}" "${RESTORED}" | sort
+}
+if [ -n "${BASELINE}" ]; then
+    while IFS="$(printf '\t')" read -r name status detail; do
+        check "${name}" "${status}" "${detail}"
+    done < <(compare_baseline)
+fi
+
+invalid=$(psql_r -c "SELECT count(*) FROM pg_index WHERE NOT indisvalid OR NOT indisready" 2>/dev/null || echo error)
+if [ "${invalid}" = 0 ]; then
+    check invalid_indexes ok "0"
+else
+    check invalid_indexes fail "${invalid}"
+fi
+
+# The cosine query WITH the partial-index predicate (status = 'ok' AND vector
+# IS NOT NULL): without it the planner cannot use the partial HNSW index and
+# seq-scans (25.8 s vs 20.7 ms in the 2026-12-09 drill).
+if [ "${MODE}" = full ]; then
+    plan=$(psql_r -c "EXPLAIN (ANALYZE, COSTS OFF) SELECT chunk_id FROM public.chunk_embeddings WHERE status = 'ok' AND vector IS NOT NULL ORDER BY vector <=> (SELECT vector FROM public.chunk_embeddings WHERE status = 'ok' AND vector IS NOT NULL LIMIT 1) LIMIT 10" 2>&1 || true)
+    if printf '%s\n' "${plan}" | grep -q "Index Scan using ${VECTOR_INDEX} on"; then
+        check cosine_chunks ok "Index Scan using ${VECTOR_INDEX}; $(printf '%s\n' "${plan}" | grep -m 1 'Execution Time' | sed 's/^ *//')"
+    else
+        check cosine_chunks fail "no Index Scan using ${VECTOR_INDEX}: $(printf '%s\n' "${plan}" | head -n 3 | tr '\n' ' ')"
+    fi
+else
+    check cosine_chunks skip "quick mode leaves ${VECTOR_INDEX} out; the monthly full run proves it"
+fi
+
+# core's one HNSW index (core.embedding_memory, expression ::vector(DIM),
+# partial on the embedder). On ~40k rows the planner rightly prefers a seq
+# scan, so seq scans are off for this one transaction.
+plan=$(psql_r 2>&1 <<SQL || true
+BEGIN;
+SET LOCAL enable_seqscan = off;
+EXPLAIN (ANALYZE, COSTS OFF) SELECT record FROM core.embedding_memory WHERE embedder = '${MEMORY_EMBEDDER}' ORDER BY (vector)::vector(${MEMORY_DIM}) <=> (SELECT (vector)::vector(${MEMORY_DIM}) FROM core.embedding_memory WHERE embedder = '${MEMORY_EMBEDDER}' LIMIT 1) LIMIT 10;
+COMMIT;
+SQL
+)
+if printf '%s\n' "${plan}" | grep -Eq 'Index Scan using embedding_hnsw_[0-9a-f]+ on embedding_memory'; then
+    check cosine_core_memory ok "$(printf '%s\n' "${plan}" | grep -Eo 'Index Scan using embedding_hnsw_[0-9a-f]+' | head -n 1)"
+else
+    check cosine_core_memory fail "no HNSW Index Scan on core.embedding_memory: $(printf '%s\n' "${plan}" | head -n 4 | tr '\n' ' ')"
+fi
+VERIFY_S=$(( $(date -u +%s) - t0 ))
+
+STEP="done"
+if [ "${FAILED}" -ne 0 ]; then
+    exit 1
+fi
+exit 0

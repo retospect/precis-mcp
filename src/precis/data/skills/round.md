@@ -127,7 +127,7 @@ peer messaging), use your runtime's equivalent or `fleet say`.
    retains the pin: rerun the same command after resolving it, never abandon a
    deployment journal or substitute newer main. A changed release head or
    conflicting deployed tag needs coordinator investigation. Not in
-   03:00–04:20 or 21:30–23:30 UTC (ends exclusive) with a pending migration.
+   00:30–04:30 or 21:30–23:30 UTC (ends exclusive) with a pending migration.
    If the preflight reports a host unreachable, probe it once and retry
    once; a second failure is a report, not a loop.
 

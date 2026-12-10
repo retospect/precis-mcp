@@ -468,11 +468,15 @@ main-equals-prod steady state costs a single api.github.com request:
 1. Clock: the `release.no_release_windows` setting — comma-separated UTC
    `HH:MM-HH:MM` pairs, each half-open `[start, end)`; a start later
    than the end crosses midnight (`23:00-01:00` covers 23:00-24:00 and
-   00:00-01:00). Default `03:00-04:20`, the nightly backup window
-   (`deploy/roles/backups/defaults/main.yml`); the 21:30-23:30Z
-   directory-backup window is deliberately not in it — add it with
-   `scripts/prod-precis settings set release.no_release_windows
-   03:00-04:20,21:30-23:30`. An unparsable value blocks the pass.
+   00:00-01:00). Default `00:30-04:30`, the nightly backup window
+   (`deploy/roles/backups/defaults/main.yml`
+   `backup_window_{start,end}_utc`; a test pins the two equal); the
+   21:30-23:30Z directory-backup window is deliberately not in it — add
+   it with `scripts/prod-precis settings set release.no_release_windows
+   00:30-04:30,21:30-23:30`. An unparsable value blocks the pass.
+   In production release.no_release_windows is a STORED value (set by
+   hand on 24 Nov to 03:00-04:20); the default here does not change it,
+   and changing the stored value is the owner's decision.
 2. No live `release-pass`-tagged todo still open.
 3. The shared `release.round` record (`scripts/round` and the release
    job types write it)

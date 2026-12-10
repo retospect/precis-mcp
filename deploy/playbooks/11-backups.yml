@@ -1,6 +1,7 @@
 ---
-# 11-backups.yml — pg_dump, rsync → USB, restore tests on the data node; the
-# NAS restic leg (the only offsite path) on the nas_restic_hosts group.
+# 11-backups.yml — pg_dump, rsync → USB, the restore-test baseline on the data node; the
+# NAS restic leg (the only offsite path) on the nas_restic_hosts group; the
+# weekly restore test on the restore_test_hosts group.
 - name: Configure backups
   hosts: data
   become: true
@@ -22,3 +23,17 @@
         name: backups
         tasks_from: restic_nas
   tags: [backups, restic]
+
+# The weekly restore test (gr8888390) on an idle node with Docker and the NAS
+# archive mounted, never the database host (the tasks assert it and fail).
+# The group is empty (this play is skipped) until the overlay adds a host;
+# the timer stays off until restore_host_enabled. A first apply is Reto's.
+- name: Configure the weekly restore test on a restore host
+  hosts: restore_test_hosts
+  become: true
+  tasks:
+    - name: Install the restore-host test
+      ansible.builtin.include_role:
+        name: backups
+        tasks_from: restore_host
+  tags: [backups, restore-test]

@@ -365,8 +365,8 @@ def test_deploy_refused_before_the_cut_and_with_the_factory_off(
 @pytest.mark.parametrize(
     ("clock", "held"),
     [
-        ((3, 30), True),  # inside the default 03:00-04:20Z backup window
-        ((4, 20), False),  # the window is half-open: its end is outside
+        ((3, 30), True),  # inside the default 00:30-04:30Z backup window
+        ((4, 30), False),  # the window is half-open: its end is outside
         ((12, 0), False),
     ],
 )
@@ -382,7 +382,7 @@ def test_deploy_dispatch_holds_inside_the_backup_window(
     )
     refusal = rd.validate_submit(store, params={"todo_id": mint.ids["deploy"]})
     if held:
-        assert refusal is not None and "03:00-04:20Z" in refusal, refusal
+        assert refusal is not None and "00:30-04:30Z" in refusal, refusal
     else:
         assert refusal is None, refusal
 

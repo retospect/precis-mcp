@@ -1,0 +1,56 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# Restore-test baseline (gr8888390): runs on the DB node a few minutes after
+# the nightly dump starts (restore_baseline_cron_*, derived from the dump's
+# slot: just past its snapshot, so the drift the counts must absorb stays
+# small), and writes production's facts for today's archive beside
+# it on the NAS as precis_prod_<UTC date>.baseline.tsv. The weekly restore
+# test on the restore host (restore_host_test.sh) restores that archive into
+# a throwaway container, runs the same SQL there and compares: exact counts
+# (restore <= production, small drift), every core/job/vault table, the newest
+# migration ledger rows, the vector extension version.
+#
+# Read-only on the live DB: one psql run of plain SELECTs
+# (restore_baseline.sql, the same file the restore host runs). The baseline
+# is taken AFTER the dump's snapshot, so production's counts can only be at
+# or above the restored ones; the restore host also refuses a baseline whose
+# taken_at predates the dump. A failure here is logged and exits nonzero; it
+# never touches the dump, the archive or the backup's own status.
+set -euo pipefail
+
+{% if os_family == 'darwin' %}
+# cron's minimal PATH lacks the Homebrew pg17 client (see restore_test.sh).
+export PATH="/opt/homebrew/opt/postgresql@17/bin:/opt/homebrew/bin:${PATH}"
+{% endif %}
+
+NAS_BACKUP_DIR="{{ nas_root }}/backups/postgres"
+SQL_FILE="{{ host_local_root | default(shared_mount) }}/scripts/restore_baseline.sql"
+LIVE_DB="precis_prod"
+PG_USER="{{ pg_user }}"
+# Same date tag as the nightly archive (pg_backup.sh: date -u +%Y-%m-%d at
+# the dump's start), so the restore host pairs them by name.
+DATE_TAG=$(date -u +%Y-%m-%d)
+OUT="${NAS_BACKUP_DIR}/precis_prod_${DATE_TAG}.baseline.tsv"
+TMP="${OUT}.partial.$$"
+RETENTION_DAYS={{ restore_baseline_retention_days | default(90) }}
+
+trap 'rm -f "${TMP}" 2>/dev/null || true' EXIT
+
+echo "[$(date -u)] Taking the restore-test baseline for ${DATE_TAG}"
+# The shell opens the NAS file, not psql (macOS TCC, see pg_backup.sh).
+psql -X -At -v ON_ERROR_STOP=1 -U "${PG_USER}" -d "${LIVE_DB}" < "${SQL_FILE}" > "${TMP}"
+# A complete baseline has every kind of line; a short one is not renamed.
+for kind in taken_at vector count table ledger; do
+    if ! awk -F'\t' -v k="${kind}" '$1 == k {f = 1} END {exit !f}' "${TMP}"; then
+        echo "[$(date -u)] ERROR: baseline has no '${kind}' line; not written" >&2
+        logger -t restore-baseline "ERROR: baseline for ${DATE_TAG} has no ${kind} line" || true
+        exit 1
+    fi
+done
+mv -f "${TMP}" "${OUT}"
+echo "[$(date -u)] Baseline written: ${OUT} ($(wc -l < "${OUT}" | tr -d ' ') lines)"
+
+# The archives' own retention sweep (pg_backup.sh) matches only *.tar.zst;
+# the baselines are pruned here on the same horizon.
+find "${NAS_BACKUP_DIR}" -maxdepth 1 -name 'precis_prod_*.baseline.tsv' \
+    -mtime "+${RETENTION_DAYS}" -delete 2>/dev/null || true

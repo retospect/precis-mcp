@@ -5,6 +5,7 @@
 # are appended ahead of it — never replaced.
 # Textfile collector: the monitoring node reads the NAS restic probes from
 # nas_restic_textfile_dir; the data node reads the backup legs' failure drops
-# from node_exporter_textfile_dir (gr814304 — same packaged dir by default).
-{% set _textfile_dir = nas_restic_textfile_dir if 'monitoring' in (group_names | default([])) else (node_exporter_textfile_dir if 'data' in (group_names | default([])) else '') -%}
+# from node_exporter_textfile_dir (gr814304 — same packaged dir by default),
+# and so does a restore host its weekly restore-test result (gr8888390).
+{% set _textfile_dir = nas_restic_textfile_dir if 'monitoring' in (group_names | default([])) else (node_exporter_textfile_dir if ('data' in (group_names | default([])) or 'restore_test_hosts' in (group_names | default([]))) else '') -%}
 ARGS="{{ (node_exporter_extra_args + (['--collector.textfile.directory=' + _textfile_dir] if _textfile_dir else []) + ['--collector.filesystem.mount-points-exclude=' + node_exporter_fs_mount_exclude]) | join(' ') }}"

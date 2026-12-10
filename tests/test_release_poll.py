@@ -610,10 +610,10 @@ def test_skips_when_prod_equals_main(
 @pytest.mark.parametrize(
     ("at", "mints"),
     [
-        (_at(2, 59), True),
-        (_at(3, 0), False),
-        (_at(4, 19), False),
-        (_at(4, 20), True),
+        (_at(0, 29), True),
+        (_at(0, 30), False),
+        (_at(4, 29), False),
+        (_at(4, 30), True),
     ],
     ids=["before", "start", "inside", "end"],
 )
@@ -625,7 +625,7 @@ def test_skips_inside_the_window(
     if mints:
         assert res.minted is not None
     else:
-        assert res.blocker == "inside the no-release window 03:00-04:20Z"
+        assert res.blocker == "inside the no-release window 00:30-04:30Z"
         assert calls == [] and res.minted is None
 
 
@@ -634,7 +634,7 @@ def test_window_list_and_midnight_crossing(
 ) -> None:
     _fake_github(monkeypatch)
     psettings.set_setting(
-        "release.no_release_windows", "03:00-04:20,21:30-23:30", store=store
+        "release.no_release_windows", "00:30-04:30,21:30-23:30", store=store
     )
     for at in (_at(21, 30), _at(23, 29)):
         res = rp.run_pass(store, repo=REPO, now=at)
@@ -720,7 +720,7 @@ def test_no_setting_row_falls_back_to_the_default_window(
     never set the key is still inside the nightly window."""
     calls = _fake_github(monkeypatch)
     res = rp.run_pass(store, repo=REPO, now=_at(3, 30))
-    assert res.blocker == "inside the no-release window 03:00-04:20Z"
+    assert res.blocker == "inside the no-release window 00:30-04:30Z"
     assert calls == [] and res.minted is None
 
 
@@ -3603,7 +3603,7 @@ def test_the_no_release_window_still_mints_engine_reviewers(
     calls = _fake_github(monkeypatch)
     _hand_land("3919bddf6" + "0" * 31, "fix(skills): cap", ["scripts/ship"])
     res = rp.run_pass(store, repo=REPO, now=_at(4, 0))  # the default window
-    assert res.blocker == "inside the no-release window 03:00-04:20Z"
+    assert res.blocker == "inside the no-release window 00:30-04:30Z"
     assert res.minted is None and calls == []
     assert _reviewer_keys(store) == ["sha:3919bddf6000"]
     assert not rp._release_pass_ids(store)
@@ -4723,7 +4723,7 @@ _LONG_STEP = "x" * 210
             id="checkout-pin",
         ),
         pytest.param(
-            "held — inside the backup window 03:00-04:20Z "
+            "held — inside the backup window 00:30-04:30Z "
             "(release.no_release_windows); dispatches once it ends",
             None,
             id="backup-window",

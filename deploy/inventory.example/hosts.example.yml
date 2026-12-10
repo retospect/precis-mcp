@@ -231,3 +231,24 @@ all:
     #   hosts:
     #     node-nas:
     #       ansible_host: 198.51.100.5
+
+    # The weekly restore test (playbook 11, third play; gr8888390): an idle
+    # Linux node with Docker, >= 350 GB free on a local scratch volume, the
+    # NAS archive directory mounted and the pinned pgvector image already
+    # loaded. NEVER a data host: the tasks assert it and fail. Empty or
+    # absent = the play is skipped; in the group, the timer stays off until
+    # restore_host_enabled. It compares against a baseline the data node
+    # writes beside each archive, so set restore_baseline_enabled on the
+    # data node too. Re-apply playbook 18 so node_exporter reads the textfile
+    # dir, and set monitoring_restore_test on the monitoring node after the
+    # first run. Overlay variables (see roles/backups/defaults/main.yml):
+    #   restore_baseline_enabled: true          # data node
+    #   restore_host_enabled: true
+    #   restore_host_oncalendar: "Sat *-*-* 09:00:00 UTC"
+    #   restore_host_archive_dir: "<NAS mount>/backups/postgres"
+    #   restore_host_scratch_root: "<local scratch volume>"
+    #   restore_host_refuse_hostnames: ["<database host short name>"]
+    #   monitoring_restore_test: true            # after the first run
+    # restore_test_hosts:
+    #   hosts:
+    #     node-gpu2:

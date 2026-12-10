@@ -144,6 +144,56 @@ groups:
           severity: warning
         annotations:
           summary: "Postgres backup last-success metric is absent: no archive time reaches Prometheus"
+
+      # A completed dump rewrites pg_backup_pg-dump-tar-zst.prom with 0 as its
+      # last step, so that file's mtime is the finish time. Finishing within
+      # 20 minutes of the window's end (or up to 4 h past it; later is a manual
+      # run) means the dump is outgrowing the window that keeps migrations out
+      # (gr8888390). Fires until the next night's run rewrites the file.
+{% set _wend = monitoring_backup_window_end_utc | default('04:30') %}
+{% set _wend_min = (_wend.split(':')[0] | int) * 60 + (_wend.split(':')[1] | int) %}
+      - alert: PgBackupNearWindowEnd
+        expr: (hour(node_textfile_mtime_seconds{file=~".*pg_backup_pg-dump-tar-zst.prom"}) * 60 + minute(node_textfile_mtime_seconds{file=~".*pg_backup_pg-dump-tar-zst.prom"})) >= {{ _wend_min - 20 }} < {{ _wend_min + 240 }} and on(instance) precis_pg_backup_failed{leg="pg-dump-tar-zst"} == 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}Nightly dump on {{ $labels.instance }} finished at {{ $value }} min past 00:00 UTC, within 20 min of the {% endraw %}{{ _wend }}{% raw %} UTC backup window end; widen the window or move the dump{% endraw %}"
+{% if monitoring_restore_test | default(false) | bool %}
+
+      # The weekly restore test on a restore host (gr8888390, roles/backups
+      # restore_host): its script writes precis_restore_test.prom on every
+      # run. A failed run alerts at once; a run that never happens (or never
+      # passes) ages last_success past 9 days (777600 s: a week plus slack);
+      # a restore host whose node_exporter answers without the metric alerts
+      # too. Rollout: enable the timer and let one run finish BEFORE setting
+      # monitoring_restore_test, or the age and absence rules fire.
+      - alert: RestoreTestFailed
+        expr: precis_restore_test_success == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}Weekly restore test failed on {{ $labels.instance }}; read last-result.tsv in its state dir{% endraw %}"
+
+      - alert: RestoreTestOld
+        expr: time() - precis_restore_test_last_success_timestamp_seconds > 777600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}Weekly restore test last passed over 9 days ago on {{ $labels.instance }}{% endraw %}"
+{% set restore_hosts = groups['restore_test_hosts'] | default([]) %}
+{% if restore_hosts %}
+
+      - alert: RestoreTestMetricAbsent
+        expr: up{job="node", instance=~"{% for h in restore_hosts %}{{ hostvars[h]['ansible_host'] | replace('.', '[.]') }}:9100{{ '|' if not loop.last }}{% endfor %}"} == 1 unless on(instance) precis_restore_test_last_success_timestamp_seconds
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}Restore host {{ $labels.instance }} is up but has no weekly restore-test result{% endraw %}"
+{% endif %}
+{% endif %}
 {% if 'monitoring' in (group_names | default([])) %}
       # The Linux monitoring node probes the NAS marker hourly; a failed
       # backup, missing marker, dead probe, or missing collector all alert.

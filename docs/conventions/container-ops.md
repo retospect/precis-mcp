@@ -303,10 +303,10 @@ that gap (never blocks on it):
 - **Backup-window guard.** For a deploy with pending migrations relative to
   `origin/prod`, `scripts/deploy` probes `pg_stat_activity` on prod. A running
   backup blocks the deploy at any hour. With a clear or unavailable probe,
-  the deploy proceeds outside both windows (03:00–04:20 UTC for the morning
+  the deploy proceeds outside both windows (00:30–04:30 UTC for the morning
   dump and 21:30–23:30 UTC for the directory dump, ends exclusive). Inside
   either window, only a clear probe at or after that window's cron slot
-  (03:30 or 21:45 UTC, respectively) permits the migration deploy. Before
+  (01:00 or 21:45 UTC, respectively) permits the migration deploy. Before
   the slot or when the probe cannot run, the window blocks it. A deploy
   with no pending migration skips the probe and proceeds, with a warning
   inside either window. `--ignore-backup-window` overrides the refusal.

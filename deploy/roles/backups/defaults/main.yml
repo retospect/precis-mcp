@@ -13,15 +13,23 @@
 # (2026-09-08: a /go at 03:22 UTC hung 17+ min with a silent log). See
 # docs/runbooks/migration-deploy-window.md.
 #
-# The nightly 03:00 UTC macOS reboot (daily-update-reboot root cron) is
-# optional per host (hardening_macos_nightly_reboot; off by default). The
-# 03:30 dump time stays as-is either way. It starts 30 min after that slot and runs ~48 min (03:30 → ~04:18 UTC, very stable), so
-# the window closes at 04:20 UTC. tests/test_deploy_backup_window.py asserts
-# the cron slot falls inside the window.
-pg_backup_cron_hour: "3"
-pg_backup_cron_minute: "30"
-backup_window_start_utc: "03:00"
-backup_window_end_utc: "04:20"
+# The defaults equal the LIVE schedule (gr8888552): the dump runs at 01:00
+# UTC on the database host (moved there by hand before 2026-12-06; the role
+# still said 03:30, so an apply would have moved it back). On 2026-12-09 the
+# 01:00 run (an ~81 GB dump) stamped backup.last_run_at at 03:47 UTC after
+# the NAS archive verified, so the window runs from 30 min before the slot
+# to 04:30 UTC: 04:00 left 13 minutes after that run, and the dump had just
+# doubled with a copied schema. The monitoring role's PgBackupNearWindowEnd
+# alerts when a dump finishes within 20 minutes of this end (its
+# monitoring_backup_window_end_utc must equal it; a test pins the pair). The
+# nightly 03:00 UTC macOS reboot (daily-update-reboot root
+# cron) is optional per host (hardening_macos_nightly_reboot; off by
+# default). tests/test_deploy_backup_window.py asserts the cron slot falls
+# inside the window.
+pg_backup_cron_hour: "1"
+pg_backup_cron_minute: "0"
+backup_window_start_utc: "00:30"
+backup_window_end_utc: "04:30"
 
 # Local dump retention in days for pg_backup.sh (`find -mtime +N` rounds down,
 # so 2 keeps ~3 nightly dumps). The script also deletes the oldest complete
@@ -111,7 +119,7 @@ restic_nas_papers_paths: []
 
 # Incremental leg (backup-incremental phase 1): uncompressed fixed-dir
 # pg_dump rsynced to the dbbackup share for the NAS restic leg. Nightly at
-# 21:45 UTC — outside the 03:00–04:20 window and clear of the optional
+# 21:45 UTC — outside the 00:30–04:30 window and clear of the optional
 # 03:00 reboot. pg_backup_dir_enabled=false removes the cron entry; the
 # script stays deployed either way.
 pg_backup_dir_enabled: true
@@ -138,3 +146,99 @@ dbbackup_mount: /mnt/dbbackup
 # at it; on Linux that also needs the node_exporter role's ARGS render for
 # the data group.
 backup_prom_dir: "{{ node_exporter_textfile_dir | default('/opt/homebrew/var/node_exporter/textfile' if os_family == 'darwin' else nas_restic_textfile_dir | default('/var/lib/prometheus/node-exporter')) }}"
+
+# ── The old weekly restore test ON THE DATABASE HOST: off, and refused ──
+# restore_test.sh restores a second copy into the LIVE server's data volume
+# (gr807802 ran it to zero; gr8888552). Its cron was commented out by hand on
+# 2026-12-06 and the role must not write it back: false removes the cron
+# entry, and true FAILS the play (tasks/main.yml), because the only host this
+# role's main tasks run on is the one serving production. The weekly test
+# now runs on a restore host (below).
+restore_test_db_node_enabled: false
+
+# ── Weekly restore test on a restore host (gr8888390) ──
+# Two halves, both DARK until the overlay turns them on:
+#  1. restore_baseline_enabled (DB node, tasks/main.yml): after the nightly
+#     dump, restore_baseline.sh runs files/restore_baseline.sql read-only on
+#     production and writes precis_prod_<date>.baseline.tsv beside the
+#     archive on the NAS. Default slot: the dump's START plus
+#     restore_baseline_delay_minutes, derived from pg_backup_cron_hour/minute
+#     (not the window's end): the baseline must follow the dump's snapshot
+#     (restore <= production, and the restore host refuses a baseline taken
+#     before the dump), but every minute after it is drift that the 2 %
+#     tolerance absorbs, and three hours of it (the old window-end slot) hid
+#     real loss on small tables. The few minutes cover pg_backup.sh's
+#     preflight before pg_dump takes its snapshot. Keep the dump's start
+#     early enough that start + delay stays on the same UTC day (the
+#     archive's date tag).
+#  2. restore_test_hosts (playbooks/11-backups.yml, third play;
+#     tasks/restore_host.yml): an idle node with Docker and the NAS archive
+#     mounted. The play is skipped while the group is empty; in it, the
+#     script, SQL and units are installed but the timer only runs when
+#     restore_host_enabled is true.
+# Host names, mount points and the scratch dir are overlay values; nothing
+# here names a host. See docs/runbooks/backup-restore-drill.md.
+restore_baseline_enabled: false
+restore_baseline_delay_minutes: 5
+restore_baseline_cron_hour: "{{ ((pg_backup_cron_hour | int) * 60 + (pg_backup_cron_minute | int) + (restore_baseline_delay_minutes | int)) // 60 % 24 }}"
+restore_baseline_cron_minute: "{{ ((pg_backup_cron_hour | int) * 60 + (pg_backup_cron_minute | int) + (restore_baseline_delay_minutes | int)) % 60 }}"
+restore_baseline_retention_days: 90
+
+restore_host_enabled: false
+# systemd calendar expression, UTC. Overlay-required when enabled: pick a
+# slot well clear of the dump window above and of any nightly reboot, with
+# room for a full (monthly) run of ~4-5 h, e.g. "Sat *-*-* 09:00:00 UTC".
+restore_host_oncalendar: ""
+# The NAS directory holding precis_prod_YYYY-MM-DD.tar.zst (the restore
+# host's own mount) and the scratch root on a df-checked local volume.
+restore_host_archive_dir: ""
+restore_host_scratch_root: ""
+# Pinned image, already loaded on the host (cluster nodes cannot pull).
+# Keep the vector extension >= production's; re-pin when production moves.
+restore_host_image: "pgvector/pgvector:0.8.7-pg17"
+restore_host_min_vector_version: "0.8.7"
+# 81 GB dump + ~230-250 GB restored + slack (2026-12-09 drill).
+restore_host_min_free_gb: 350
+# The newest archive older than this fails the test (a stalled backup).
+restore_host_max_archive_age_days: 3
+# 8g broke 14 parallel HNSW builds ("could not resize shared memory segment").
+restore_host_shm_size: "48g"
+restore_host_jobs: 8
+restore_host_maintenance_work_mem: "4GB"
+restore_host_max_parallel_maintenance_workers: 6
+# Throwaway-server speed-ups; never a production setting.
+restore_host_server_settings:
+  - shared_buffers=8GB
+  - max_wal_size=64GB
+  - fsync=off
+  - synchronous_commit=off
+  - full_page_writes=off
+# Quick mode leaves these index entries out of the restore (TOC filter):
+# the one ~3.5 h HNSW build. A name missing from the TOC fails the run.
+restore_host_quick_skip_indexes:
+  - chunk_embeddings_vec_hnsw_idx
+# Full mode checks the cosine query uses this index.
+restore_host_vector_index: chunk_embeddings_vec_hnsw_idx
+# The first run of each month (day 1-7) builds every index.
+restore_host_monthly_full: true
+# core.embedding_memory's HNSW index: (vector)::vector(DIM), partial on embedder.
+restore_host_memory_embedder: bge-m3
+restore_host_memory_dim: 1024
+# Restore may be below the baseline by at most this percentage per table.
+restore_host_count_drift_pct: 2
+restore_host_ready_timeout_s: 600
+# Hard stop for one run (systemd TimeoutStartSec); SIGTERM runs the teardown.
+restore_host_timeout: "6h"
+restore_host_keep_results: 26
+# Run-time live-server guard: the overlay lists the database hosts' short
+# names; any Postgres socket in these dirs refuses too.
+restore_host_refuse_hostnames: []
+restore_host_pg_socket_dirs:
+  - /var/run/postgresql
+  - /run/postgresql
+  - /tmp
+restore_host_state_dir: /var/lib/precis-restore-test
+restore_host_script_path: /usr/local/sbin/precis-restore-test.sh
+restore_host_unit_name: precis-restore-test
+restore_host_unit_dir: /etc/systemd/system
+restore_host_prom_dir: "{{ backup_prom_dir }}"

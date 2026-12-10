@@ -41,7 +41,7 @@ per-cluster piece is the gitignored local overlay (`deploy/inventory/` +
    a successful deploy of that sha removes the file. So a bare `scripts/deploy`
    keeps working everywhere except the one window where it would be wrong.
    Inside the nightly backup window (`roles/backups/defaults/main.yml`,
-   03:00–04:20 UTC) a deploy that adds a migration relative to `origin/prod`
+   00:30–04:30 UTC) a deploy that adds a migration relative to `origin/prod`
    is refused — the pg_dump would block its DDL — and a code-only deploy
    warns and proceeds; `--ignore-backup-window` overrides
    (`docs/runbooks/migration-deploy-window.md`).

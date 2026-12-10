@@ -226,7 +226,7 @@ def test_the_deploy_is_held_inside_the_backup_window_then_dispatched(
     assert any("release_deploy not dispatched — " in n and "held" in n for n in notes)
 
     monkeypatch.setattr(
-        rd, "_utcnow", lambda: datetime(2026, 11, 16, 4, 20, tzinfo=UTC)
+        rd, "_utcnow", lambda: datetime(2026, 11, 16, 4, 30, tzinfo=UTC)
     )
     pd.run_pass(store)
     jobs = _jobs_under(store, mint.ids["deploy"])

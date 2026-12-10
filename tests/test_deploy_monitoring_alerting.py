@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import jinja2
 import pytest
@@ -581,3 +582,37 @@ def test_linux_tasks_gate_the_hostkey_probe_on_the_flag() -> None:
         assert t["when"] == "monitoring_nas_hostkey | bool"
     src = (_ROLE / "tasks" / "linux.yml").read_text(encoding="utf-8")
     assert "nas-hostkey-metrics.sh.j2" in src
+
+
+def _near_window_end_rule(**over: object) -> dict[str, Any]:
+    rules = {
+        r["alert"]: r
+        for g in yaml.safe_load(_render("alert_rules.yml.j2", **over))["groups"]
+        for r in g["rules"]
+    }
+    return rules["PgBackupNearWindowEnd"]
+
+
+def test_backup_near_window_end_rule_reads_the_finish_time_and_the_window() -> None:
+    # gr8888390: the 2026-12-09 dump finished 13 min before the old 04:00 end.
+    # The completed run rewrites its .prom with 0 last, so the file's mtime is
+    # the finish; alert from 20 min before the end to 4 h past it.
+    defaults = yaml.safe_load(
+        (_ROLE / "defaults" / "main.yml").read_text(encoding="utf-8")
+    )
+    backups = yaml.safe_load(
+        (_ROLE.parent / "backups" / "defaults" / "main.yml").read_text(encoding="utf-8")
+    )
+    end = defaults["monitoring_backup_window_end_utc"]
+    assert end == backups["backup_window_end_utc"] == "04:30"
+    rule = _near_window_end_rule(monitoring_backup_window_end_utc=end)
+    mtime = 'node_textfile_mtime_seconds{file=~".*pg_backup_pg-dump-tar-zst.prom"}'
+    assert rule["expr"] == (
+        f"(hour({mtime}) * 60 + minute({mtime})) >= 250 < 510"
+        ' and on(instance) precis_pg_backup_failed{leg="pg-dump-tar-zst"} == 0'
+    )
+    assert rule["labels"]["severity"] == "warning"
+    assert "04:30 UTC" in rule["annotations"]["summary"]
+    assert "{{ $labels.instance }}" in rule["annotations"]["summary"]
+    moved = _near_window_end_rule(monitoring_backup_window_end_utc="05:10")
+    assert ">= 290 < 550" in moved["expr"]
