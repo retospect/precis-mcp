@@ -39,6 +39,13 @@ words search, submit, plain tags and cancel. Each other view, mode and
 verb refuses by name; none reads the frozen ref, chunk or link tables, so
 nothing is served stale. Job types whose submit hooks take the old store
 are refused there until their hooks move.
+
+Every write to core (a run, its record, a record it reaches) passes
+``JobHandler._gate`` first, inside the write's transaction: the content
+gate (``precis.content.gate``) refuses a run that may not write, system-owned
+tag names and any record the caller's own get would not be given, the same
+pipeline a Content kind's doors run; text is masked on the way in.
+``tests/test_job_gate_sweep.py`` holds every write path to that.
 """
 
 from __future__ import annotations
@@ -49,21 +56,21 @@ import os
 import re
 import subprocess
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace as _dc_replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 from urllib.parse import parse_qsl, urlencode
 
-from mcp_dispatch_pg import Record
+from mcp_dispatch_pg import Content, Record
 from psycopg import Connection
 
 from precis import jobapi, jobrun
 from precis._result_budget import size_cell
-from precis.content import bind
-from precis.dispatch import Hub, InitError
+from precis.content import _relations, bind, gate
+from precis.dispatch import Hub, InitError, content_viewer
 from precis.errors import BadInput, Denied, NotFound, Unsupported, Upstream
 from precis.handlers._interpret import interpreted
 from precis.handlers._numeric_ref import (
@@ -163,6 +170,9 @@ from precis.workers.executors._common import (
 from precis.workers.job_describe import job_row_sentence
 from precis.workers.job_types import get_job_type, known_job_types
 from precis.workers.wake_runner import _requeue
+
+if TYPE_CHECKING:
+    from precis.content.handler import ContentHandler
 
 #: Inverse of ``_BASE_CLASS_RANK`` — base-class rank -> class name, for
 #: the ``queue:`` hint's per-class readout (slice 6, D6) — plus the
@@ -1355,6 +1365,55 @@ _SETTINGS_PUT_NEXT = (
     "revert: args={'key': ..., 'revert': True, 'reason': ..., 'motivating_ref': ..., "
     "'confirmed_by_user': True, 'user_said': ...}"
 )
+
+
+class _JobDoor:
+    """The job kind's gates, as ``precis.content.gate`` reads them off a door.
+
+    A job is not stored through ContentHandler, so the kind declares here
+    what a Content kind declares on its class: a job record is not its
+    owner's only, no tag rules, and no filing channel for a run that may
+    not write.
+    """
+
+    type: ClassVar[str] = "job"
+    comment_type: ClassVar[str | None] = None
+    owner_private: ClassVar[bool] = False
+    tag_rules: ClassVar[tuple[gate.TagRule, ...]] = ()
+    read_only_put: ClassVar[gate.ReadOnlyPut | None] = None
+
+    def __init__(self, content: Content | None = None) -> None:
+        self._open = content
+
+    @classmethod
+    def kept_types(cls) -> tuple[str, ...]:
+        """A job keeps no piece types: only its own record type."""
+        return (cls.type,)
+
+    def _content(self) -> Content:
+        """The open request's Content, as ContentHandler._content answers it.
+
+        The gate reads the roots of reached pieces through it. It is the
+        Content the job write itself is bound to (the same connection and
+        transaction, the request's actor), so the gate reads nothing the
+        write could not.
+        """
+        if self._open is None:
+            raise RuntimeError("judge reached records through JobHandler._door(conn)")
+        return self._open
+
+    def _advisory_lock(self, key: str) -> None:
+        """Nothing to lock: only a read-only filing channel takes a count."""
+
+
+#: The gate types its door as ContentHandler but reads only the attributes
+#: _JobDoor declares (type, comment_type, owner_private, tag_rules,
+#: read_only_put, kept_types, _content, _advisory_lock; and the class, in
+#: check_read). The cast stands until the gate types a door by those
+#: attributes (a Door protocol): that is a gate change, outside this kind.
+#: This instance carries the declarations only; a judgment that may read
+#: reached records goes through JobHandler._door(conn).
+_JOB_DOOR = cast("ContentHandler", _JobDoor())
 
 
 class JobHandler(NumericRefHandler):
@@ -4897,6 +4956,10 @@ class JobHandler(NumericRefHandler):
         # one from the link target so re-submits for the same parent
         # collapse onto the in-flight job.
         use_runs = jobapi.on_run()
+        # On core the gate judges the caller once: the records the submit
+        # reaches below and the write itself.
+        who = self._principal() if use_runs else None
+        reached: list[Record] = []
         target_id: int | None = None
         if link is not None:
             relation = validate_relation(rel)
@@ -4909,8 +4972,10 @@ class JobHandler(NumericRefHandler):
             # constraint row: this create path writes its own link, so it
             # calls the shared resolver (gr753894).
             if use_runs:
+                assert who is not None
                 with self.store.pool.connection() as conn:
-                    target_id = self._content_record(conn, link).id
+                    reached.append(self._reached(conn, link, who))
+                target_id = reached[-1].id
                 target = None
             else:
                 target = resolve_add_link(
@@ -4956,6 +5021,11 @@ class JobHandler(NumericRefHandler):
                     next="fix what the message names, then retry the same put; "
                     'job submit contract: get {"path": "skill/get", "id": "precis-job-help"}',
                 )
+        if use_runs:
+            # Masked once validated and before anything is derived from
+            # them: the mint stamps (share_key, size, owner_login) copy
+            # params values into the run's columns and data.
+            text, params = gate.masked((text, params))
 
         # Idempotency check moves inside the write transaction below,
         # serialized via ``pg_advisory_xact_lock``. The lookup here
@@ -5000,8 +5070,10 @@ class JobHandler(NumericRefHandler):
         # NotFound/BadInput shape as the todo-tree guard for missing /
         # soft-deleted parents.
         if use_runs:
+            assert who is not None
             with self.store.pool.connection() as conn:
-                parent_kind = self._content_record(conn, parent_int).type
+                reached.append(self._reached(conn, parent_int, who))
+            parent_kind = reached[-1].type
             allowed_kinds = (
                 _JOB_PARENT_KINDS_WITH_COORDINATOR | self._plugin_owner_kinds()
             )
@@ -5141,7 +5213,51 @@ class JobHandler(NumericRefHandler):
                     next="drop STATUS: tags; a new job starts queued",
                 )
             actor = request_actor()
+            # Callers that reach the door without the runtime's refusal
+            # cannot rephrase: the job keeps its text with the credential
+            # removed. text and params were masked before the mint stamps;
+            # what the run stores besides them is masked here. The idem
+            # key is text on the run (a bare int link= is its default). It
+            # is a lookup key, not prose: two keys that differ only in a
+            # credential would mask to one stored key and dedupe onto each
+            # other, so a key carrying a credential is refused outright.
+            title = gate.masked(title)
+            run_idem = str(resolved_idem) if resolved_idem is not None else None
+            if run_idem is not None and gate.masked(run_idem) != run_idem:
+                raise BadInput(
+                    "idem_key carries a credential; it is stored and compared "
+                    "as written, so it may not hold one",
+                    next="pass an idem_key without secrets (a handle or a name)",
+                )
+            share_key = meta.get("share_key")
+            if share_key is not None:
+                share_key = gate.masked(str(share_key))
+            data = gate.masked(
+                {
+                    k: v
+                    for k, v in meta.items()
+                    if k
+                    not in {
+                        "job_type",
+                        "executor",
+                        "params",
+                        "origin",
+                        "idem_key",
+                        "requires",
+                        "share_key",
+                    }
+                }
+            )
+            assert who is not None
             with self._run_tx() as conn:
+                plain = self._gate(
+                    conn,
+                    "put",
+                    who=who,
+                    records=reached,
+                    add=[str(t) for t in parsed_tags[1:]],
+                    text=text,
+                )
                 number, created = jobrun.put(
                     conn,
                     spec.name,
@@ -5153,30 +5269,26 @@ class JobHandler(NumericRefHandler):
                     origin=meta["origin"],
                     parent=parent_int,
                     prio=prio if prio is not None else _DEFAULT_JOB_PRIO,
-                    idem_key=resolved_idem,
+                    idem_key=run_idem,
                     params=params,
                     requires=meta.get("requires"),
                     target_host=params.get("target_node"),
-                    share_key=meta.get("share_key"),
-                    data={
-                        k: v
-                        for k, v in meta.items()
-                        if k
-                        not in {
-                            "job_type",
-                            "executor",
-                            "params",
-                            "origin",
-                            "idem_key",
-                            "requires",
-                            "share_key",
-                        }
-                    },
+                    share_key=share_key,
+                    data=data,
                 )
                 if not created:
+                    # The existing run is named only to a caller who may see
+                    # it; anyone else learns that the key is taken, not by
+                    # which job.
+                    reused = jobapi.get(conn, number)
+                    if reused is None or not self._admits_run(conn, reused, who):
+                        raise BadInput(
+                            "idem_key is in use by an active job this call may not see",
+                            next="choose another idem_key",
+                        )
                     return Response(
                         body=(
-                            f"existing job id={number} for idem_key={resolved_idem!r} "
+                            f"existing job id={number} for idem_key={run_idem!r} "
                             "is still active (returning that id instead of creating a duplicate)"
                         ),
                         ref_id=number,
@@ -5185,7 +5297,7 @@ class JobHandler(NumericRefHandler):
                 run = self._run_for_write(conn, number)
                 assert run.record is not None
                 content = bind(conn, actor=actor)
-                content.tag(run.record, add=[str(t) for t in parsed_tags[1:]])
+                content.tag(run.record, add=plain)
                 if target_id is not None:
                     content.link(run.record, relation, target_id)
                     if spec.name == "fix_gripe":
@@ -5196,7 +5308,16 @@ class JobHandler(NumericRefHandler):
                         gripe = self._content_record(conn, target_id)
                         status = _status_of([Tag.parse(t) for t in gripe.tags])
                         if status not in _NO_DOWNGRADE_GRIPE_STATUSES:
-                            content.tag(target_id, add=["STATUS:ready_for_fix"])
+                            # The submit also writes the gripe it fixes:
+                            # that tag passes the gate as its own write.
+                            ready = self._gate(
+                                conn,
+                                "tag",
+                                who=who,
+                                records=[gripe],
+                                add=["STATUS:ready_for_fix"],
+                            )
+                            content.tag(target_id, add=ready)
             return Response(
                 body=(
                     f"created job id={number} (STATUS:queued, "
@@ -5425,11 +5546,178 @@ class JobHandler(NumericRefHandler):
             )
         return record
 
+    # ── the content gate: every core write of this kind passes _gate ──
+
+    def _principal(self) -> gate.Principal:
+        """The caller the content gate judges, read as a Content door reads it."""
+        return gate.principal(viewer=content_viewer(self.store))
+
+    @staticmethod
+    def _door(conn: Connection) -> ContentHandler:
+        """The job door for one judgment on ``conn``.
+
+        Its _content() is the Content this call's writes go through: bound
+        to the same connection (and so the same transaction) under the
+        request's actor, the object _gate hands check_write. The gate reads
+        the roots of reached pieces through it, so a piece named as a parent
+        or link target is judged by its root as a Content door judges it.
+        """
+        from precis.runtime.dispatch import request_actor
+
+        return cast("ContentHandler", _JobDoor(bind(conn, actor=request_actor())))
+
+    def _reached(
+        self, conn: Connection, handle: int | str, who: gate.Principal
+    ) -> Record:
+        """A record the call names but does not own (a parent, a link target).
+
+        It must be one this caller's own get would be given; any other
+        answers exactly as a missing one, so a refusal names nothing.
+        """
+        record = self._content_record(conn, handle)
+        if not gate.readable(who, record, door=self._door(conn)):
+            raise NotFound(
+                f"record {handle!r} not found",
+                next="choose a live parent or link target",
+            )
+        return record
+
+    def _gate(
+        self,
+        conn: Connection,
+        verb: str,
+        *,
+        who: gate.Principal,
+        jobs: Sequence[Record] = (),
+        records: Sequence[Record] = (),
+        add: Sequence[str] = (),
+        remove: Sequence[str] = (),
+        text: str | None = None,
+    ) -> list[str]:
+        """Refuse one core write of this kind, or return the tags it adds.
+
+        Runs inside the write's transaction, before anything is stored, in
+        the order of a Content door: a run that may not write is refused
+        (the job kind declares no filing channel, so every verb is); a
+        surface that gates the job kind off refuses every write, a new job
+        or a run without a record included; tag names pass the shared tag
+        rules (system-owned names refused); each record the write changes
+        is judged as the caller's own get would judge it (``jobs`` are this
+        kind's records, ``records`` the ones it reached: a parent, a link
+        target); then ``gate.check_write``. Text is masked by the caller
+        before it reaches this call.
+
+        ``who`` is resolved by the caller before its transaction opens:
+        the principal reads the users table on a pooled connection of its
+        own, and a second checkout inside the transaction can starve the
+        pool.
+        """
+        if who.read_only:
+            refusal = gate.read_only_refusal(
+                verb, _JOB_DOOR.type, _JOB_DOOR.read_only_put, {}
+            )
+            if refusal is not None:
+                raise refusal
+        if _JOB_DOOR.type in who.disabled:
+            raise NotFound(
+                f"{_JOB_DOOR.type} (not available on this surface)",
+                next="use a surface that serves the job kind",
+            )
+        additions = _relations._tags(list(add), "add")
+        removals = _relations._tags(list(remove), "remove")
+        # Each record is judged on its own id. A job is judged as named (its
+        # kind, the surface, the owner) and also against the request's
+        # credential: a door call does not pass the transport's judgment of
+        # the id it was given, so a credential that admits some of the
+        # records a call writes passes none on the strength of another.
+        # One door for the whole judgment: its Content is the one the
+        # write goes through, so the read checks and check_write see one
+        # transaction.
+        door = self._door(conn)
+        for named, asked, rows in (
+            (True, True, jobs),
+            (True, False, jobs),
+            (False, False, records),
+        ):
+            verdicts = gate.check_read(who, rows, door=door, asked=asked)
+            for row, verdict in zip(rows, verdicts, strict=True):
+                if verdict is not None:
+                    # The refusal names nothing: a job's backing record is
+                    # not the run number the caller gave, and a record the
+                    # call only reached was never named.
+                    raise NotFound(
+                        "a job this call names was not found"
+                        if named
+                        else "a record this call reaches was not found",
+                        next="choose a live job, parent or link target",
+                    )
+        return gate.check_write(
+            who,
+            gate.Write(
+                verb,
+                subjects=[*jobs, *records],
+                add=additions,
+                remove=removals,
+                text=text,
+            ),
+            door=door,
+            content=door._content(),
+        ).add
+
     @staticmethod
     def _run_for_write(conn: Connection, number: int) -> jobapi.Run:
         """Require the selected run while preserving its transaction lock."""
         run = jobapi.hold(conn, number)
         if run is None:
+            raise NotFound(
+                f"job id={number} not found",
+                next="check the job number and retry",
+            )
+        return run
+
+    def _job_records(self, conn: Connection, run: jobapi.Run) -> list[Record]:
+        """The run's own record, when it has one, as the subject of a write."""
+        from precis.runtime.dispatch import request_actor
+
+        if run.record is None:
+            return []
+        rows = bind(conn, actor=request_actor()).get(run.record, follow=False)
+        return list(rows[:1])
+
+    def _admits_run(
+        self, conn: Connection, run: jobapi.Run, who: gate.Principal
+    ) -> bool:
+        """Whether the caller may see and name ``run``: an affirmative decision.
+
+        A run with a record is judged on that record as the caller's own
+        get would judge it, the credential included. A run without one
+        gives the credential nothing to judge, so a credential-bearing
+        caller is refused it; only an unscoped caller may name it.
+        """
+        if _JOB_DOOR.type in who.disabled:
+            return False
+        if run.record is None:
+            return who.credential is None
+        jobs = self._job_records(conn, run)
+        if not jobs:
+            return False
+        door = self._door(conn)
+        return all(
+            verdict is None
+            for asked in (True, False)
+            for verdict in gate.check_read(who, jobs, door=door, asked=asked)
+        )
+
+    def _run_for_caller(
+        self, conn: Connection, number: int, who: gate.Principal
+    ) -> jobapi.Run:
+        """Hold the run the caller named, judged before anything about it is said.
+
+        A run the caller may not name answers exactly as a missing one, so
+        neither its state nor its backing record leaks through a refusal.
+        """
+        run = jobapi.hold(conn, number)
+        if run is None or not self._admits_run(conn, run, who):
             raise NotFound(
                 f"job id={number} not found",
                 next="check the job number and retry",
@@ -5464,8 +5752,12 @@ class JobHandler(NumericRefHandler):
         use_runs = jobapi.on_run()
         status: str | None
         if use_runs:
+            # Resolved before the transaction (the principal reads the users
+            # table on a connection of its own); the run is judged before
+            # its state is told.
+            who = self._principal()
             with self.store.tx() as conn:
-                run = self._run_for_write(conn, job_id)
+                run = self._run_for_caller(conn, job_id, who)
             status = run.state
             meta = {**jobapi.run_meta(run), "wake_when": run.wake}
         else:
@@ -5508,8 +5800,16 @@ class JobHandler(NumericRefHandler):
         if use_runs:
             from precis.runtime.dispatch import request_actor
 
+            wake_reason = gate.masked(wake_reason)
             with self.store.tx() as conn:
-                run = self._run_for_write(conn, job_id)
+                run = self._run_for_caller(conn, job_id, who)
+                self._gate(
+                    conn,
+                    "put",
+                    who=who,
+                    jobs=self._job_records(conn, run),
+                    text=wake_reason,
+                )
                 if run.state != "waiting_time" or not run_state.wake(
                     self.store, job_id, conn=conn
                 ):
@@ -5768,9 +6068,14 @@ class JobHandler(NumericRefHandler):
         job_id = self._coerce_id(id)
         use_runs = jobapi.on_run()
         status: str | None
+        # Resolved before any transaction: the principal reads the users
+        # table on a connection of its own. The run is judged before its
+        # state or pin is told.
+        who = self._principal() if use_runs else None
         if use_runs:
+            assert who is not None
             with self.store.tx() as conn:
-                run = self._run_for_write(conn, job_id)
+                run = self._run_for_caller(conn, job_id, who)
             meta = jobapi.run_meta(run)
             status = run.state
             old = run.target_host
@@ -5849,6 +6154,7 @@ class JobHandler(NumericRefHandler):
             from precis.runtime.dispatch import request_actor
 
             actor = request_actor()
+            reason = gate.masked(reason)
         with self.store.tx() as conn:
             row = jobapi.hold(conn, job_id)
             still_queued = jobapi.get(conn, job_id)
@@ -5858,6 +6164,14 @@ class JobHandler(NumericRefHandler):
                     next=f"{render_verb('get', 'job', id=job_id)}",
                 )
             if use_runs:
+                assert who is not None
+                self._gate(
+                    conn,
+                    "put",
+                    who=who,
+                    jobs=self._job_records(conn, still_queued),
+                    text=reason,
+                )
                 if not jobrun.pin(conn, job_id, node, was=old):
                     raise BadInput(
                         f"job id={job_id} changed its pin while retargeting",
@@ -5963,16 +6277,22 @@ class JobHandler(NumericRefHandler):
         # re-checked under the row lock below.
         job_id: int | None = None
         use_runs = jobapi.on_run()
+        # Resolved before any transaction: the principal reads the users
+        # table on a connection of its own.
+        who = self._principal() if use_runs else None
         scope: str
         target_ids: list[int]
+        # The under= root, judged as a record the call reaches.
+        roots: list[Record] = []
         terminal_n = 0
         if under is None:
             assert id is not None  # the id/under guards above ran
             job_id = self._coerce_id(id)
             status: str | None
             if use_runs:
+                assert who is not None
                 with self.store.tx() as conn:
-                    status = self._run_for_write(conn, job_id).state
+                    status = self._run_for_caller(conn, job_id, who).state
             else:
                 self._resolve_live_ref(job_id)
                 status = _status_of(self.store.tags_for(job_id))
@@ -5988,8 +6308,10 @@ class JobHandler(NumericRefHandler):
             target_ids = [job_id]
             scope = f"job #{job_id}"
         elif use_runs:
-            target_ids, terminal_n, root_label = self._run_extension_group(under, jt)
-            scope = f"job(s) under {root_label}"
+            assert who is not None
+            target_ids, terminal_n, run_root = self._run_extension_group(under, jt, who)
+            roots = [run_root]
+            scope = f"job(s) under {run_root.handle}"
         else:
             root = self._resolve_under_root(under)
             root_label = handle_registry.try_format(root.kind, root.id) or (
@@ -6049,7 +6371,15 @@ class JobHandler(NumericRefHandler):
             actor = request_actor()
         applied: list[tuple[int, Any, Any, Any, Any]] = []
         skipped: list[tuple[int, str]] = []
+        if use_runs:
+            reason_s = gate.masked(reason_s)
         with self.store.tx() as conn:
+            if use_runs:
+                # The call itself passes the gate before any job does, so a
+                # run that may not write is refused even when no job is
+                # live under the root.
+                assert who is not None
+                self._gate(conn, "put", who=who, records=roots, text=reason_s)
             for target in target_ids:
                 row = jobapi.hold(conn, target)
                 if row is None:
@@ -6101,22 +6431,16 @@ class JobHandler(NumericRefHandler):
                     "deadline": {"old": old_deadline, "new": new_deadline},
                 }
                 if use_runs:
-                    if new_deadline is not None and not jobrun.deadline(
-                        conn, target, datetime.fromtimestamp(new_deadline, UTC)
-                    ):
-                        raise BadInput(
-                            f"job id={target} could not be extended",
-                            next=_EXTEND_NEXT,
-                        )
-                    jobrun.data_put(
+                    assert who is not None
+                    self._extend_run(
                         conn,
-                        target,
-                        {
-                            "extended_s": (row.data or {}).get("extended_s", 0)
-                            + n_seconds
-                        },
+                        row,
+                        who=who,
+                        new_deadline=new_deadline,
+                        n_seconds=n_seconds,
+                        actor=actor,
+                        payload=payload,
                     )
-                    jobrun.event(conn, target, "extended", actor, payload)
                 else:
                     patch: dict[str, Any] = {}
                     if new_wall is not None:
@@ -6181,15 +6505,79 @@ class JobHandler(NumericRefHandler):
         ]
         return Response(body="\n".join(lines) + render_next_section(next_calls))
 
-    def _run_extension_group(
-        self, under: str | int, job_type: str | None
-    ) -> tuple[list[int], int, str]:
-        """Resolve a bounded record subtree and its parented or linked runs."""
-        from precis.runtime.dispatch import request_actor
+    def _extend_run(
+        self,
+        conn: Connection,
+        row: jobapi.Run,
+        *,
+        who: gate.Principal,
+        new_deadline: float | None,
+        n_seconds: int,
+        actor: str,
+        payload: dict[str, Any],
+    ) -> None:
+        """Extend one held run: its record passes the gate, then the run moves."""
+        if not self._admits_run(conn, row, who):
+            raise NotFound(
+                f"job id={row.id} not found",
+                next="check the job number and retry",
+            )
+        self._gate(
+            conn,
+            "put",
+            who=who,
+            jobs=self._job_records(conn, row),
+            text=payload["reason"],
+        )
+        if new_deadline is not None and not jobrun.deadline(
+            conn, row.id, datetime.fromtimestamp(new_deadline, UTC)
+        ):
+            raise BadInput(
+                f"job id={row.id} could not be extended",
+                next=_EXTEND_NEXT,
+            )
+        jobrun.data_put(
+            conn,
+            row.id,
+            {"extended_s": (row.data or {}).get("extended_s", 0) + n_seconds},
+        )
+        jobrun.event(conn, row.id, "extended", actor, payload)
 
+    def _unreadable_records(
+        self, conn: Connection, who: gate.Principal, ids: Sequence[int]
+    ) -> set[int]:
+        """The ids among ``ids`` whose record this caller may not read.
+
+        Judged per id against the request's credential, the surface and the
+        owner; a missing record counts as unreadable.
+        """
+        door = self._door(conn)
+        content = door._content()
+        readable: set[int] = set()
+        for start in range(0, len(ids), 50):
+            chunk = list(ids[start : start + 50])
+            rows = content.get(chunk, follow=False, limit=len(chunk))
+            verdicts = gate.check_read(who, rows, door=door, asked=False)
+            readable.update(
+                row.id
+                for row, verdict in zip(rows, verdicts, strict=True)
+                if verdict is None
+            )
+        return set(ids) - readable
+
+    def _run_extension_group(
+        self, under: str | int, job_type: str | None, who: gate.Principal
+    ) -> tuple[list[int], int, Record]:
+        """Resolve a bounded record subtree and its parented or linked runs.
+
+        The root and every record walked under it are judged as the
+        caller's own get would judge them: an unreadable root answers as
+        missing, an unreadable child is left out with its subtree.
+        """
         with self.store.pool.connection() as conn:
-            content = bind(conn, actor=request_actor())
-            root = self._content_record(conn, under)
+            door = self._door(conn)
+            content = door._content()
+            root = self._reached(conn, under, who)
             members = {root.id}
             frontier = {root.id}
             for _ in range(_UNDER_DEFAULT_DEPTH):
@@ -6199,7 +6587,12 @@ class JobHandler(NumericRefHandler):
                     while True:
                         rows = content.find(parent=parent, limit=1000, offset=offset)
                         assert isinstance(rows, list)
-                        children.update(r.id for r in rows)
+                        verdicts = gate.check_read(who, rows, door=door, asked=False)
+                        children.update(
+                            r.id
+                            for r, verdict in zip(rows, verdicts, strict=True)
+                            if verdict is None
+                        )
                         if (
                             len(members | children) > _UNDER_MEMBER_CAP
                             or len(rows) < 1000
@@ -6238,6 +6631,25 @@ class JobHandler(NumericRefHandler):
                     f"the under= job resolution of {under!r} hit the {_UNDER_JOB_CAP}-row cap",
                     next="narrow the root or job_type, or extend one job per call with id=",
                 )
+            # Each job's own record is judged on its id: a job the caller
+            # may not read is left out of the group (neither extended nor
+            # named in the report), whatever else under the root it may read.
+            # A run without a record gives a credential nothing to judge, so
+            # only an unscoped caller keeps it (see _admits_run).
+            hidden = self._unreadable_records(
+                conn,
+                who,
+                sorted({r.record for r in by_id.values() if r.record is not None}),
+            )
+            by_id = {
+                number: run
+                for number, run in by_id.items()
+                if (
+                    who.credential is None
+                    if run.record is None
+                    else run.record not in hidden
+                )
+            }
         live = sorted(
             run.id for run in by_id.values() if run.state not in _TERMINAL_STATUSES
         )
@@ -6246,7 +6658,7 @@ class JobHandler(NumericRefHandler):
                 f"{len(live)} live jobs under {under!r} exceeds the per-call bound of {_EXTEND_GROUP_CAP}",
                 next="narrow with job_type=, or extend one job per call with id=",
             )
-        return live, len(by_id) - len(live), root.handle
+        return live, len(by_id) - len(live), root
 
     def _retry_job(
         self,
@@ -6317,10 +6729,15 @@ class JobHandler(NumericRefHandler):
         job_id = self._coerce_id(id)
         # Validates the job exists and is live (not soft-deleted).
         use_runs = jobapi.on_run()
+        # Resolved before any transaction: the principal reads the users
+        # table on a connection of its own. The run is judged before its
+        # state is told.
+        who = self._principal() if use_runs else None
         status: str | None
         if use_runs:
+            assert who is not None
             with self.store.tx() as conn:
-                run = self._run_for_write(conn, job_id)
+                run = self._run_for_caller(conn, job_id, who)
             status = run.state
             job_meta = jobapi.run_meta(run)
         else:
@@ -6337,10 +6754,11 @@ class JobHandler(NumericRefHandler):
         from precis.utils.job_bubble import _lookup_parent
 
         if use_runs:
+            assert who is not None
             parent_id = run.parent
             with self.store.pool.connection() as conn:
                 parent_record = (
-                    self._content_record(conn, parent_id)
+                    self._reached(conn, parent_id, who)
                     if parent_id is not None
                     else None
                 )
@@ -6453,8 +6871,20 @@ class JobHandler(NumericRefHandler):
                 from precis.todocore.write import open_tag_name
 
                 content = bind(conn, actor=request_actor())
-                # Tagging holds the parent's record lock through the data edit.
                 value = f"child-failed:{job_id}"
+                assert parent_record is not None
+                assert who is not None
+                # The retry writes the parent todo (its tags and its data)
+                # on behalf of the job: both are judged.
+                self._gate(
+                    conn,
+                    "put",
+                    who=who,
+                    jobs=self._job_records(conn, run),
+                    records=[parent_record],
+                    remove=sorted({value, open_tag_name(value), str(final)}),
+                )
+                # Tagging holds the parent's record lock through the data edit.
                 content.tag(parent_id, remove=sorted({value, open_tag_name(value)}))
                 parent_record = self._content_record(conn, parent_id)
                 if cancel_floor_key is not None:
@@ -6706,9 +7136,21 @@ class JobHandler(NumericRefHandler):
                 f"job id={ref_id}: removing STATUS: tags is not supported",
                 next="use a permitted STATUS: transition with add=",
             )
+        reason_s = gate.masked((reason or "").strip())
+        # Resolved before the transaction: the principal reads the users
+        # table on a connection of its own.
+        who = self._principal()
         with self._run_tx() as conn:
-            run = self._run_for_write(conn, ref_id)
+            # Judged before its status is read into a refusal.
+            run = self._run_for_caller(conn, ref_id, who)
             content = bind(conn, actor=request_actor())
+            jobs = self._job_records(conn, run)
+            # A failure the caller asks for bubbles to the parent (written
+            # under the worker actor), so the parent is judged here, under
+            # the caller, before the run or the parent changes.
+            bubbled: list[Record] = []
+            if add and "STATUS:failed" in add and run.parent is not None:
+                bubbled = list(content.get(run.parent, follow=False)[:1])
             pre_tags = {Tag.closed("STATUS", run.state)}
             if run.record is not None:
                 pre_tags.update(
@@ -6723,6 +7165,18 @@ class JobHandler(NumericRefHandler):
                     f"job id={ref_id} has no thing to tag",
                     next="tag its parent record instead",
                 )
+            # Lifecycle moves are named transitions on the run; the gate
+            # judges every name the call adds or removes.
+            self._gate(
+                conn,
+                "tag",
+                who=who,
+                jobs=jobs,
+                records=bubbled,
+                add=[str(t) for t in added],
+                remove=[str(t) for t in removed],
+                text=reason_s or None,
+            )
             if prio is not None:
                 if run.state in _TERMINAL_STATUSES:
                     raise BadInput(
@@ -6764,7 +7218,6 @@ class JobHandler(NumericRefHandler):
                 from precis.utils.job_bubble import bubble_job_failure
 
                 bubble_job_failure(self.store, ref_id, conn=conn)
-            reason_s = (reason or "").strip()
             if reason_s:
                 jobrun.event(
                     conn, ref_id, "retagged", request_actor(), {"reason": reason_s}
@@ -9502,7 +9955,7 @@ def _related_parked_lanes(conn: Any, executor: str) -> list[str]:
                 (sorted(adapters),),
             ).fetchall()
         )
-    gate = (
+    parent_gate = (
         f"AND NOT {parent_gate_exclusion_sql('r')}"
         if executor in PARENT_GATED_EXECUTORS
         else ""
@@ -9514,8 +9967,10 @@ def _related_parked_lanes(conn: Any, executor: str) -> list[str]:
             conn,
             executor=executor,
             claimable_statuses=CLAIMABLE,
-            terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES) if gate else (),
-            gate=gate,
+            terminal_todo_statuses=sorted(TERMINAL_TODO_STATUSES)
+            if parent_gate
+            else (),
+            gate=parent_gate,
         )
     )
     return sorted(lanes)

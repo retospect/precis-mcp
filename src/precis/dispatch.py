@@ -615,22 +615,35 @@ def _construct_handler(cls: Callable[..., Any], *, hub: Hub, **kw: Any) -> Any:
                 next="use an available kind",
             )
         return cls(hub=hub, **kw)
-    from precis.acting_user import actor_for
-    from precis.profiles import ACTING, resolve_viewer
+    from functools import partial
+
     from precis.runtime.dispatch import request_actor
 
     store = hub.live_store
-
-    def viewer() -> str | None:
-        # Web requests can bind a reading login separately from the actor.
-        login = resolve_viewer(store, ACTING)
-        user = store.get_web_user(login) if login is not None else None
-        return actor_for(user.abbrev) if user is not None else None
-
     content_cls = registry.handler_class(kind)
-    inst = content_cls(store.pool, actor=request_actor, viewer=viewer, groups=None)
+    inst = content_cls(
+        store.pool,
+        actor=request_actor,
+        viewer=partial(content_viewer, store),
+        groups=None,
+    )
     inst.hub = hub
     return inst
+
+
+def content_viewer(store: Any) -> str | None:
+    """The request's reading identity, as core records name their owner.
+
+    Web requests can bind a reading login separately from the actor. Every
+    door that judges core records (a Content kind, the job kind) reads it
+    here, so an owner is the same identity on each.
+    """
+    from precis.acting_user import actor_for
+    from precis.profiles import ACTING, resolve_viewer
+
+    login = resolve_viewer(store, ACTING)
+    user = store.get_web_user(login) if login is not None else None
+    return actor_for(user.abbrev) if user is not None else None
 
 
 def _try(

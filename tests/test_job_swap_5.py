@@ -3,23 +3,30 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import Mock
 
 import psycopg
 import pytest
 from mcp_dispatch_pg import Content, Record
+from mcp_dispatch_pg.registry import type_put
 
+import precis.content as api
 from precis import jobapi, jobrun
-from precis.content import bind
+from precis.content import bind, gate, registry
+from precis.content.document import DocumentHandler
+from precis.content.kinds.memory import MemoryHandler
+from precis.content.kinds.todo import TodoHandler
 from precis.dispatch import Hub
-from precis.errors import BadInput, NotFound
+from precis.errors import BadInput, Denied, NotFound
 from precis.handlers.job import JobHandler
 from precis.store.revision_context import revision_context
 from precis.testing import jobrun as fixtures
 from precis.testing.content import ACTOR, register_type, registry_rows
+from precis.utils import surface_scope
 from precis.workers import job_types
 from precis.workers.executors import claude_docker, coordinator, devin_api, ssh_node
 from precis.workers.job_types import JobTypeSpec
@@ -567,3 +574,430 @@ def test_retry_cancel_floor_advances_without_regressing(
 def test_missing_run_refuses_write(jobs: JobHandler) -> None:
     with pytest.raises(NotFound, match="job id="):
         jobs.tag(id=999999999, add=["project:example"])
+
+
+# ── the content gate on the run modes (gr8888537) ───────────────────────────
+
+WALL = {"resources": {"wall_seconds": 100}}
+
+
+def test_a_read_only_run_refuses_every_run_mode_before_writing(
+    jobs: JobHandler,
+    parent: int,
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """wake, retarget, extend (one job, a group, and a root with no live
+    job under it) and retry are refused at the door in a read-only process,
+    and nothing they would write changes."""
+    conn = job_store_connection
+    content = bind(conn, actor=ACTOR)
+    waiting = _put(jobs, parent)
+    _wait(conn, waiting)
+    queued = _put(jobs, parent, params={"target_node": "test-source"})
+    live = _put(jobs, parent, params=WALL)
+    assert jobrun.deadline(conn, live, datetime.now(UTC) + timedelta(hours=1))
+    failed = _put(jobs, parent)
+    assert jobrun.close(conn, failed, "failed")
+    content.tag(parent, add=[f"child-failed:{failed}"])
+    empty = content.put("todo", title="Nothing under it")
+    conn.commit()
+    monkeypatch.setattr("precis.workers.sweeper.retired_lane_nodes", lambda *a: {})
+    monkeypatch.setenv("PRECIS_MCP_READ_ONLY", "1")
+    calls: list[dict[str, Any]] = [
+        {"id": waiting, "mode": "wake", "reason": "ready"},
+        {
+            "id": queued,
+            "mode": "retarget",
+            "params": {"target_node": "test-target"},
+            "text": "move work",
+        },
+        {"id": live, "mode": "extend", "seconds": 30, "reason": "more work"},
+        {"under": f"todo:{parent}", "mode": "extend", "seconds": 30, "reason": "x"},
+        {"under": f"todo:{empty.id}", "mode": "extend", "seconds": 30, "reason": "x"},
+        {"id": failed, "mode": "retry"},
+    ]
+    for call in calls:
+        with pytest.raises(Denied):
+            jobs.put(**call)
+    assert _run(conn, waiting).state == "waiting_time"
+    assert _run(conn, queued).target_host == "test-source"
+    assert not (_run(conn, live).data or {}).get("extended_s")
+    assert f"child-failed:{failed}" in content.get(parent)[0].tags
+    assert not jobrun.history(
+        conn, [waiting, queued, live], names=["woken", "retargeted", "extended"]
+    )
+
+
+def test_extend_under_judges_its_root_and_the_records_it_walks(
+    jobs: JobHandler,
+    parent: int,
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An under= root the caller may not read answers as missing; a record
+    walked under a readable root that the caller may not read is left out
+    with the jobs that hang on it."""
+    conn = job_store_connection
+    content = bind(conn, actor=ACTOR)
+    other = content.put("todo", title="Other")
+    theirs = content.put("memory", title="Theirs", text="t", owner="someone-else")
+    # A memory stands alone (no parent), so the record walked under the
+    # root is a todo, owned elsewhere and made owner-private for the test.
+    hidden = content.put("todo", title="Hidden", owner="someone-else", parent=parent)
+    conn.commit()
+    seen = _put(jobs, parent, params=WALL)
+    behind = _put(jobs, other.id, params=WALL, link=f"todo:{hidden.id}")
+    on_theirs = _put(jobs, other.id, params=WALL, link=f"memory:{theirs.id}")
+    monkeypatch.setattr(MemoryHandler, "owner_private", True)
+    monkeypatch.setattr(TodoHandler, "owner_private", True)
+    with pytest.raises(NotFound):
+        jobs.put(
+            mode="extend", under=f"memory:{theirs.id}", seconds=30, reason="theirs"
+        )
+    response = jobs.put(
+        mode="extend", under=f"todo:{parent}", seconds=30, reason="group"
+    )
+    assert "extended 1 job(s)" in response.body, response.body
+    assert _run(conn, seen).data["extended_s"] == 30
+    for number in (behind, on_theirs):
+        assert not (_run(conn, number).data or {}).get("extended_s")
+
+
+def _record(conn: psycopg.Connection[Any], number: int) -> int:
+    record = _run(conn, number).record
+    assert record is not None
+    return record
+
+
+def _refusing(*ids: int) -> Any:
+    """A request credential that admits every record but ``ids``."""
+    return gate.credential(lambda kind, id: id not in ids)
+
+
+def test_a_credential_is_judged_on_every_id_a_run_mode_writes(
+    jobs: JobHandler,
+    parent: int,
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A credential that admits some of the records a call names or reaches
+    passes none on the strength of another: wake, retarget, extend (by id
+    and under= a root), retry (the job and its parent) and tag (one id and
+    a batch) are refused on the one id the credential does not admit, and
+    nothing changes."""
+    conn = job_store_connection
+    content = bind(conn, actor=ACTOR)
+    waiting = _put(jobs, parent)
+    _wait(conn, waiting)
+    queued = _put(jobs, parent, params={"target_node": "test-source"})
+    live = _put(jobs, parent, params=WALL)
+    assert jobrun.deadline(conn, live, datetime.now(UTC) + timedelta(hours=1))
+    failed = _put(jobs, parent)
+    assert jobrun.close(conn, failed, "failed")
+    content.tag(parent, add=[f"child-failed:{failed}"])
+    conn.commit()
+    monkeypatch.setattr("precis.workers.sweeper.retired_lane_nodes", lambda *a: {})
+    extend = {"mode": "extend", "seconds": 30, "reason": "more work"}
+    cases: list[tuple[int, dict[str, Any]]] = [
+        (_record(conn, waiting), {"id": waiting, "mode": "wake", "reason": "ready"}),
+        (
+            _record(conn, queued),
+            {
+                "id": queued,
+                "mode": "retarget",
+                "params": {"target_node": "test-target"},
+                "text": "move work",
+            },
+        ),
+        (_record(conn, live), {"id": live, **extend}),
+        (parent, {"under": f"todo:{parent}", **extend}),
+        (_record(conn, failed), {"id": failed, "mode": "retry"}),
+        (parent, {"id": failed, "mode": "retry"}),
+    ]
+    for hidden, call in cases:
+        with _refusing(hidden), pytest.raises(NotFound):
+            jobs.put(**call)
+    with _refusing(_record(conn, queued)), pytest.raises(NotFound):
+        jobs.tag(id=queued, add=["project:one"])
+    # The batch form takes a list of ids where the signature names one.
+    batch: Any = [waiting, queued]
+    with _refusing(_record(conn, queued)), pytest.raises(NotFound):
+        jobs.tag(id=batch, add=["project:batch"])
+    assert _run(conn, waiting).state == "waiting_time"
+    assert _run(conn, queued).target_host == "test-source"
+    assert not (_run(conn, live).data or {}).get("extended_s")
+    assert f"child-failed:{failed}" in content.get(parent)[0].tags
+    for number in (waiting, queued):
+        tags = _thing(conn, number).tags
+        assert "project:one" not in tags and "project:batch" not in tags
+    assert not jobrun.history(
+        conn, [waiting, queued, live], names=["woken", "retargeted", "extended"]
+    )
+
+
+def test_extend_under_limits_the_group_to_the_jobs_the_credential_admits(
+    jobs: JobHandler,
+    parent: int,
+    job_store_connection: psycopg.Connection[Any],
+) -> None:
+    """A group under a root the credential admits extends only the jobs
+    whose own record it admits, and names no other; when it admits none,
+    the target list is empty and nothing is written or named."""
+    conn = job_store_connection
+    content = bind(conn, actor=ACTOR)
+    other = content.put("todo", title="Other")
+    lone = content.put("todo", title="Lone")
+    conn.commit()
+    shown = _put(jobs, parent, params=WALL)
+    kept_out = _put(jobs, parent, params=WALL)
+    linked_out = _put(jobs, other.id, params=WALL, link=f"todo:{parent}")
+    only = _put(jobs, lone.id, params=WALL)
+    with _refusing(_record(conn, kept_out), _record(conn, linked_out)):
+        response = jobs.put(
+            mode="extend", under=f"todo:{parent}", seconds=30, reason="group"
+        )
+    assert "extended 1 job(s)" in response.body, response.body
+    assert f"jo{kept_out}" not in response.body
+    assert f"jo{linked_out}" not in response.body
+    assert _run(conn, shown).data["extended_s"] == 30
+    for number in (kept_out, linked_out):
+        assert not (_run(conn, number).data or {}).get("extended_s")
+    with _refusing(_record(conn, only)):
+        response = jobs.put(
+            mode="extend", under=f"todo:{lone.id}", seconds=30, reason="lone"
+        )
+    assert "extended 0 job(s)" in response.body and f"jo{only}" not in response.body
+    assert not (_run(conn, only).data or {}).get("extended_s")
+
+
+def test_a_surface_without_the_job_kind_refuses_retry_and_submit(
+    jobs: JobHandler,
+    parent: int,
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The surface rule binds even where no job record is judged: a new
+    job, and a retry, which writes the parent todo."""
+    conn = job_store_connection
+    content = bind(conn, actor=ACTOR)
+    failed = _put(jobs, parent)
+    assert jobrun.close(conn, failed, "failed")
+    content.tag(parent, add=[f"child-failed:{failed}"])
+    conn.commit()
+    monkeypatch.setattr(
+        surface_scope, "surface_disabled_kinds", lambda: frozenset({"job"})
+    )
+    with pytest.raises(NotFound):
+        jobs.put(id=failed, mode="retry")
+    with pytest.raises(NotFound):
+        jobs.put(job_type=WORK, parent_id=parent)
+    assert f"child-failed:{failed}" in content.get(parent)[0].tags
+    runs = jobapi.runs(conn, jobapi.Where(job_type=WORK), limit=50)
+    assert [run.id for run in runs] == [failed]
+
+
+# ── review round 3: affirmative decisions, refusals that disclose nothing ───
+
+TOKEN = "ghp_" + "A" * 36
+MISSING = 999999999
+
+
+def _said(error: pytest.ExceptionInfo[Exception], number: int) -> str:
+    return str(error.value).replace(str(number), "N")
+
+
+def test_a_run_without_a_record_needs_an_unscoped_caller(
+    jobs: JobHandler,
+    parent: int,
+    job_store_connection: psycopg.Connection[Any],
+) -> None:
+    """A recordless run gives a credential nothing to judge: under any
+    credential it answers as missing to every run mode and is left out of
+    an under= group; an unscoped caller still reaches it."""
+    conn = job_store_connection
+    shown = _put(jobs, parent, params=WALL)
+    bare, _ = jobrun.put(conn, WORK, "ssh_node", ACTOR, parent=parent, params=WALL)
+    waiting, _ = jobrun.put(conn, WORK, "ssh_node", ACTOR, parent=parent)
+    conn.commit()
+    _wait(conn, waiting)
+    calls: list[dict[str, Any]] = [
+        {"id": bare, "mode": "extend", "seconds": 30, "reason": "x"},
+        {"id": waiting, "mode": "wake", "reason": "ready"},
+        {
+            "id": bare,
+            "mode": "retarget",
+            "params": {"target_node": "test-target"},
+            "text": "move",
+        },
+        {"id": bare, "mode": "retry"},
+    ]
+    with _refusing():
+        for call in calls:
+            with pytest.raises(NotFound, match=r"job id=\d+ not found"):
+                jobs.put(**call)
+        with pytest.raises(NotFound, match=f"job id={bare} not found"):
+            jobs.tag(id=bare, add=["STATUS:cancel_requested"])
+        response = jobs.put(
+            mode="extend", under=f"todo:{parent}", seconds=30, reason="group"
+        )
+    assert "extended 1 job(s)" in response.body, response.body
+    assert f"jo{bare}" not in response.body
+    assert _run(conn, shown).data["extended_s"] == 30
+    assert not (_run(conn, bare).data or {}).get("extended_s")
+    assert _run(conn, bare).state == "queued"
+    assert _run(conn, waiting).state == "waiting_time"
+    response = jobs.put(mode="extend", under=f"todo:{parent}", seconds=30, reason="all")
+    assert "extended 2 job(s)" in response.body, response.body
+    jobs.tag(id=bare, add=["STATUS:cancel_requested"])
+    assert _run(conn, bare).state == "cancelled"
+
+
+def test_a_refused_run_answers_exactly_as_a_missing_one(
+    jobs: JobHandler,
+    parent: int,
+    job_store_connection: psycopg.Connection[Any],
+) -> None:
+    """A run the credential does not admit says nothing about itself: not
+    its status (a terminal extend, a refused transition, a wake or retry
+    in the wrong state) and not its backing record's handle."""
+    conn = job_store_connection
+    failed = _put(jobs, parent, params=WALL)
+    assert jobrun.close(conn, failed, "failed")
+    queued = _put(jobs, parent)
+    conn.commit()
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("put", {"mode": "extend", "seconds": 30, "reason": "x"}),
+        ("put", {"mode": "wake", "reason": "ready"}),
+        ("put", {"mode": "retry"}),
+        ("tag", {"add": ["STATUS:running"]}),
+    ]
+    for number in (failed, queued):
+        record = _record(conn, number)
+        for verb, args in calls:
+            with pytest.raises(NotFound) as missing:
+                getattr(jobs, verb)(id=MISSING, **args)
+            with _refusing(record), pytest.raises(NotFound) as refused:
+                getattr(jobs, verb)(id=number, **args)
+            said = _said(refused, number)
+            assert said == _said(missing, MISSING), (verb, args, said)
+            assert "STATUS" not in said and str(record) not in said
+    assert _run(conn, failed).state == "failed"
+    assert _run(conn, queued).state == "queued"
+
+
+def test_an_idem_hit_names_the_existing_run_only_to_a_caller_who_may_see_it(
+    jobs: JobHandler,
+    parent: int,
+    job_store_connection: psycopg.Connection[Any],
+) -> None:
+    """The existing run's number is returned only when the caller may see
+    it; and a key carrying a credential is refused, since two such keys
+    would mask to one stored key and dedupe onto each other."""
+    conn = job_store_connection
+    first = _put(jobs, parent, idem_key="shared-key")
+    with _refusing(_record(conn, first)):
+        with pytest.raises(BadInput, match="idem_key is in use") as hit:
+            jobs.put(job_type=WORK, parent_id=parent, idem_key="shared-key")
+    assert f"id={first}" not in str(hit.value) and f"jo{first}" not in str(hit.value)
+    assert len(jobrun.runs(conn, jobrun.Where(idem_key="shared-key"))) == 1
+    again = jobs.put(job_type=WORK, parent_id=parent, idem_key="shared-key")
+    assert again.ref_id == first and again.reused
+    before = jobrun.runs(conn, jobrun.Where(parent=parent))
+    for key in (f"a-{TOKEN}", f"a-{TOKEN[:-1]}B"):
+        with pytest.raises(BadInput, match="idem_key carries a credential") as error:
+            jobs.put(job_type=WORK, parent_id=parent, idem_key=key)
+        assert TOKEN not in str(error.value)
+    assert jobrun.runs(conn, jobrun.Where(parent=parent)) == before
+
+
+def test_a_requested_failure_judges_the_parent_it_bubbles_to(
+    jobs: JobHandler,
+    parent: int,
+    job_store_connection: psycopg.Connection[Any],
+) -> None:
+    """STATUS:failed bubbles to the parent under the worker actor, so the
+    parent is judged under the caller first: a credential that admits the
+    job but not its parent changes neither."""
+    conn = job_store_connection
+    number = _put(jobs, parent)
+    with _refusing(parent), pytest.raises(NotFound):
+        jobs.tag(id=number, add=["STATUS:failed"])
+    assert _run(conn, number).state == "queued"
+    assert not any(
+        tag.startswith("child-failed")
+        for tag in bind(conn, actor=ACTOR).get(parent)[0].tags
+    )
+    jobs.tag(id=number, add=["STATUS:failed"])
+    assert _run(conn, number).state == "failed"
+    assert "child-failed" in bind(conn, actor=ACTOR).get(parent)[0].tags
+
+
+DOC, DOC_PARA = "jobdoctest", "jobdoctest_para"
+
+
+def test_a_piece_named_as_parent_or_link_target_is_judged_by_its_root(
+    jobs: JobHandler,
+    parent: int,
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A piece (a paragraph of a document kind) has no kind of its own: the
+    gate judges it by its root, read through the job door's Content (the
+    write's own connection). Root admitted: the submit is written; root
+    refused by the credential: the piece answers 'not found' as a parent
+    and as a link target, and nothing is written."""
+    conn = job_store_connection
+    have = registry_rows(conn)
+    for slug, code, parents in ((DOC, "zjd", []), (DOC_PARA, "zjp", [DOC])):
+        if slug not in have:
+            type_put(
+                conn,
+                slug=slug,
+                code=code,
+                module="content-test",
+                history=True,
+                parents=parents,
+            )
+    kind = cast(
+        type[DocumentHandler],
+        type(
+            "JobDocTest",
+            (DocumentHandler,),
+            {
+                "type": DOC,
+                "code": "zjd",
+                "piece_types": (DOC_PARA,),
+                "spec": replace(MemoryHandler.spec, kind=DOC, title="Job doc test"),
+            },
+        ),
+    )
+    served = registry.handler_class
+    monkeypatch.setattr(api, "core_kinds", lambda: frozenset({"todo", "memory", DOC}))
+    monkeypatch.setattr(
+        registry, "handler_class", lambda name: kind if name == DOC else served(name)
+    )
+    content = bind(conn, actor=ACTOR)
+    thing = content.put(DOC, title="Doc", text="Abstract")
+    piece = content.put(DOC_PARA, text="A paragraph", under=thing.id)
+    conn.commit()
+    assert DOC_PARA not in gate._declared() and DOC in gate._declared()
+    shapes: list[dict[str, Any]] = [
+        {"parent_id": piece.id},
+        {"parent_id": parent, "link": piece.id},
+    ]
+    for args in shapes:
+        with _refusing(thing.id), pytest.raises(NotFound, match="not found") as error:
+            jobs.put(job_type=WORK, **args)
+        assert piece.handle not in str(error.value)
+    assert jobapi.runs(conn, jobapi.Where(job_type=WORK), limit=50) == []
+    # Root admitted: the piece passes the gate. As a parent it then meets the
+    # submit's own rule (a job parents on a todo or a build subject), which
+    # names its type: the gate let it through. As a link target it is linked.
+    with _refusing(), pytest.raises(BadInput, match="a job parents on a todo"):
+        jobs.put(job_type=WORK, parent_id=piece.id)
+    with _refusing():
+        response = jobs.put(**{"job_type": WORK, **shapes[1]})
+    assert response.ref_id is not None and not response.reused, response.body
+    record = _record(conn, response.ref_id)
+    assert any(edge.dst == piece.id for edge in content.links(record))
