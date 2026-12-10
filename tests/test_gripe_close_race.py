@@ -23,6 +23,7 @@ from mcp_dispatch_pg import Content
 from mcp_dispatch_pg.registry import link_type_put
 
 from precis.testing.content import ACTOR, register_type, registry_rows
+from precis.testing.db import connection_dsn
 from precis.todocore import comments, links, read, status
 from precis.todocore import verify as core_verify
 from precis.utils.db import with_tcp_keepalive
@@ -75,7 +76,7 @@ def test_two_closes_of_the_last_two_blockers_unblock_the_todo(
 
     def close(gid: int) -> str:
         with psycopg.connect(
-            with_tcp_keepalive(content_db.info.dsn),
+            with_tcp_keepalive(connection_dsn(content_db)),
             connect_timeout=5,
             options="-clock_timeout=10000 -cstatement_timeout=15000",
         ) as conn:
