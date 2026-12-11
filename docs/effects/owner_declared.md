@@ -10,10 +10,10 @@ judged by `todo.guards.is_owner`, where unset and unknown names count as owner,
 minus slice principals. It is now `principal.holds_owner_authority()`
 (`src/precis/content/gate.py::principal`, `src/precis/principal.py::holds_owner_authority`):
 
-- A bound principal is the owner only when it is `install` (`src/precis/principal.py (module level)`, `:214-216`).
+- A bound principal is the owner only when it is `install` (`src/precis/principal.py (module level)`, `::holds_owner_authority`).
 - A served MCP request that bound nothing is never the owner, and that includes stdio (`src/precis/principal.py::holds_owner_authority`).
 - A caller with no request is the owner only when every source it declares is `cli` or `user`
-  (`src/precis/principal.py (module level)`, `:221-224`). Its sources are the job's `PRECIS_CURRENT_SOURCE` and then the
+  (`src/precis/principal.py (module level)`, `::holds_owner_authority`). Its sources are the job's `PRECIS_CURRENT_SOURCE` and then the
   process's `PRECIS_SOURCE` (`src/precis/principal.py::local_sources`).
 
 ## Where owner is asked for: two rules, nothing else
@@ -63,7 +63,7 @@ Workers that claim or lift halts do so on `Content` directly, which bypasses `ga
    todo tag (6) do run them, but they came over the install bearer, which is the owner before and after.
 4. **`prod-precis:tools` (36 gripe puts) does flip to not-owner.** `scripts/prod-precis:131` exports
    `PRECIS_CURRENT_SOURCE=prod-precis:tools`, and `precis tools` adds `PRECIS_SOURCE=cli`
-   (`src/precis/cli/main.py::main`, `:86-87`). The pair is not all-owner. But a put that creates a gripe has no
+   (`src/precis/cli/main.py::main`, `::declare_operator_source`). The pair is not all-owner. But a put that creates a gripe has no
    subjects (`src/precis/content/gate.py::ClaimIsALease.__call__`) and removes no halt, so those 36 calls get the same answer.
 5. **No `run_slice` or `agent-container` rows.** Nothing in this window goes through those callers.
 
@@ -79,7 +79,7 @@ These are deliberate (COORD decision (i)). They are not regressions to fix in th
     `OwnerLifts` (`src/precis/content/gate.py::OwnerLifts.__call__`) refuses it for a signed-in web user, who is not the owner without the
     owner flag.
   - The button CHOOSES the subtree and the halts to remove from the frozen copy
-    (`_subtree_rows`, `src/precis_web/routes/todo.py::_subtree_rows`; `_halt_tags_for`, `:736`), so a halt set on the new layout
+    (`_subtree_rows`, `src/precis_web/routes/todo.py::_subtree_rows`; `_halt_tags_for`, `::_halt_tags_for`), so a halt set on the new layout
     since the copy is invisible to it.
   - For a todo without a workspace it fails earlier, on a write to the frozen refs table
     (`store.update_ref`, `src/precis_web/routes/todo.py::start_task`; the frozen tables raise on write, `src/precis/alerts.py (module level)`).
@@ -87,7 +87,7 @@ These are deliberate (COORD decision (i)). They are not regressions to fix in th
   - Making the button work is the web lane's part 2 (the todo pages read and write the new layout or are
     refused). After that, the owner flag decides.
 - **(b) OAuth, personal and capability tokens, and prod-precis, can no longer take over a claim or lift a halt.**
-  - `oauth:` (`src/precis/tools/core.py::_ctx_principal`), `personal:` (`:1252-1254`) and `cap:` (`:1255-1257`) are bound
+  - `oauth:` (`src/precis/tools/core.py::_ctx_principal`), `personal:` (`::_ctx_principal`) and `cap:` (`::_ctx_principal`) are bound
     principals outside `OWNER_PRINCIPALS`.
   - `prod-precis:tools` is a declared non-owner source (point 4 above).
   - Before the lane each of them was the owner whenever the serving process's `PRECIS_SOURCE` was.
@@ -99,7 +99,7 @@ These are deliberate (COORD decision (i)). They are not regressions to fix in th
 ## What the owner does instead
 
 Lift a halt, or take over a claim, through the install bearer (a coordinator session's connector or
-`mcpcall.sh`), or through the host CLI (`precis tools`, which declares `cli`; `src/precis/cli/main.py (module level)`).
+`mcpcall.sh`), or through the host CLI (`precis tools`, which declares `cli`; `src/precis/cli/main.py` (module level, `OPERATOR_COMMANDS`) and `src/precis/cli/main.py::declare_operator_source`).
 Do not use prod-precis, because its job source makes it a non-owner.
 
 A web user who is a declared owner is the owner-flag design (a coordinator design note, not in this repository). It is waiting
@@ -109,7 +109,7 @@ on Reto and is not part of this lane.
 
 | Caller | Declaration | Owner after | Owner before |
 |---|---|---|---|
-| HTTP MCP with the install token: coordinator connector, `mcpcall.sh`, the factory kit's tool calls | Bound `install` (`src/precis/server.py::_install_token_auth._TokenAuthMiddleware.__call__`, `src/precis/tools/core.py::_ctx_principal`) | **yes** (`src/precis/principal.py (module level)`, `:216`) | yes, unless the server's `PRECIS_SOURCE` was `asa-*`/`fleet-*` |
+| HTTP MCP with the install token: coordinator connector, `mcpcall.sh`, the factory kit's tool calls | Bound `install` (`src/precis/server.py::_install_token_auth._TokenAuthMiddleware.__call__`, `src/precis/tools/core.py::_ctx_principal`) | **yes** (`src/precis/principal.py (module level)`, `::holds_owner_authority`) | yes, unless the server's `PRECIS_SOURCE` was `asa-*`/`fleet-*` |
 | Per-slice bearer, including scoped reader/triage grants | Bound `slice:<grant>:<role>` (`src/precis/tools/core.py::_ctx_principal`) | no | no (the old gate excluded `slice:`). **Unchanged.** |
 | Slice that fell back to the shared token (`src/precis/workers/job_types/run_slice.py::slice_env`) | Same secret as install, so bound `install` | yes | yes (as row 1). **Unchanged.** |
 | `prod-precis:tools` | Job `prod-precis:tools` plus process `cli` | no | yes |
@@ -123,24 +123,24 @@ Stdio launchers, each pinned to a declared non-owner source (`tests/test_stdio_l
 - `deploy/roles/precis_web/templates/chat_mcp.json.j2` declares `web-chat`.
 - `deploy/roles/asa_bot/templates/claude_mcp.json.j2` declares `claude-turn`.
 - `docker/agent-mcp.json` has no env block; the container env sets `agent-container`
-  (`src/precis/workers/executors/agent_container.py (module level)`, `:436`), and an overlay cannot replace it (`:424-437`; test `:87-96`).
+  (`src/precis/workers/executors/agent_container.py (module level)`, `::container_env`), and an overlay cannot replace it (`::container_env`; test `::_container_bin`).
 - The asa `precis_client` spawn declares `asa_bot` (`src/asa_bot/precis_client.py::PrecisClient._spawn`).
 - The asa read-only bridge declares its `call_source` (`src/asa_bot/bridge_policy.py::write_read_config`).
 
-The census test (`:68-77`) fails on any new `serve` launch file that it does not cover.
+The census test (`::write_read_config`) fails on any new `serve` launch file that it does not cover.
 
 ## Agent containers (`PRECIS_SOURCE=agent-container`)
 
 **Who gets it.** `container_env` (`src/precis/workers/executors/agent_container.py::container_env`) is called by
-`build_agent_run` (`:677`) and `containerize_claude_argv` (`:766`). `build_agent_run` has no caller in
+`build_agent_run` (`::build_agent_run`) and `containerize_claude_argv` (`::containerize_claude_argv`). `build_agent_run` has no caller in
 `src/`. The one live path is `src/precis/utils/claude_agent.py::call_claude_agent`, inside the sync `call_claude_agent`. The async
 twin never containerizes (`src/precis/utils/claude_agent.py::call_claude_agent_async`). Its callers:
 
 1. `ClaudeAgentProvider.run` (`src/precis/utils/llm/router.py::ClaudeAgentProvider.run`, `allow_container=req.allow_agent_container`,
-   default True at `:1593`). These are the router-dispatched `claude -p` passes that carry an MCP config:
-   - plan_tick (`src/precis/workers/job_types/plan_tick.py::_run_oss_tick`, `:844`)
+   default True at `::LlmRequest`). These are the router-dispatched `claude -p` passes that carry an MCP config:
+   - plan_tick (`src/precis/workers/job_types/plan_tick.py::_run_oss_tick`, `::_run_claude_tick`)
    - doctor_tick (`src/precis/workers/job_types/doctor_tick.py::run`)
-   - halt_heal (`src/precis/workers/halt_heal.py::check_overdue`)
+   - halt_heal (`src/precis/workers/job_types/halt_heal.py::_supervise`)
    - review (`src/precis/workers/review.py::run_review_pass`)
    - dream (`src/precis/workers/dream_agent.py::run_dream_pass`)
 
@@ -153,8 +153,8 @@ twin never containerizes (`src/precis/utils/claude_agent.py::call_claude_agent_a
 - The baked `precis serve` (`docker/agent-mcp.json`) serves the four tools under the process's
   `PRECIS_MCP_PROFILE`.
 - A `write:none` envelope denies every write verb (`src/precis/workers/envelope.py::denied_verbs`, pinned at
-  `src/precis/workers/executors/agent_container.py::container_env`) and runs as DB role `agent_ro` (`src/precis/workers/envelope.py::db_role`, pinned at `:428`,
-  enforced per transaction at `:433`). Writes are refused by Postgres.
+  `src/precis/workers/executors/agent_container.py::container_env`) and runs as DB role `agent_ro` (`src/precis/workers/envelope.py::db_role`, pinned at `src/precis/workers/envelope.py (module level)`,
+  enforced per transaction at `src/precis/workers/envelope.py (module level)`). Writes are refused by Postgres.
 - Other envelopes run as `agent_rw`, with `delete` denied for `write:scoped`.
 - Run-context keys that cross into the container: `src/precis/workers/executors/agent_container.py (module level)`.
 
@@ -169,7 +169,7 @@ its source (`src/precis/principal.py::holds_owner_authority`). The variable chan
 - review runs `write:none`.
 - fix_gripe and diagnose_gripe have no MCP.
 - halt_heal clears halt keys in code from the model's verdict, not through a tag call
-  (`src/precis/workers/halt_heal.py::_tried`).
+  (`src/precis/workers/job_types/halt_heal.py::_supervise`).
 - Worker claims and halt lifts use `Content` directly (above).
 
 ## Factory slice bearer (FACTORY's questions)
