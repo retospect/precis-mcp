@@ -3310,6 +3310,8 @@ def test_terminal_lane_error_sends_carried_work_to_the_next_builder(
         )
 
     conn = SimpleNamespace(execute=execute)
+    # the fake pool models only the job-row read, not the copy ledger
+    monkeypatch.setattr("precis.plans.release._is_copied", lambda store: False)
     monkeypatch.setattr(
         store,
         "pool",
