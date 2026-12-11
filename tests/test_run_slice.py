@@ -9038,6 +9038,8 @@ def review_launch_history(monkeypatch: pytest.MonkeyPatch) -> list[datetime]:
         )
 
     conn = types.SimpleNamespace(execute=execute)
+    # The fake pool models only the launch-history read, not the copy ledger.
+    monkeypatch.setattr(_release_real, "_is_copied", lambda store: False)
     monkeypatch.setattr(
         _Store,
         "pool",
