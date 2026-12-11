@@ -109,7 +109,7 @@ on Reto and is not part of this lane.
 
 | Caller | Declaration | Owner after | Owner before |
 |---|---|---|---|
-| HTTP MCP with the install token: coordinator connector, `mcpcall.sh`, the factory kit's tool calls | Bound `install` (`src/precis/server.py::_install_token_auth._TokenAuthMiddleware.__call__`, `src/precis/tools/core.py::_ctx_principal`) | **yes** (`src/precis/principal.py (module level)`, `::holds_owner_authority`) | yes, unless the server's `PRECIS_SOURCE` was `asa-*`/`fleet-*` |
+| HTTP MCP with the install token: coordinator connector, `mcpcall.sh`, the factory kit's tool calls | Bound `install` (`src/precis/server.py::_install_token_auth._TokenAuthMiddleware.__call__`, `src/precis/tools/core.py::_ctx_principal`) | **yes** (`src/precis/principal.py::OWNER_PRINCIPALS`, `::holds_owner_authority`) | yes, unless the server's `PRECIS_SOURCE` was `asa-*`/`fleet-*` |
 | Per-slice bearer, including scoped reader/triage grants | Bound `slice:<grant>:<role>` (`src/precis/tools/core.py::_ctx_principal`) | no | no (the old gate excluded `slice:`). **Unchanged.** |
 | Slice that fell back to the shared token (`src/precis/workers/job_types/run_slice.py::slice_env`) | Same secret as install, so bound `install` | yes | yes (as row 1). **Unchanged.** |
 | `prod-precis:tools` | Job `prod-precis:tools` plus process `cli` | no | yes |
