@@ -70,6 +70,7 @@ from psycopg import Connection
 from precis import jobapi, jobrun
 from precis._result_budget import size_cell
 from precis.content import _relations, bind, gate
+from precis.content.user_secret import refuse_user_secret
 from precis.dispatch import Hub, InitError, content_viewer
 from precis.errors import BadInput, Denied, NotFound, Unsupported, Upstream
 from precis.handlers._interpret import interpreted
@@ -1369,14 +1370,15 @@ class _JobDoor:
 
     A job is not stored through ContentHandler, so the kind declares here
     what a Content kind declares on its class: a job record is not its
-    owner's only, no tag rules, and no filing channel for a run that may
-    not write.
+    owner's only, the one tag rule every kind carries (no user_secret tag
+    while the new layout does not enforce it, gr8888969), and no filing
+    channel for a run that may not write.
     """
 
     type: ClassVar[str] = "job"
     comment_type: ClassVar[str | None] = None
     owner_private: ClassVar[bool] = False
-    tag_rules: ClassVar[tuple[gate.TagRule, ...]] = ()
+    tag_rules: ClassVar[tuple[gate.TagRule, ...]] = (refuse_user_secret,)
     read_only_put: ClassVar[gate.ReadOnlyPut | None] = None
 
     def __init__(self, content: Content | None = None) -> None:

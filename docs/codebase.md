@@ -135,7 +135,10 @@ call (a private kind named anywhere in it wins over every layout branch), what
 a run that may not write still files, which records a door may use or render
 beside the one asked for (each judged as its own get would be, from rows
 already read), and which tag changes a kind's declared rules refuse. A kind
-declares its gates on its handler class.
+declares its gates on its handler class. Until the new layout enforces
+`user_secret:<handle>`, `check_write` refuses adding it for every caller,
+the system writer included, and every kind's tag rules carry the refusal
+(`precis.content.user_secret`, gr8888969).
 `precis.content.stood_down` gates legacy maintenance before either layout is
 accessed; shared garden and enrichment queues pause while memory uses core.
 

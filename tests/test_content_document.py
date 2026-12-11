@@ -846,6 +846,24 @@ def test_a_body_write_refuses_system_tags(handler: DocTest) -> None:
 
 
 @pytest.mark.db
+@pytest.mark.parametrize("system", [False, True], ids=["caller", "system"])
+def test_a_body_write_refuses_a_user_secret_tag(
+    handler: DocTest, content: Content, system: bool
+) -> None:
+    """An append's tags pass check_write, which refuses the tag for the system
+    principal too (gr8888969); a new thing's are refused by its put."""
+    thing = _put(handler)
+    handler._system = system
+    for name in ("user_secret:alice", "USER-SECRET:alice"):
+        with pytest.raises(BadInput, match="not enforced on the new layout"):
+            handler.put(id=thing, pieces=[{"text": "x"}], tags=[name])
+        with pytest.raises(BadInput, match="not enforced on the new layout"):
+            handler.put(title="New", pieces=[{"text": "y"}], tags=[name])
+    assert [row.text for row in _body(handler, thing)] == TEXTS
+    assert content.find(types=THING, count=True) == 1
+
+
+@pytest.mark.db
 def test_a_body_write_masks_a_credential(handler: DocTest, content: Content) -> None:
     piece = {"title": f"key {FAKE_SECRET}", "text": f"token {FAKE_SECRET}"}
     thing = handler.put(title="Keys", pieces=[piece]).ref_id

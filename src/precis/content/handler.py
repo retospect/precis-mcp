@@ -48,6 +48,7 @@ from psycopg import Connection
 
 import precis.content as api
 from precis.content import _relations, _search, gate
+from precis.content.user_secret import refuse_tags, refuse_user_secret
 from precis.derive.policy import GENERIC, DerivePolicy
 from precis.errors import (
     BadInput,
@@ -249,9 +250,11 @@ class ContentHandler(Handler):
     release_statuses: ClassVar[tuple[str, ...]] = ()
     # The kind's gates (precis.content.gate): an owned record is shown to its
     # owner only; guards on tag changes; what a run that may not write still
-    # files here.
+    # files here. Every kind refuses a user_secret tag until the new layout
+    # enforces it (precis.content.user_secret, gr8888969); a kind that
+    # declares its own tag_rules lists that rule too.
     owner_private: ClassVar[bool] = False
-    tag_rules: ClassVar[tuple[gate.TagRule, ...]] = ()
+    tag_rules: ClassVar[tuple[gate.TagRule, ...]] = (refuse_user_secret,)
     read_only_put: ClassVar[gate.ReadOnlyPut | None] = None
     comment_preview_chars: ClassVar[int] = 400
     get_views: ClassVar[tuple[str, ...]] = (
@@ -1039,6 +1042,9 @@ class ContentHandler(Handler):
         **fields: Any,
     ) -> Response:
         """Store prose or a comment, logging opted-in attempts before validation."""
+        # check_write refuses it too, but after the payload log: refused here
+        # first, a refused put logs nothing of the caller's prose (gr8888969).
+        refuse_tags(tags, kind=self.type)
         payload: dict[str, Any] = {}
         actor = None
         supplied = {

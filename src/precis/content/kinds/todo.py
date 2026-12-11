@@ -11,6 +11,7 @@ lifts halt.
 
 from precis.content import gate
 from precis.content.handler import ContentHandler
+from precis.content.user_secret import refuse_user_secret
 from precis.protocol import KindSpec
 from precis.todo import TERMINAL_TODO_STATUSES
 from precis.todocore.tags import CLAIM_NAMESPACE
@@ -29,6 +30,7 @@ class TodoHandler(ContentHandler):
     release_namespaces = (CLAIM_NAMESPACE,)
     release_statuses = ("done", "won't-do")
     tag_rules = (
+        refuse_user_secret,
         gate.ClaimIsALease(
             namespace=CLAIM_NAMESPACE, elsewhere="pick another leaf from view='doable'"
         ),

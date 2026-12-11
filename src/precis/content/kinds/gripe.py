@@ -14,6 +14,7 @@ from typing import ClassVar
 
 from precis.content import gate
 from precis.content.handler import ContentHandler
+from precis.content.user_secret import refuse_user_secret
 from precis.protocol import KindSpec
 from precis.todocore import gripe_close
 
@@ -56,6 +57,7 @@ class GripeHandler(ContentHandler):
     #: Statuses whose addition runs the close cascade (``_relations.cascade``).
     cascade_statuses: ClassVar[tuple[str, ...]] = gripe_close.CLOSE_STATUSES
     tag_rules = (
+        refuse_user_secret,
         gate.ResolvedBeforeClosing(
             statuses=(*terminal_statuses, "verify", "auto_verify", "user_verify"),
             terminal=terminal_statuses,

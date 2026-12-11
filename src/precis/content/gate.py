@@ -60,6 +60,7 @@ from typing import Any, NamedTuple, Protocol, runtime_checkable
 
 from mcp_dispatch_pg import Content, Record
 
+from precis.content.user_secret import refuse_tags
 from precis.errors import BadInput, Denied, PrecisError
 from precis.mcpd.verbcall import render_verb
 
@@ -813,7 +814,12 @@ def check_write(
     Runs inside the door's transaction, before anything is stored. A put from
     a run that may not write keeps only its kind's declared tags and its
     stamp.
+
+    A ``user_secret:`` addition is refused first, for the system writer too:
+    every door's tag additions pass here, and the system return below skips
+    the kind's tag rules (gr8888969).
     """
+    refuse_tags(write.add, kind=door.type)
     if who.system:
         return Granted(list(write.add))
     granted = Granted(list(write.add))
