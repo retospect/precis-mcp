@@ -4081,6 +4081,7 @@ def run_pass(
     """One poll pass (module docstring); stops at the first blocker."""
     from precis.plans import templates
 
+    _release.require_layout(store, NAME)
     now = now or datetime.now(UTC)
     res = PollResult(dry_run=dry_run)
     try:
@@ -4284,6 +4285,7 @@ def _defer_without_checkout(ctx: Any) -> bool:
 def _dispatch(ctx: Any, spec: JobTypeSpec) -> None:
     """``job_inproc`` plugin dispatcher: one pass, summary on the job."""
     del spec
+    _release.require_layout(ctx.store, NAME)
     if _defer_without_checkout(ctx):
         return
     params = dict(ctx.meta.get("params") or {})

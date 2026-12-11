@@ -1196,8 +1196,10 @@ def _refusal(
     ``params.target_node`` and once running by this worker's own node
     and checkout."""
     todo_id = params.get("todo_id")
-    reason = _rc.factory_refusal(NAME) or _rc.todo_refusal(
-        store, NAME, todo_id, required=True
+    reason = (
+        _release.stood_down(store, NAME)
+        or _rc.factory_refusal(NAME)
+        or _rc.todo_refusal(store, NAME, todo_id, required=True)
     )
     if reason is not None:
         return reason, None
@@ -1620,6 +1622,10 @@ def _waiver_reverts(ctx: Any, rn: str) -> list[str]:
 
 
 def poll(ctx: Any, handle: Any) -> bool:
+    if reason := _release.stood_down(ctx.store, NAME):
+        # A watch-only takeover keeps the handle pending for the next worker pass.
+        compute_launch.check()
+        raise _release.ReleaseLayoutError(reason)
     if isinstance(handle, dict) and handle.get("phase") == "probe":
         return _probe_poll(ctx, handle)  # parked probe: no pid/exit_file
     done = _rc.finish_run(ctx, handle, NAME)

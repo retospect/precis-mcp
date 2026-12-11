@@ -743,6 +743,7 @@ def carry(store: Any, todo_id: int, root: Path) -> dict[str, Any]:
     ``busy`` — another run holds the release's run lock, so this entry
     touched nothing — and ``settled`` — the node already recorded a
     ``carried`` or ``noop`` outcome, which stands."""
+    _release.require_layout(store, NAME)
     rel = _release.release_of(store, todo_id)
     if rel is None:
         return {"state": "refused", "why": "no release is recorded on the plan"}

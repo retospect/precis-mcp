@@ -10,6 +10,7 @@ what lives here:
   ``RELEASE_CUT: r<N> <sha>`` / ``RELEASE_RANGE: <prev>..<sha>`` from
   ``scripts/release --cut-only`` and calls :func:`record_cut`, which stamps
   ``meta.release = {rN, sha, range, repo, host, checkout, cut_at}`` on the plan root and
+  reports a stand-down for child updates on core. On the old layout it
   rewrites the plan's open ``tests-green`` gates and loop ``until`` specs
   from the :data:`PENDING_RANGE` placeholder to the real range, and the
   approval ask's options to ``['deploy r<N>', 'hold']``, title and body —
@@ -76,9 +77,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from precis import content as content_api
 from precis import jobapi
 from precis.jobrows.history import factory as jobrow_history
 from precis.jobrows.live import factory as jobrow_live
@@ -103,6 +107,8 @@ from precis.todorows import tree as treerow
 from precis.utils import handle_registry
 
 if TYPE_CHECKING:
+    from mcp_dispatch_pg import Content
+
     from precis.store import Store
 
 log = logging.getLogger(__name__)
@@ -180,10 +186,46 @@ def parse_deployed(text: str) -> tuple[str, str, str] | None:
 # ── plan reads and writes ──────────────────────────────────────────
 
 
+class ReleaseLayoutError(RuntimeError):
+    """The operation requires release data in a layout it cannot use."""
+
+
+def _is_copied(store: Store) -> bool:
+    """Only database-backed stores have a copy ledger."""
+    return getattr(store, "pool", None) is not None and content_api.is_copied(store)
+
+
+def on_core(store: Store) -> bool:
+    """Use the selected todo layout and refuse a frozen legacy fallback."""
+    if todocore_read.on_core("todo"):
+        return True
+    if _is_copied(store):
+        raise ReleaseLayoutError(
+            "release records on a copied database require todo in PRECIS_CORE_KINDS"
+        )
+    return False
+
+
+def stood_down(store: Store, operation: str, *, uses_jobs: bool = True) -> str | None:
+    """Why a legacy release operation must stand down, including after a copy."""
+    if (
+        todocore_read.on_core("todo")
+        or (uses_jobs and jobapi.on_run())
+        or _is_copied(store)
+    ):
+        return f"{operation} stood down: it requires the old release layout"
+    return None
+
+
+def require_layout(store: Store, operation: str, *, uses_jobs: bool = True) -> None:
+    if reason := stood_down(store, operation, uses_jobs=uses_jobs):
+        raise ReleaseLayoutError(reason)
+
+
 def plan_root(store: Store, todo_id: int) -> int:
     """The id in ``todo_id``'s ``plan:<id>`` tag; a todo without one is its
     own root."""
-    if todocore_read.on_core("todo"):
+    if on_core(store):
         with store.pool.connection() as conn:
             return (
                 todocore_plan.plan_root(todocore_read.reader(conn), todo_id) or todo_id
@@ -198,19 +240,50 @@ def plan_root(store: Store, todo_id: int) -> int:
 def release_of(store: Store, todo_id: int) -> dict[str, Any] | None:
     """The plan root's ``meta.release`` for a node of the plan, or ``None``
     before the cut has recorded one."""
+    root = plan_root(store, todo_id)
     if todocore_read.on_core("todo"):
-        root = plan_root(store, todo_id)
         with store.pool.connection() as conn:
             row = todocore_read.live(
                 todocore_read.reader(conn), [root], types=["todo"]
             ).get(root)
         rel = todocore_read.value(row, "release") if row is not None else None
     else:
-        ref = store.get_ref(kind="todo", id=plan_root(store, todo_id))
+        ref = store.get_ref(kind="todo", id=root)
         rel = (ref.meta or {}).get("release") if ref is not None else None
+    return _valid_release(rel)
+
+
+def _valid_release(rel: Any) -> dict[str, Any] | None:
     if not isinstance(rel, dict) or not _RN_RE.match(str(rel.get("rN") or "")):
         return None
     return rel
+
+
+@contextmanager
+def _edit_release(store: Store, todo_id: int) -> Iterator[tuple[int, dict[str, Any]]]:
+    """Lock the plan root, then read its release and save changed keys as one value."""
+    root = plan_root(store, todo_id)
+    with store.atomic() as conn:
+        content: Content | None
+        if todocore_read.on_core("todo"):
+            content = todocore_read.reader(conn)
+            content.lock([root], wait=True)
+            row = todocore_read.live(content, [root], types=["todo"]).get(root)
+            if row is None:
+                raise ValueError(f"td{root} is not a live todo")
+            previous = _valid_release(todocore_read.value(row, "release"))
+        else:
+            content = None
+            lockrow.lock_record_marker(conn, ref_id=root)
+            ref = store.get_ref(kind="todo", id=root)
+            previous = _valid_release((ref.meta or {}).get("release") if ref else None)
+        release = dict(previous or {})
+        yield root, release
+        if release != (previous or {}):
+            if content is None:
+                store.stamp_ref_meta(root, {"release": release})
+            else:
+                todocore_write.stamp(content, root, {"release": release})
 
 
 def pinned_host(store: Store, todo_id: int) -> str | None:
@@ -296,6 +369,7 @@ def release_target_of(store: Store, todo_id: int) -> dict[str, Any] | None:
     ``sha`` to ``scripts/release --sha``. ``None`` when the pass was
     minted without one (a hand mint, or pre-gr592271): the cut falls
     back to the whole-gate tip."""
+    require_layout(store, "release_target_of", uses_jobs=False)
     ref = store.get_ref(kind="todo", id=plan_root(store, todo_id))
     t = (ref.meta or {}).get("release_target") if ref is not None else None
     if not isinstance(t, dict):
@@ -373,6 +447,7 @@ def land_target_of(meta: dict[str, Any] | None, *texts: str | None) -> str | Non
 
 def _plan_nodes(store: Store, root: int) -> list[tuple[int, dict[str, Any], str]]:
     """``(id, meta, status)`` of every live todo tagged ``plan:<root>``."""
+    require_layout(store, "release plan node scan", uses_jobs=False)
     with store.pool.connection() as conn:
         rows = treerow.live_todos_with_plan_tag(conn, plan_tag=f"plan:{root}")
     return [(int(i), dict(m or {}), str(s or "open")) for i, m, s in rows]
@@ -420,7 +495,6 @@ def record_cut(
     note per node written. ``host`` / ``checkout`` are the node and repo
     root the cut ran in; the deploy must run in the same pair
     (:func:`pin_refusal`)."""
-    root = plan_root(store, todo_id)
     when = _stamp(now or datetime.now(UTC))
     rel: dict[str, Any] = {"rN": rn, "sha": sha, "range": rng, "cut_at": when}
     if valid_repo(repo):
@@ -429,9 +503,11 @@ def record_cut(
         rel["host"] = host
     if checkout:
         rel["checkout"] = checkout
-    store.stamp_ref_meta(root, {"release": rel})
-    notes = [f"td{root}: meta.release = {rn} {sha[:9]} ({rng})"]
-    return notes + _follow_release(store, root, rn, sha, rng)
+    with _edit_release(store, todo_id) as (root, record):
+        record.clear()
+        record.update(rel)
+        notes = [f"td{root}: meta.release = {rn} {sha[:9]} ({rng})"]
+        return notes + _follow_release(store, root, rn, sha, rng)
 
 
 def record_head(
@@ -446,24 +522,21 @@ def record_head(
     the approval ask follow exactly as :func:`record_cut` writes them, so
     the poll, the digest and the gate all key on the head. Raises
     ``ValueError`` when the plan recorded no cut."""
-    rel = release_of(store, todo_id)
-    if rel is None:
-        raise ValueError(f"td{plan_root(store, todo_id)} has no recorded cut")
-    root = plan_root(store, todo_id)
-    rn, old = str(rel["rN"]), str(rel.get("range") or "")
-    left = old.split("..", 1)[0] if ".." in old else ""
-    rng = f"{left}..{sha[:LANDED_SHA_LEN]}" if left else sha[:LANDED_SHA_LEN]
-    new = {
-        **rel,
-        "sha": sha,
-        "range": rng,
-        "cut_sha": rel.get("cut_sha") or rel.get("sha"),
-        "cut_range": rel.get("cut_range") or old,
-        "head_at": _stamp(now or datetime.now(UTC)),
-    }
-    store.stamp_ref_meta(root, {"release": new})
-    notes = [f"td{root}: meta.release head = {rn} {sha[:9]} ({rng})"]
-    return notes + _follow_release(store, root, rn, sha, rng)
+    with _edit_release(store, todo_id) as (root, rel):
+        if not rel:
+            raise ValueError(f"td{root} has no recorded cut")
+        rn, old = str(rel["rN"]), str(rel.get("range") or "")
+        left = old.split("..", 1)[0] if ".." in old else ""
+        rng = f"{left}..{sha[:LANDED_SHA_LEN]}" if left else sha[:LANDED_SHA_LEN]
+        rel.update(
+            sha=sha,
+            range=rng,
+            cut_sha=rel.get("cut_sha") or rel.get("sha"),
+            cut_range=rel.get("cut_range") or old,
+            head_at=_stamp(now or datetime.now(UTC)),
+        )
+        notes = [f"td{root}: meta.release head = {rn} {sha[:9]} ({rng})"]
+        return notes + _follow_release(store, root, rn, sha, rng)
 
 
 #: The row lock a read-modify-write of the plan root's ``meta.release``
@@ -482,14 +555,11 @@ def mark_deploy_started(
     (:func:`record_head`): the record is read under a row lock on the
     plan root, the lock ``release_poll.follow_moved_head`` holds while it
     restamps, so neither write drops the other's (gr741486)."""
-    root = plan_root(store, todo_id)
-    with store.atomic() as conn:
-        lockrow.lock_record_marker(conn, ref_id=root)
-        rel = release_of(store, todo_id)
-        if rel is None:
+    with _edit_release(store, todo_id) as (root, rel):
+        if not rel:
             return "deploy start not recorded: no cut on the plan"
         when = _stamp(now or datetime.now(UTC))
-        store.stamp_ref_meta(root, {"release": {**rel, "deploy_started_at": when}})
+        rel["deploy_started_at"] = when
     return f"td{root}: meta.release.deploy_started_at = {when}"
 
 
@@ -498,16 +568,10 @@ def clear_deploy_started(store: Store, todo_id: int) -> str:
     before touching any host (release-train T3 review F5), so the
     release takes fixes again. One note. Read and written under the
     plan root's row lock like :func:`mark_deploy_started`."""
-    root = plan_root(store, todo_id)
-    with store.atomic() as conn:
-        lockrow.lock_record_marker(conn, ref_id=root)
-        rel = release_of(store, todo_id)
-        if rel is None or "deploy_started_at" not in rel:
+    with _edit_release(store, todo_id) as (root, rel):
+        if "deploy_started_at" not in rel:
             return "deploy start: nothing to clear"
-        store.stamp_ref_meta(
-            root,
-            {"release": {k: v for k, v in rel.items() if k != "deploy_started_at"}},
-        )
+        del rel["deploy_started_at"]
     return f"td{root}: meta.release.deploy_started_at cleared (no host touched)"
 
 
@@ -543,6 +607,10 @@ def _follow_release(store: Store, root: int, rn: str, sha: str, rng: str) -> lis
     approval ask at ``rn``/``sha``/``rng`` (and reopen a gate an earlier
     range opened) — :func:`record_cut` and :func:`record_head`'s shared
     writes. One note per node written."""
+    if reason := stood_down(
+        store, "release gate, loop and approval updates", uses_jobs=False
+    ):
+        return [reason]
     notes: list[str] = []
     new_gate = {"kind": "tests-green", "args": {"range": rng}}
     for node_id, meta, status in _plan_nodes(store, root):
@@ -594,7 +662,7 @@ def _follow_release(store: Store, root: int, rn: str, sha: str, rng: str) -> lis
 
 
 def _newest_answer(store: Store, todo_id: int) -> str | None:
-    if todocore_read.on_core("todo"):
+    if on_core(store):
         with store.pool.connection() as conn:
             pieces = todocore_comments.pieces(
                 todocore_read.reader(conn), todo_id, _COMMENT_KIND
@@ -629,8 +697,9 @@ def _newest_answer(store: Store, todo_id: int) -> str | None:
 def _approval_asks(store: Store, todo_id: int) -> list[int]:
     """The ``blocked-by`` targets of ``todo_id`` whose ``meta.ask.kind`` is
     ``approval``."""
+    core = on_core(store)
     with store.pool.connection() as conn:
-        if todocore_read.on_core("todo"):
+        if core:
             return [
                 row.id
                 for _, row in todocore_links.blockers(
@@ -684,6 +753,8 @@ def may_release(
 
     now = now or datetime.now(UTC)
     try:
+        if reason := stood_down(store, "release cut/deploy gate"):
+            return False, reason
         rel = release_of(store, todo_id) if todo_id is not None else None
         own = plan_root(store, todo_id) if stage == "deploy" and todo_id else None
         if "clock" in checks:
@@ -874,7 +945,7 @@ def _blocks_release_deploy(store: Store, blocks: object) -> bool:
     parsed = handle_registry.parse(blocks)
     if parsed is None or parsed[0] != "todo" or parsed[1]:
         return False
-    if todocore_read.on_core("todo"):
+    if on_core(store):
         with store.pool.connection() as conn:
             row = todocore_read.live(
                 todocore_read.reader(conn), [parsed[2]], types=["todo"]
@@ -963,7 +1034,8 @@ def _resurface_approval_ask(
     already carries the tag (minted while disarmed) is left alone and
     returns ``""``; a re-tag after an operator stripped it posts no
     second comment (the ``needs a human:`` line is the mark)."""
-    if todocore_read.on_core("todo"):
+    core = on_core(store)
+    if core:
         with store.pool.connection() as conn:
             approval_row = todocore_read.live(
                 todocore_read.reader(conn), [approval_id], types=["todo"]
@@ -1001,7 +1073,7 @@ def _resurface_approval_ask(
         f"{ROUND_KEY} {rtext}; surfaced {_stamp(now or datetime.now(UTC))}. "
         f"Answer 'deploy {rn}' or 'hold'."
     )
-    if todocore_read.on_core("todo"):
+    if core:
         with store.pool.connection() as conn:
             marked = any(
                 str(piece.text or "").startswith("needs a human:")
@@ -1041,7 +1113,8 @@ def _auto_answer_approval(
 ) -> tuple[bool, str]:
     from precis import settings
 
-    if todocore_read.on_core("todo"):
+    core = on_core(store)
+    if core:
         with store.pool.connection() as conn:
             row = todocore_read.live(
                 todocore_read.reader(conn), [approval_id], types=["todo"]
@@ -1102,7 +1175,7 @@ def _auto_answer_approval(
         f"round record r{rec.get('n')} {rec.get('state')}; "
         f"answered {_stamp(now or datetime.now(UTC))})"
     )
-    if todocore_read.on_core("todo"):
+    if core:
         with store.pool.connection() as conn, conn.transaction():
             todocore_write.append_comment(todocore_read.reader(conn), approval_id, text)
         with store.pool.connection() as conn, conn.transaction():
@@ -1147,6 +1220,8 @@ def auto_answer_approval(
     answers ``(False, "... error: <ClassName>")``."""
     try:
         return _auto_answer_approval(store, approval_id, now=now)
+    except ReleaseLayoutError as exc:
+        return False, str(exc)
     except Exception as exc:
         return False, (
             f"{_AUTO_DEPLOY_KEY} auto-answer on td{approval_id} "
@@ -1280,8 +1355,13 @@ def ci_rerun_fired(store: Store, run_id: str) -> bool:
     its idem key exists — any status, ever. The once-per-run-id rule
     (gr588028) outlives a job's active window, which ``mint_job_once``'s
     idem dedupe alone only covers."""
+    runs = jobapi.on_run()
+    if not runs and _is_copied(store):
+        raise ReleaseLayoutError(
+            "ci_rerun_fired stood down: copied job history requires PRECIS_JOB_RUN=1"
+        )
     with store.pool.connection() as conn:
-        if todocore_read.on_core("todo") or jobapi.on_run():
+        if runs or todocore_read.on_core("todo"):
             return any(
                 row.n
                 for row in jobapi.count(
@@ -1506,21 +1586,31 @@ def record_confirm(
     names a different sha — so the call is idempotent and a repeat call
     after the script's own publish returns ``[]``.
     """
+    when = _stamp(now or datetime.now(UTC))
+    with _edit_release(store, todo_id) as (root, rel):
+        notes = _confirm_round(store, rel, sha, evidence, when)
+        confirmed = rel.get("confirmed")
+        if rel and not (isinstance(confirmed, dict) and confirmed.get("sha") == sha):
+            rel["confirmed"] = {"sha": sha, "at": when, "evidence": evidence}
+            notes.append(f"td{root}: meta.release.confirmed = {sha[:12]}")
+        return notes
+
+
+def _confirm_round(
+    store: Store, rel: dict[str, Any], sha: str, evidence: str, when: str
+) -> list[str]:
     from precis import settings
 
     notes: list[str] = []
-    when = _stamp(now or datetime.now(UTC))
-    root = plan_root(store, todo_id)
-    rel = release_of(store, todo_id)
-    n = _rn_number((rel or {}).get("rN"))
-
+    n = _rn_number(rel.get("rN"))
+    settings.invalidate(ROUND_KEY)
     row = read_round(store)
     if row is None:
         notes.append("release.round: no row on record; nothing stamped")
     elif n is None or row.get("n") != n:
         notes.append(
             f"release.round: skipped — the row is r{row.get('n', '?')}, "
-            f"this plan is {(rel or {}).get('rN') or 'r?'}"
+            f"this plan is {rel.get('rN') or 'r?'}"
         )
     else:
         dep = row.get("deploy")
@@ -1558,7 +1648,6 @@ def record_confirm(
                 if not is_terminal(row):
                     new_row["state"] = "confirmed"
                     new_row["state_at"] = when
-                settings.invalidate(ROUND_KEY)
                 settings.set_setting(
                     ROUND_KEY,
                     json.dumps(new_row, separators=(",", ":")),
@@ -1566,12 +1655,6 @@ def record_confirm(
                 )
                 notes.append(f"release.round: r{n} confirmed at {when}")
 
-    if rel is not None:
-        confirmed = rel.get("confirmed")
-        if not (isinstance(confirmed, dict) and confirmed.get("sha") == sha):
-            stamp = {"sha": sha, "at": when, "evidence": evidence}
-            store.stamp_ref_meta(root, {"release": {**rel, "confirmed": stamp}})
-            notes.append(f"td{root}: meta.release.confirmed = {sha[:12]}")
     return notes
 
 
@@ -1601,6 +1684,7 @@ def live_deploy_job(store: Store) -> bool:
     newest 50 such jobs are enough."""
     from precis.workers._mint import JOB_TERMINAL_STATUSES
 
+    require_layout(store, "live_deploy_job")
     with store.pool.connection() as conn:
         rows = jobrow_live.deploy_job_candidates(conn)
     for (jid,) in rows:

@@ -113,6 +113,7 @@ def test_release_ci_rerun_reads_jobapi(
 ) -> None:
     env = release_core
     counted = Mock(return_value=[SimpleNamespace(n=count)])
+    monkeypatch.setenv("PRECIS_JOB_RUN", "1")
     monkeypatch.setattr(jobapi, "count", counted)
     assert release.ci_rerun_fired(env.store, "run") == bool(count)
     counted.assert_called_once_with(

@@ -105,6 +105,10 @@ independently of the tick summary. Deploy holds keep their first observed
 UTC time across reason changes so the watchdog can age a continuous hold.
 Other nodes start a new clock when the reason changes, so operations such
 as pin removal age the specific hold they act on.
+On core the release cut, head, deploy-start and confirmation writers lock
+the plan root before editing its release record. The release scripts own
+deployment after the copy, so the legacy poll, confirmation job, carry,
+merge-back and child gate/loop/approval rewrites stand down.
 The release poll follows a moved head and checks
 the current deploy refusal before filing the node's one ask, so stale
 dispatch evidence cannot consume that escalation. Once a review refusal is

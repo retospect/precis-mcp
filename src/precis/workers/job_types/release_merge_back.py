@@ -320,6 +320,7 @@ def merge_back(
     hand and closed the resolver won't-do, r336): then there is nothing
     to record and the outcome is ``noop`` whatever the resolver's state
     (gr735669)."""
+    _release.require_layout(store, NAME)
     rel = _release.release_of(store, todo_id)
     if rel is None:
         return {"state": "failed", "why": "no release recorded on the plan"}
