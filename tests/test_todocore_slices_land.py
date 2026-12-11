@@ -320,7 +320,7 @@ def test_core_land_tail_always_writes_deferred_subject_notices(
     monkeypatch.setattr(
         land, "_git", lambda *a: SimpleNamespace(returncode=0, stdout=subject)
     )
-    monkeypatch.setattr(land, "_cleanup", lambda *a: [])
+    monkeypatch.setattr(land, "_cleanup", lambda *a, **kw: [])
     monkeypatch.setattr(land, "_land_floor", lambda tree: None)
     ctx = SimpleNamespace(
         store=core.store, set_meta=Mock(), append_chunk=Mock(), set_status=Mock()

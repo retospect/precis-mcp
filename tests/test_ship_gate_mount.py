@@ -1,4 +1,4 @@
-"""``gate_sh`` bind-mounts the tree's .git read-only only when it is a directory.
+"""``gate_sh`` bind-mounts the tree read-only, and its .git only when a directory.
 
 A standalone clone (a factory attempt) has a real ``.git`` directory, so the
 gate container needs it at /app/.git; a linked worktree's ``.git`` is a file
@@ -30,13 +30,16 @@ def _gate_sh_source() -> str:
     return m.group(0)
 
 
-def _gate_args(tree: Path) -> list[str]:
+def _gate_args(tree: Path, ro: str | None = None) -> list[str]:
     script = (
         "set -euo pipefail\n"
         'compose() { printf "%s\\n" "$@"; }\n'
         "TEST_DB_ENV=()\n"
         "GATE_MODE=cold\n"
-        f'WORKTREE="{tree}"\n' + _gate_sh_source() + 'gate_sh "true"\n'
+        + ("unset PRECIS_TREE_RO\n" if ro is None else f"PRECIS_TREE_RO={ro}\n")
+        + f'WORKTREE="{tree}"\n'
+        + _gate_sh_source()
+        + 'gate_sh "true"\n'
     )
     out = subprocess.run(
         ["bash", "-c", script],
@@ -67,7 +70,7 @@ def test_standalone_clone_mounts_its_git_dir_read_only(tmp_path: Path) -> None:
     args = _gate_args(clone)
     assert "-v" in args
     assert f"{clone}/.git:/app/.git:ro" in args
-    assert f"{clone}:/app" in args
+    assert f"{clone}:/app:ro" in args
 
 
 def test_linked_worktree_does_not_mount_a_git_file(tmp_path: Path) -> None:
@@ -78,5 +81,33 @@ def test_linked_worktree_does_not_mount_a_git_file(tmp_path: Path) -> None:
     _git(tmp_path, "-C", str(host), "worktree", "add", "-q", "--detach", str(linked))
     assert (linked / ".git").is_file()
     args = _gate_args(linked)
-    assert f"{linked}:/app" in args
+    assert f"{linked}:/app:ro" in args
     assert not [a for a in args if a.endswith(":/app/.git:ro")]
+
+
+def test_bind_gate_mounts_the_tree_read_only_with_src_and_tests_writable(
+    tmp_path: Path,
+) -> None:
+    """gr8888659: nothing a gate command runs can rewrite the harness ship
+    reads host-side afterwards (scripts/, docker/dev/, .venv); ruff's fixes
+    still reach src/ and tests/, the trees the warm gate syncs back."""
+    tree = tmp_path / "tree"
+    for d in ("src", "tests", "scripts"):
+        (tree / d).mkdir(parents=True)
+    args = _gate_args(tree)
+    mounts = [args[i + 1] for i, a in enumerate(args) if a == "-v"]
+    assert mounts == [
+        f"{tree}:/app:ro",
+        f"{tree}/src:/app/src",
+        f"{tree}/tests:/app/tests",
+    ]
+    assert not [m for m in mounts if "scripts" in m]
+
+
+def test_bind_gate_read_write_only_when_the_operator_opts_out(
+    tmp_path: Path,
+) -> None:
+    tree = tmp_path / "tree"
+    (tree / "src").mkdir(parents=True)
+    assert f"{tree}:/app" in _gate_args(tree, ro="0")
+    assert f"{tree}:/app:ro" in _gate_args(tree, ro="1")

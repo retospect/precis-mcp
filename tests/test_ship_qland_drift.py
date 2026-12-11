@@ -30,10 +30,33 @@ def rig(tmp_path: Path) -> Rig:
 
 
 def _drift_wt(rig: Rig, name: str, stub: str) -> Path:
-    """A worktree whose commit swaps in a stub ``last-gated-main-sha``."""
-    return rig.worktree(
-        name, {"scripts/last-gated-main-sha": stub, f"{name}.txt": f"{name}\n"}
+    """A worktree to land while origin/main carries a stub
+    ``last-gated-main-sha``: ship runs origin/main's copy of the helper,
+    never the branch's (gr8888659, F4 — it runs with the session's gh
+    login)."""
+    base = rig.primary / "scripts" / "last-gated-main-sha"
+    if base.read_text(encoding="utf-8") != stub:  # the rig's own stub already is
+        rig.race({"scripts/last-gated-main-sha": stub})
+    return rig.worktree(name, {f"{name}.txt": f"{name}\n"})
+
+
+def test_the_branchs_own_drift_helper_never_runs(rig: Rig) -> None:
+    """gr8888659: a branch that rewrites the helper cannot decide the guard
+    (or run code under the session's credentials): its copy would answer
+    48h and leave a marker; origin/main's stub answers "unknown", so the
+    land goes on and the marker never appears."""
+    marker = rig.root / "branch-helper-ran"
+    wt = rig.worktree(
+        "own",
+        {
+            "scripts/last-gated-main-sha": f"#!/bin/sh\ntouch {marker}\necho 48\n",
+            "own.txt": "own\n",
+        },
     )
+    p, log = rig.ship(wt, "--quick", sleep=1)
+    out = _finish(p, log)
+    assert "48h old" not in out, out
+    assert not marker.exists(), "the branch's helper ran"
 
 
 def test_warns_past_24h_and_still_ships(rig: Rig) -> None:

@@ -173,35 +173,22 @@ Detached submit/poll pair under ``ssh_node``, like ``run_slice``:
   handles skip it (:func:`_deferred_notify`, with ship's land_notify held,
   :func:`_holds_notify`) and the tick closes it once the sha is in prod
   (``plans.todo_chain.close_source``). Then
-  cleanup (:func:`_cleanup`): the land's clone is dropped
+  cleanup (:func:`_cleanup`), keyed to THIS land's journal (rule iv as
+  narrowed in round 7a-2: a land removes only what it recorded creating,
+  by exact path or id, before creating it): the land's clone is dropped
   (:func:`_slice_ws.drop`: its ``precis-test-slice-*`` compose project
-  down with ``-v`` — it used to stay warm forever, gr570133, and the
-  SessionStart reapers never run on this host — then the directory, the
-  branch with it), the todo's attempt refs are deleted from the hub
-  (``delete_builds``) and ``meta.build_ref`` is cleared on the task (a ref
-  left behind would start a later attempt from commits already landed),
-  and, when the ``ls_remote`` oracle shows a legacy ``slice/<id>`` ref on
-  origin (what the engine before gr741695 pushed), an ops-repo
-  ``push --delete`` removes it (:func:`_delete_remote_branch`). A PR
-  land's worktree is still removed with ``worktree remove`` and
-  ``branch -D``. A cleanup
-  step that fails is reported in the summary, not a job failure: the land
-  is real. Every launch — the first and each deferral relaunch — first
-  sweeps the host's other finished slice stacks
-  (:func:`_launch_ship` → :func:`_sweep_stacks` →
-  :mod:`precis.workers.slice_stacks`): gone trees down with ``-v``,
-  quiet stacks idle past ``PRECIS_SLICE_STACK_IDLE_S`` (default 3600 s;
-  the warm gate-cache volume is kept) and the oldest quiet stacks over
-  ``PRECIS_SLICE_STACK_CAP`` (default 8) — except any whose newest
-  activity is younger than ``PRECIS_SLICE_STACK_CAP_FLOOR_S`` (default
-  900 s: ship writes no run marker and gates through separate ``compose
-  exec`` calls, so a quiet young stack may be a land mid-ship), and each
-  cap eviction re-inspects liveness right before the ``down``. A stack
-  with a running non-gate container, an attached exec or a live
-  ``precis-test-runs/<pid>`` marker is never touched, and
-  ``PRECIS_SLICE_STACK_SWEEP=off`` disables the sweep. Without it
-  finished stacks piled into the 8 GiB docker VM until
-  gates died on OOM-137 and address-pool exhaustion. Red (lint ✖, a
+  down with ``-v``, then the directory), exactly the attempt ref it cut
+  from is deleted from the hub while it still holds the recorded sha, and
+  ``meta.build_ref`` is cleared on the task (a ref left behind would start
+  a later attempt from commits already landed; the build floor makes any
+  other ref unreadable). A PR land's worktree and branch go only when this
+  land made them. An identically named directory, volume or ref the
+  journal does not name is left alone, and so is the origin branch the
+  builder pushed — no land creates it. A cleanup step that fails is
+  reported in the summary, not a job failure: the land is real. A launch
+  no longer sweeps the host's OTHER slice stacks (round 7a-2: enumerating
+  siblings and judging them idle is pruning — the land-env-prune lane's
+  job; :func:`_sweep_stacks` stays for that owner). Red (lint ✖, a
   forward-merge conflict, anything non-zero): the
   job fails with the ✖ line, a ``handoff:`` comment tells the next build
   session why, and the todo reopens with ``attempt:<n>`` (run_slice's
@@ -428,6 +415,123 @@ plus no live git in the checkout and no open handle — the reaper's
 keep-on-doubt rule) or waited on briefly then failed retryable
 (``attempt_free``, never the red path; :func:`_clear_index_locks`).
 
+**The landing boundary** (gr8888659). A land runs main's harness, never
+the branch's: :func:`submit` refuses a diff that touches a path on the
+land boundary, ``precis/data/land-boundary.ere`` — the paths the host
+executes, or that configure what it executes, at a land: ``scripts/``,
+``docker/``, Dockerfiles and compose files, ``conftest.py``, the project
+env, ``.venv``, ``*.pth``/``sitecustomize`` and tool configs; FACTORY's
+pretest reads the same file. (A security boundary; ship's ``HARNESS_DIFF``
+is a different, narrower routing rule — which diffs take ``--remote`` —
+and is a subset of it.) —
+(:func:`boundary_hits`, stamped like a deny hit; a verified pin bump's
+``pyproject.toml``/``uv.lock`` is the one content-checked exception,
+:data:`PIN_HARNESS_FILES`) before the first step that executes anything from the tree — the
+checked lane's selector, the quick lane's test step, ship — and every
+launch repeats the rule in the lander's own code (:func:`_harness_gate`),
+whatever the branch's ship would say. A land runs only in a tree the
+lander created at the admitted commit (a PR land never reuses one), and
+that tree must be PRISTINE at submit and at every launch: ``git status
+--porcelain --ignored`` names nothing at all (:func:`_unclean_refusal`) —
+any untracked or ignored path, whatever its name, is in no commit, so no
+review covered it. The boundary list judges tracked changes only.
+
+**The land rules** (round 7, coordinator addendum 7) — the code follows
+them, and a change that breaks one is a security regression:
+
+(i)   ALL LANDER STATE OUTSIDE THE CANDIDATE TREE, never read back from
+      it: the launch log, exit file and records (a run dir under
+      ``ops_root``, :func:`run_slice._launch_attempt_dir`), the verify
+      logs (``<ops>/verify-runs``), the drift helper copy
+      (:func:`_drift_helper_home`), main's harness checkout
+      (``<ops>/land-harness``), the environments (``<ops>/land-envs``),
+      the land-notify journal. Nothing in a tree is launch evidence; a
+      TRACKED file at a path that state used to live at
+      (:data:`LEGACY_LANDER_PATHS`) refuses the land.
+(ii)  A FIXED ENVIRONMENT BY ALLOWLIST for every host process the land
+      starts (:func:`land_env`: named variables, never a prefix family;
+      ``UV_NO_CONFIG=1``, the lander's ``UV_PYTHON``; git with system
+      config off, the lander-written home config only, hooks, fsmonitor,
+      global attributes and replace objects disabled —
+      :data:`~precis.workers.factory_git_mirror.TRUSTED_ARGS`).
+(iii) EXACT FULL-SHA EQUALITY at every launch and retry: the admission
+      (:data:`LAND_START_KEY` — the cut's head, or the PR head recorded at
+      submit) must be on record and HEAD must equal it, at the
+      environment bind (:func:`_bind_land_env`), the PR tree
+      (:func:`_pr_worktree`), every relaunch, the verify probes
+      (:func:`_launch_verify`) and the poll-time selector; a missing
+      admission or an abbreviation refuses.
+(iv)  NO DELETION IN THE LAND PATH (as NARROWED by COORD, round 7a-2):
+      the land path never deletes by name pattern, by age or by
+      enumerating siblings, and never deletes anything it cannot prove it
+      created. It MAY remove what this very land created, identified by
+      an exact path or id recorded in its own journal at creation time
+      (:func:`_journal_add`: its attempt folder, its compose project's
+      volumes, the attempt ref it cut from, a PR worktree and branch it
+      made, its main-probe tree) — that is cleanup of one's own work, not
+      pruning. A failed land's folder, an unfinished folder, old homes,
+      harness checkouts, environments and other lands' stacks are kept;
+      everything periodic or pattern-based belongs to land-env-prune.
+      Resumed state (logs, exit files, the journal, bindings) is read only
+      from the lander's own run dirs, never through a symlink
+      (:func:`_lander_owned`).
+(v)   Every land runs in a tree the lander created (a clone with its own
+      git dir; a PR land's tree is cut by the lander and never reused).
+(vi)  No host-run tool on the candidate tree by default: the selector and
+      the collection count run in the gate container (``scripts/test
+      --select-stdin`` / ``--collect-only``); what still runs on the host
+      is listed with its owning lane in the land-boundary hand-off.
+
+Before each
+of those steps the
+tree's copy is pinned (:func:`_pin_harness`): the tracked harness files
+restored from
+HEAD and proved equal to the land base (the integrated test tree) or to
+HEAD (ship, which forward-merges the base itself), and
+``PRECIS_COMPOSE`` names the pinned compose file explicitly. The test
+step and the verify probes go further: they run main's ``scripts/test``
+from a checkout of its own, written from the launch base into the lander's
+own storage (:func:`_materialize_main_harness`), against the tree through
+``PRECIS_TEST_TREE`` — the tree's copy is used only when the base's
+``scripts/test`` predates that knob. Such a diff
+lands by hand: ``scripts/ship --remote`` for ship's harness list, else a
+reviewed session land. The tree cannot change under the lander: every
+gate launch sets ``PRECIS_TREE_RO=1`` — ``scripts/test`` then mounts the
+tree read-only, ship's bind gate read-only with ``src/`` and ``tests/``
+writable for ruff's fixes (what its warm gate syncs back) — so no test,
+conftest or plugin can rewrite what ship runs host-side next; and after
+the test step the lander proves HEAD, every tracked file and the
+untracked set unchanged (:func:`_tree_drift`) before it runs anything
+from the tree again, refusing the land otherwise. The mount is the
+guard that also holds inside ship's own run, where the lander cannot
+look; the check is the belt for a harness that predates the mount.
+And every land child starts from a scrubbed environment
+(:func:`land_env`): an empty ``HOME`` of its own, no ``SSH_AUTH_SOCK``,
+``GH_CONFIG_DIR``, ``XDG_*``, ``DOCKER_CONFIG`` or ``DOCKER_CONTEXT``,
+``PGPASSFILE=/dev/null``, no system git config and an ssh transport with
+no keys — with uv's cache and interpreters, the docker endpoint and the
+git identity passed by name from the worker's real home
+(:func:`_host_tools_env`). A host that lands must therefore resolve the
+factory token: with none, ship has no credential left to push with and
+the drift helper's ``gh`` reads blind (the land parks). Every host-side
+process that runs branch-tree code — the collect probe, the selector, the
+land-tree venv probe, the test step, the verify probes, ship — starts
+through one door, :func:`run_gate_as`, which refuses a credential-carrying
+env and is where a separate land-run user takes over later
+(``tests/test_land_gate_door.py`` fails on a spawn anywhere else). The
+gate's containers start on ``PRECIS_GATE_DOCKER_HOST`` (main's harness
+exports it over any inherited ``DOCKER_HOST``; :func:`land_env` sets it
+from the resolved endpoint). Nothing touches the tree before the
+refusal: :func:`submit` provisions and probes the land's environment
+only after the deny, boundary and loose-path refusals and the pin — an
+environment OUTSIDE the tree (:func:`_bind_land_env`, one per admitted commit under the
+worker's ops dir, built from the host lockfile), which :func:`run_gate_as`
+names as ``UV_PROJECT_ENVIRONMENT`` for every land child, so no child
+ever uses or makes a ``.venv`` in the tree; and ship runs with
+``PRECIS_SHIP_NO_AUTOFIX=1`` — the landed commit is the reviewed tree
+byte for byte (gr8888664): a gate that would need a ruff fix, or that
+changed the tree, refuses the land instead of amending it.
+
 Guard: ``PRECIS_FACTORY=off`` refuses every submit. Git, launch, docker
 and process probes go through module-level seams (:func:`_git`,
 :func:`_launch`, :func:`_process_alive`, :func:`_pending_gates`,
@@ -437,15 +541,20 @@ git, docker or SQL.
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
+import uuid
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
@@ -483,6 +592,7 @@ from precis.workers import admission, compute_launch, release_test_fixes
 from precis.workers import capability_probe as _capability_probe
 from precis.workers import factory_git as _factory_git
 from precis.workers import factory_git_mirror as _factory_git_mirror
+from precis.workers import land_git as _land_git
 from precis.workers import slice_stacks as _slice_stacks
 from precis.workers.job_types import JobTypeSpec, Reconcile, _slice_ws
 from precis.workers.job_types import run_slice as _rs
@@ -603,6 +713,48 @@ def shared_write_hits(paths: Iterable[str]) -> list[str]:
     return sorted({p for p in paths if p.lower() in _SHARED_WRITE_LOWER})
 
 
+#: The land boundary (gr8888659): a security boundary — POSIX extended
+#: regexes, one per line, in ``precis/data/land-boundary.ere`` — of the
+#: paths the host executes, or that configure what it executes, when a
+#: land runs (not ship's ``HARNESS_DIFF`` routing rule, a subset of it):
+#: ``scripts/``,
+#: ``docker/``, any Dockerfile or compose file, ``conftest.py``,
+#: ``pyproject.toml``/``uv.lock`` and the other tool configs. A land runs
+#: main's copy of these and never the branch's: a diff touching one is
+#: refused before any step executes branch code (:func:`boundary_hits`),
+#: and the tree's copy is reset to the committed bytes around every step
+#: that runs it (:func:`_pin_harness`). FACTORY's pretest reads the same
+#: file; the copy read here is the worker's own (main's, as deployed),
+#: never the branch's.
+LAND_BOUNDARY_LIST = Path(__file__).resolve().parents[2] / "data" / "land-boundary.ere"
+
+#: The harness directories :func:`_pin_harness` cleans of untracked and
+#: ignored files wholesale (the rest of the list is single files).
+HARNESS_DIRS: tuple[str, ...] = ("scripts", "docker")
+
+
+def boundary_patterns() -> tuple[re.Pattern[str], ...]:
+    """:data:`LAND_BOUNDARY_LIST`'s patterns, compiled case-insensitively (the
+    slice hosts' filesystems fold case). An unreadable list raises: the
+    rule fails closed, never empty."""
+    lines = LAND_BOUNDARY_LIST.read_text(encoding="utf-8").splitlines()
+    pats = tuple(
+        re.compile(ln.strip(), re.IGNORECASE)
+        for ln in lines
+        if ln.strip() and not ln.lstrip().startswith("#")
+    )
+    if not pats:
+        raise RuntimeError(f"{LAND_BOUNDARY_LIST} names no pattern")
+    return pats
+
+
+def boundary_hits(paths: Iterable[str]) -> list[str]:
+    """The ``paths`` that cross the land boundary — any match of
+    :func:`boundary_patterns` (a ``re.search``, as ``grep -E`` matches)."""
+    pats = boundary_patterns()
+    return sorted({p for p in paths if any(r.search(p.strip("/")) for r in pats)})
+
+
 #: ``--checked`` earns its gate only when the impacted-tests selection's
 #: answer IS a spot check: at most this many COLLECTED pytest items
 #: (gr599427, comment 2's numbers). td602151: the td601534 code counted
@@ -627,18 +779,21 @@ _COLLECTED_RE = re.compile(r"(\d+)(?:/\d+)? tests? collected")
 
 def _collected_count(tree: Path, targets: list[str], timeout_s: float) -> int | None:
     """Items the checked gate would run for ``targets`` — the
-    ``uv run pytest --collect-only -q -m 'not slow'`` count in ``tree``
-    (the selector's ``uv run`` already synced the project env; ``-m
-    'not slow'`` is the checked lane's own filter). ``None`` — collect
-    errors (a target importing an extra the host venv lacks), fails or
-    outruns ``timeout_s`` — counts as unbounded: the caller lands
-    ``--quick``."""
+    ``pytest --collect-only -q -m 'not slow'`` count for ``tree``, run IN
+    THE GATE CONTAINER through the harness's ``scripts/test --collect-only``
+    (rule vi, round 7: collection imports the branch's tests and src/, so
+    it never runs on the host; the tree is mounted read-only, no
+    credential). ``None`` — collect errors, fails or outruns ``timeout_s``
+    — counts as unbounded: the caller lands ``--quick``. Only a verified
+    main harness checkout runs it (round 7a-2 d4)."""
+    if _harness_home(tree) is None:
+        return None
+    script, harness_env = _test_harness(tree)
     try:
-        cp = subprocess.run(
+        cp = run_gate_as(
+            "run",
             [
-                "uv",
-                "run",
-                "pytest",
+                str(script),
                 "--collect-only",
                 "-q",
                 "-m",
@@ -646,9 +801,7 @@ def _collected_count(tree: Path, targets: list[str], timeout_s: float) -> int | 
                 *targets,
             ],
             cwd=str(tree),
-            # Collect imports the branch's conftest — host-side branch
-            # code, so the scrubbed env with no credential (gr659929).
-            env={**land_env(), "UV_PYTHON": ship_python()},
+            env=_container_probe_env(tree, harness_env),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -663,7 +816,23 @@ def _collected_count(tree: Path, targets: list[str], timeout_s: float) -> int | 
     return int(counts[-1]) if counts else None
 
 
-def spot_selection(tree: Path) -> bool:
+def _container_probe_env(tree: Path, harness_env: dict[str, str]) -> dict[str, str]:
+    """The env of a ``scripts/test`` probe the lander starts for ``tree``
+    (the selector, the collection count): the scrubbed land env (no
+    credential, gr659929), the host's gate slots, and the tree mounted
+    read-only into the container."""
+    return {
+        **land_env(),
+        **_host_state_env(tree),
+        "UV_PYTHON": ship_python(),
+        "PRECIS_TEST_NPROC": test_nproc(),
+        "PRECIS_GATE_SLOTS": land_gate_slots(),
+        **harness_env,
+        "PRECIS_TREE_RO": "1",
+    }
+
+
+def spot_selection(tree: Path, admitted: str | None = None) -> bool:
     """True when the checked gate for this diff is a small spot check,
     decided inside :data:`SPOT_SELECTION_TIMEOUT_S` for both probes:
     the selector answers non-FULL with at least one target AND a real
@@ -676,7 +845,7 @@ def spot_selection(tree: Path) -> bool:
     failed/slow probe, or a wider count — lands ``--quick`` and GitHub
     CI is the gate (gr599427)."""
     budget = time.monotonic() + SPOT_SELECTION_TIMEOUT_S
-    out = _selector_stdout(tree, SPOT_SELECTION_TIMEOUT_S)
+    out = _selector_stdout(tree, SPOT_SELECTION_TIMEOUT_S, admitted=admitted)
     if out is None:
         return False
     lines = [ln for ln in out.splitlines() if ln.strip()]
@@ -975,6 +1144,13 @@ def index_lock_wait_s() -> float:
         return INDEX_LOCK_WAIT_S
 
 
+def land_compose(tree: Path) -> Path:
+    """The compose file a land's gate runs (gr8888659): the tree's pinned
+    ``docker/dev/compose.yaml`` (:func:`_pin_harness`), set explicitly as
+    ``PRECIS_COMPOSE`` so an inherited override cannot swap it."""
+    return tree / "docker" / "dev" / "compose.yaml"
+
+
 def ship_bin(tree: Path) -> str:
     """``PRECIS_SHIP_BIN`` (the test seam), else the worktree's own
     ``scripts/ship``."""
@@ -1041,9 +1217,16 @@ def land_gate_slots() -> str:
 #: inherited fd. The gate children — the verify ``scripts/test``, the
 #: selector and the collect probe, all of which run branch code on the
 #: host — get the bare list.
+#:
+#: gr8888659: the list held ``HOME``, ``SSH_AUTH_SOCK`` and
+#: ``GH_CONFIG_DIR`` — the scrub removed credential env NAMES, while every
+#: credential FILE under the lander's home (the gh login, ssh keys and
+#: agent, ``~/.pgpass``, ``~/.secrets/pw``) stayed one lookup away. They
+#: are gone: :func:`land_env` gives each child an empty home of its own
+#: and passes, by name, only what the steps need from the real one
+#: (:func:`_host_tools_env`).
 LAND_ENV_NAMES: tuple[str, ...] = (
     "PATH",
-    "HOME",
     "USER",
     "LOGNAME",
     "SHELL",
@@ -1051,14 +1234,12 @@ LAND_ENV_NAMES: tuple[str, ...] = (
     "LANG",
     "TMPDIR",
     "TZ",
-    # A socket path, not the keys; colima/ssh-backed docker may want it.
-    "SSH_AUTH_SOCK",
     # The docker endpoint on the slice host (colima/OrbStack unix socket,
-    # or a tcp endpoint the unit pins) and gh's config-home override.
+    # or a tcp endpoint the unit pins); resolved from the CLI's current
+    # context when the unit sets none (:func:`_host_tools_env`).
     "DOCKER_HOST",
-    "GH_CONFIG_DIR",
     # The squash commit's identity when the unit env carries it (else the
-    # checkout's git config answers).
+    # worker's own git config answers, by name: :func:`_host_tools_env`).
     "GIT_AUTHOR_NAME",
     "GIT_AUTHOR_EMAIL",
     "GIT_COMMITTER_NAME",
@@ -1069,21 +1250,53 @@ LAND_ENV_NAMES: tuple[str, ...] = (
     "GIT_NETWORK_SHELL_TIMEOUT",
 )
 
-#: Prefixes inherited as a class, subject to :data:`_LAND_ENV_SECRET_RE`:
-#: the ship/test/gate/land knob families (every ``PRECIS_SHIP_*``,
-#: ``PRECIS_GATE_*``, ``PRECIS_TEST_*``, ``PRECIS_QLAND_*``,
-#: ``PRECIS_LAND_*`` override an operator set on the unit keeps working),
-#: the locale and XDG dirs, uv's cache/offline knobs, and the
-#: docker/compose/colima tunables. ``GH_*`` is deliberately not a prefix —
-#: ``GH_TOKEN`` enters only through the credential wiring.
-_LAND_ENV_PREFIXES: tuple[str, ...] = (
-    "PRECIS_",
-    "LC_",
-    "XDG_",
-    "UV_",
-    "DOCKER_",
-    "COMPOSE_",
-    "COLIMA_",
+#: Rule (ii), round 7 — a FIXED ENVIRONMENT BY ALLOWLIST: the knobs a
+#: land child inherits are NAMED, never a prefix family (a ``UV_*`` prefix
+#: let ``UV_CONFIG_FILE`` through, overriding ``UV_NO_CONFIG``; a
+#: ``COMPOSE_*`` one ``COMPOSE_ENV_FILES``; a ``PRECIS_*`` one the command
+#: seams). An operator override not named here does not reach a land
+#: child. Still subject to :data:`_LAND_ENV_SECRET_RE`.
+LAND_ENV_KNOBS: tuple[str, ...] = (
+    "LC_ALL",
+    "LC_CTYPE",
+    "UV_CACHE_DIR",
+    "UV_OFFLINE",
+    "UV_PYTHON_INSTALL_DIR",
+    "COLIMA_HOME",
+    "COLIMA_PROFILE",
+    "PRECIS_GATE_DOCKER_HOST",
+    "PRECIS_GATE_SLOTS",
+    "PRECIS_TEST_NPROC",
+    "PRECIS_SHIP_VERBOSE",
+    "PRECIS_DOCKER_DISK_CHECK",
+    "PRECIS_ROUND_STATE_ROOT",
+    "PRECIS_SLICE_OPS_DIR",
+)
+
+#: Prefix-inherited names that point a child at the host user's own
+#: stores (gr8888659): the docker CLI's config dir (registry logins, a
+#: credential helper) and context name — :func:`land_env` writes a config
+#: of its own and resolves the endpoint into ``DOCKER_HOST`` instead.
+_LAND_ENV_DROPPED: frozenset[str] = frozenset(
+    {
+        "DOCKER_CONFIG",
+        "DOCKER_CONTEXT",
+        # review should-fix 9: a host ``bash -c`` seam (ship's test gate),
+        # a container env forwarder and the tree-under-test pointer are the
+        # lander's to set per launch, never an inherited unit value.
+        "PRECIS_SHIP_TEST_GATE_CMD",
+        "PRECIS_TEST_PASSENV",
+        "PRECIS_TEST_TREE",
+    }
+)
+
+#: ``GIT_SSH_COMMAND`` for every land child (gr8888659): ssh reads keys
+#: from the passwd home whatever ``HOME`` says, so the transport itself is
+#: told to use none — no config file, no agent, no default identity
+#: (naming ``/dev/null`` suppresses the defaults) and no prompt.
+LAND_SSH_COMMAND = (
+    "ssh -F /dev/null -o IdentityAgent=none -o IdentitiesOnly=yes "
+    "-o IdentityFile=/dev/null -o BatchMode=yes"
 )
 
 #: A name matching this is a credential, never a knob — dropped from the
@@ -1144,10 +1357,156 @@ def _with_ceiling(env: dict[str, str], *extra: Path) -> dict[str, str]:
     return env
 
 
+def _host_probe(argv: list[str]) -> str | None:
+    """``argv``'s stripped stdout under the WORKER's own environment (its
+    real home: this is the lander reading its host's setup, never a land
+    child), or ``None`` on any failure. ``Popen`` rather than ``run``, with
+    a 10 s bound (killed past it); the seam tests replace. Only the two
+    probes it exists for run — ``git config``/``git …`` and ``docker context
+    inspect`` — each from a literal argv head (the launch-admission
+    ratchet's probe rule)."""
+    opts: dict[str, Any] = {
+        "cwd": "/",
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.DEVNULL,
+        "text": True,
+        "encoding": "utf-8",
+    }
+    try:
+        if argv[:1] == ["git"]:
+            proc = subprocess.Popen(["git", *argv[1:]], **opts)
+        elif argv[:3] == ["docker", "context", "inspect"]:
+            proc = subprocess.Popen(["docker", "context", "inspect", *argv[3:]], **opts)
+        else:
+            return None
+    except (OSError, ValueError):
+        return None
+    try:
+        out, _ = proc.communicate(timeout=10)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        proc.kill()
+        try:
+            proc.communicate(timeout=5)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
+        return None
+    if proc.returncode != 0 or not isinstance(out, str):
+        return None
+    return out.strip() or None
+
+
+#: What :func:`_host_tools_env` resolved, per worker-env shape (the names
+#: that decide the answer), so the probes run once per process.
+_HOST_FACTS: dict[tuple[str, ...], dict[str, str]] = {}
+
+
+def _host_tools_env() -> dict[str, str]:
+    """What land children need from the worker's real home, by name
+    (gr8888659) — resolved here, before :func:`land_env` swaps ``HOME``:
+
+    * ``UV_CACHE_DIR`` — uv's warm cache (``$XDG_CACHE_HOME/uv``, else
+      ``~/.cache/uv``): without it every land re-downloads the world into
+      an empty home.
+    * ``UV_PYTHON_INSTALL_DIR`` — uv's managed interpreters, when the
+      worker has some, so ``UV_PYTHON`` still resolves offline.
+    * ``DOCKER_HOST`` — the docker CLI's current-context endpoint, when the
+      unit pins none: the context store lives in the real
+      ``~/.docker``, which a land child no longer sees.
+    * ``GIT_AUTHOR_*``/``GIT_COMMITTER_*`` — the worker's git identity from
+      its global/system config, which the empty home and
+      ``GIT_CONFIG_NOSYSTEM`` hide from ship's squash commit.
+
+    A name the worker env already sets is left to :func:`land_env`'s
+    inheritance; a probe that fails sets nothing."""
+    env = os.environ
+    key = tuple(
+        env.get(k, "")
+        for k in (
+            "HOME",
+            "XDG_CACHE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_NOSYSTEM",
+            "DOCKER_CONFIG",
+            "DOCKER_CONTEXT",
+            "PATH",
+        )
+    )
+    cached = _HOST_FACTS.get(key)
+    if cached is not None:
+        return dict(cached)
+    home = Path.home()
+    facts: dict[str, str] = {
+        "UV_CACHE_DIR": str(Path(env.get("XDG_CACHE_HOME") or home / ".cache") / "uv")
+    }
+    pythons = Path(env.get("XDG_DATA_HOME") or home / ".local" / "share") / "uv"
+    if (pythons / "python").is_dir():
+        facts["UV_PYTHON_INSTALL_DIR"] = str(pythons / "python")
+    if not env.get("DOCKER_HOST"):
+        endpoint = _host_probe(
+            ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]
+        )
+        if endpoint and "://" in endpoint and "\n" not in endpoint:
+            facts["DOCKER_HOST"] = endpoint
+    # The git identity is not an env name (review blocker 4: GIT_AUTHOR_*
+    # would override a caller's ``-c user.*``, repo_land's squash author):
+    # :func:`_fresh_land_home` writes it into the child's own .gitconfig.
+    for field in ("user.name", "user.email"):
+        value = _host_probe(["git", "config", "--get", field])
+        if value and not set(value) & set('\n"\\'):
+            facts[f"\0{field}"] = value
+    _HOST_FACTS[key] = facts
+    return dict(facts)
+
+
+def _fresh_land_home(identity: dict[str, str] | None = None) -> Path:
+    """A new, empty home for one land child (gr8888659): a ``home-*``
+    directory under a per-user ``0700`` parent in the temp dir (refused and
+    replaced by the bare temp dir when that parent is not this user's
+    directory), with a docker config of its own — only the host's CLI
+    plugin dir (``docker compose``), no registry login, no credential
+    helper, no context store."""
+    base = Path(tempfile.gettempdir())
+    parent = base / f"precis-land-homes-{os.getuid()}"
+    try:
+        parent.mkdir(mode=0o700, exist_ok=True)
+        st = parent.lstat()
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            raise OSError(f"{parent} is not this user's directory")
+        parent.chmod(0o700)
+        # rule (iv), round 7: no deletion in the land path — old homes are
+        # the land-env-prune lane's to remove, never this lander's
+    except OSError:
+        parent = base
+    home = Path(tempfile.mkdtemp(prefix="home-", dir=parent))
+    real_config = Path(os.environ.get("DOCKER_CONFIG") or Path.home() / ".docker")
+    plugins = real_config / "cli-plugins"
+    docker = home / ".docker"
+    docker.mkdir(mode=0o700)
+    if identity:
+        # Only the worker's git identity: no helper, no url rewrite, no
+        # include — git var and ship's squash commit read it; the lander's
+        # own git runs with GIT_CONFIG_GLOBAL=/dev/null and ignores it.
+        lines = ["[user]\n"] + [
+            f'\t{field.split(".", 1)[1]} = "{value}"\n'
+            for field, value in sorted(identity.items())
+        ]
+        (home / ".gitconfig").write_text("".join(lines), encoding="utf-8")
+    (docker / "config.json").write_text(
+        json.dumps({"cliPluginsExtraDirs": [str(plugins)] if plugins.is_dir() else []}),
+        encoding="utf-8",
+    )
+    return home
+
+
 def land_env() -> dict[str, str]:
-    """The scrubbed environment every land-spawned child starts from:
-    :data:`LAND_ENV_NAMES` plus the :data:`_LAND_ENV_PREFIXES` names that
-    are not credential-shaped. Callers add the factory credential on top:
+    """The fixed environment every land-spawned child starts from (rule
+    ii, round 7: by allowlist): :data:`LAND_ENV_NAMES` plus the named
+    :data:`LAND_ENV_KNOBS` that are not credential-shaped, with
+    ``UV_NO_CONFIG=1`` (uv reads no ``uv.toml`` — the tree's, a parent's
+    or the user's) and git's system and global config off. Callers add the factory credential on top:
     :func:`precis.workers.factory_git.git_auth_env` for the lander's own
     fetch/push/gh launches (trusted code). Ship gets no credential: its
     origin is the lander's local mirror
@@ -1168,19 +1527,73 @@ def land_env() -> dict[str, str]:
     same rule ``slice_env`` gives the session itself). ``GIT_CEILING_DIRECTORIES``
     names the host checkout's worktrees directory (:func:`_with_ceiling`), so
     a land folder that lost its ``.git`` is an error for ship and everything
-    under it, never the host checkout above (gr742505)."""
+    under it, never the host checkout above (gr742505).
+
+    gr8888659 — no credential reachable through the environment or a
+    home-relative lookup: ``HOME`` is a fresh empty directory per call
+    (:func:`_fresh_land_home`), ``SSH_AUTH_SOCK``, ``GH_CONFIG_DIR``,
+    ``XDG_*``, ``DOCKER_CONFIG`` and ``DOCKER_CONTEXT`` are not passed,
+    ``PGPASSFILE=/dev/null`` (libpq and the vault's own fallback),
+    ``GIT_CONFIG_NOSYSTEM=1`` (a system credential helper such as the
+    macOS keychain's) and :data:`LAND_SSH_COMMAND` (ssh's keys live in
+    the passwd home, not ``$HOME``). The file-layer secret fallback
+    (``~/.secrets/pw``) resolves under the empty home. What the steps
+    still need from the real home is passed by name
+    (:func:`_host_tools_env`: uv's cache and interpreters, the docker
+    endpoint, the git identity). A same-user process can still open a
+    file by absolute path; this closes the default lookups, and the
+    branch's code no longer runs host-side in a quick land at all."""
     env = {k: os.environ[k] for k in LAND_ENV_NAMES if os.environ.get(k)}
-    for name, value in os.environ.items():
+    for name in LAND_ENV_KNOBS:
+        value = os.environ.get(name)
         if (
-            name not in env
-            and name.startswith(_LAND_ENV_PREFIXES)
+            value
+            and name not in env
+            and name not in _LAND_ENV_DROPPED
             and not _LAND_ENV_SECRET_RE.search(name)
         ):
             env[name] = value
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    env["UV_NO_CONFIG"] = "1"
     patched = _rs.path_with_user_uv(env.get("PATH"))
     if patched != (env.get("PATH") or os.defpath):
         env["PATH"] = patched
+    # round 7a-2 (d): a FIXED PATH — absolute, existing directories only; an
+    # empty or ``.`` entry (the cwd: the candidate tree) never resolves a
+    # tool a land child starts by name
+    env["PATH"] = _land_git.fixed_path(env.get("PATH"))
+    facts = _host_tools_env()
+    identity = {k[1:]: v for k, v in facts.items() if k.startswith("\0")}
+    for name, value in facts.items():
+        if not name.startswith("\0"):
+            env.setdefault(name, value)
+    # The gate's daemon by its own name (addendum 2): main's harness starts
+    # the gate's containers on PRECIS_GATE_DOCKER_HOST, never on whatever
+    # DOCKER_HOST a child inherits. An operator's own value wins, and then
+    # every land child talks to that daemon (review should-fix 9).
+    if env.get("PRECIS_GATE_DOCKER_HOST"):
+        env["DOCKER_HOST"] = env["PRECIS_GATE_DOCKER_HOST"]
+    elif env.get("DOCKER_HOST"):
+        env["PRECIS_GATE_DOCKER_HOST"] = env["DOCKER_HOST"]
+    home = _fresh_land_home(identity)
+    env.update(
+        HOME=str(home),
+        DOCKER_CONFIG=str(home / ".docker"),
+        PGPASSFILE=os.devnull,
+        GIT_SSH_COMMAND=LAND_SSH_COMMAND,
+        # review blocker 5: with no credential helper left, git must fail
+        # at once on an unauthenticated remote, never prompt on a tty
+        GIT_TERMINAL_PROMPT="0",
+        GCM_INTERACTIVE="never",
+    )
+    # rule (ii), round 7a-2: the ONE hardened git env (no system or global
+    # config, no hooks/fsmonitor/attributes/ext transport); the git
+    # identity rides it as command-scope config, which a caller's own
+    # ``-c user.*`` still overrides (review blocker 4)
+    env = _land_git.harden_env(env, extra=tuple(sorted(identity.items())))
+    # round 7a-2 H4: ship's scrub-env reads THE LANDER'S trusted copy of the
+    # git hardening list (this worker's own package), never the candidate's
+    env["PRECIS_LAND_GIT_CONFIG"] = str(_land_git.LAND_GIT_CONFIG_FILE)
     return _with_ceiling(env)
 
 
@@ -1262,6 +1675,130 @@ def _launch(
     )
 
 
+#: Env names a gate child must never carry (gr8888659): the credential
+#: names and the host user's credential stores. :func:`land_env` never
+#: passes them; :func:`run_gate_as` refuses a launch that would.
+_GATE_ENV_FORBIDDEN: frozenset[str] = frozenset(
+    {
+        "PRECIS_FACTORY_GIT_TOKEN",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "PRECIS_DATABASE_URL",
+        "PRECIS_MCP_TOKEN",
+        "SSH_AUTH_SOCK",
+        "GH_CONFIG_DIR",
+    }
+)
+
+
+#: Command-scope git config names (the mirror's url rewrite) are not
+#: secrets though ``_KEY`` matches them.
+_GIT_CONFIG_SCOPE_RE = re.compile(r"GIT_CONFIG_(?:KEY|VALUE)_\d+|GIT_CONFIG_COUNT")
+
+
+def _worker_homes() -> set[str]:
+    """The worker's own home, as ``HOME`` names it and as the passwd
+    entry has it (what ssh and an empty ``HOME`` fall back to), resolved."""
+    import pwd
+
+    homes = {os.environ.get("HOME") or ""}
+    try:
+        homes.add(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        pass
+    return {os.path.realpath(h) for h in homes if h}
+
+
+def _gate_env_refusal(env: dict[str, str]) -> str | None:
+    """Why ``env`` may not reach a gate child, else ``None``."""
+    bad = sorted(
+        name
+        for name in env
+        if name in _GATE_ENV_FORBIDDEN
+        or name
+        in ("DOCKER_CONTEXT", "PRECIS_SHIP_TEST_GATE_CMD", "PRECIS_TEST_PASSENV")
+        or name.startswith("XDG_")
+        or (
+            _LAND_ENV_SECRET_RE.search(name)
+            and not _GIT_CONFIG_SCOPE_RE.fullmatch(name)
+        )
+    )
+    if bad:
+        return f"gate env carries {', '.join(bad)}"
+    home = env.get("HOME") or ""
+    if not home:
+        return "gate env names no HOME (an empty one falls back to the worker's)"
+    if os.path.realpath(home) in _worker_homes():
+        return "gate env carries the worker's own HOME"
+    return None
+
+
+def run_gate_as(
+    how: str,
+    argv: list[str],
+    *,
+    cwd: Path | str,
+    env: dict[str, str],
+    timeout: float | None = None,
+    venv: Path | None = None,
+    **kw: Any,
+) -> Any:
+    """THE door for every host-side process that executes branch-tree code,
+    or main's harness against the branch tree (gr8888659, addendum 2): the
+    checked lane's collect probe and selector, the land-tree venv probe,
+    the test step, the verify probes and ship. ``how`` is ``"run"``
+    (:func:`subprocess.run`), ``"popen"`` (:class:`subprocess.Popen`) or
+    ``"launch"`` (the detached :func:`_launch`); ``kw`` goes to that call.
+
+    Today it runs the child as the worker's own user, under ``env`` — which
+    must be a :func:`land_env` derivative: a credential name or the
+    worker's real ``HOME`` refuses the launch (``RuntimeError``). It is the
+    one place a later land-run user or socket-activated runner takes over
+    (a configuration change, not a rewrite), and
+    ``tests/test_land_boundary.py`` fails when land_slice spawns such a
+    process anywhere else. Until then the same-user reads the land-run
+    user removes remain: the worker's environment and memory, and files
+    under the worker's home opened by absolute path."""
+    why = _gate_env_refusal(env)
+    if why is not None:
+        raise RuntimeError(f"{why}; refusing the launch")
+    # Round 5 (addendum 5): every land child's Python environment is the
+    # lander's, outside the tree — uv never looks for a ``.venv`` in it —
+    # and no child writes bytecode into the tree.
+    bound = venv or _bound_env_for(Path(cwd))
+    if bound is None:
+        raise RuntimeError("no land environment is bound; refusing the launch")
+    root = land_envs_root().resolve()
+    if not bound.is_absolute() or root not in bound.resolve().parents:
+        raise RuntimeError(
+            f"the land environment {bound} is not under {root}; refusing the launch"
+        )
+    # round 7: a land's environment launches nothing until its sync
+    # finished (the ready marker for its sha); a verify probe's own
+    # ``probe-*`` directory is never provisioned (its children are in
+    # containers)
+    if not bound.name.startswith("probe-") and not _ready(
+        bound, bound.name.split(".", 1)[0]
+    ):
+        raise RuntimeError(
+            f"the land environment {bound} never finished its sync; refusing the launch"
+        )
+    env = {
+        **env,
+        "UV_PROJECT_ENVIRONMENT": str(bound),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    if how == "run":
+        if timeout is None:
+            raise ValueError("run_gate_as: a 'run' needs a timeout")
+        return subprocess.run(argv, cwd=cwd, env=env, timeout=timeout, **kw)
+    if how == "popen":
+        return subprocess.Popen(argv, cwd=cwd, env=env, **kw)
+    if how == "launch":
+        return _launch(argv, cwd=Path(cwd), env=env, **kw)
+    raise ValueError(f"run_gate_as: unknown mode {how!r}")
+
+
 def _process_alive(pid: int) -> bool:
     return _rs._process_alive(pid)
 
@@ -1293,10 +1830,19 @@ def _now() -> datetime:
 
 
 def _gh(args: list[str]) -> subprocess.CompletedProcess[str]:
-    """Run ``gh <args>`` (the PR close); never raises on a non-zero exit."""
+    """Run ``gh <args>`` (the PR close); never raises on a non-zero exit.
+    Round 7a-2 (g, d): under :func:`land_env` plus the factory credential
+    wiring — never the worker's ambient environment — with gh by its
+    absolute path on the fixed PATH and the lander's ops dir as cwd."""
+    env = _factory_git.git_auth_env(base=land_env())
+    gh = os.environ.get("PRECIS_GH_BIN") or _land_git.trusted_exe("gh", env["PATH"])
+    if not gh or not os.path.isabs(gh):
+        return subprocess.CompletedProcess(
+            ["gh", *args], 127, stdout="", stderr="gh not found on the fixed PATH"
+        )
     from precis.workers.job_types import pr_action
 
-    return pr_action._gh(args)
+    return pr_action._gh(args, env=env, cwd=str(_rs.ops_root()), exe=gh)
 
 
 def _pending_gates(store: Any, plan_tag: str, todo_id: int) -> list[tuple[int, bool]]:
@@ -1603,22 +2149,39 @@ def outside_diff_ids(tree: Path, ids: list[str]) -> list[str]:
     return [i for i in ids if i.split("::", 1)[0] not in changed]
 
 
-def _selector_stdout(tree: Path, timeout_s: float) -> str | None:
-    """``scripts/impacted-tests --stdin``'s stdout on the branch diff —
-    ``None`` when the diff or the selector cannot be read (missing
-    script, non-zero exit, timeout, invalid UTF-8)."""
+def _selector_stdout(
+    tree: Path, timeout_s: float, *, admitted: str | None
+) -> str | None:
+    """``scripts/impacted-tests --stdin``'s stdout on the branch diff, run
+    IN THE GATE CONTAINER (rule vi, round 7: the selector imports the
+    branch's src/, so it never runs on the host) through the harness's
+    ``scripts/test --select-stdin`` — ``None`` when the diff or the
+    selector cannot be read (no selector mode in the harness, non-zero
+    exit, timeout, invalid UTF-8) — and, rule (iii), when the tree's HEAD
+    is not EXACTLY ``admitted`` (a missing admission included)."""
+    want = (admitted or "").strip().lower()
+    if not _SHA.fullmatch(want) or _head_of(tree).lower() != want:
+        return None
+    # round 7a-2 (d4): only a VERIFIED main harness checkout runs it (bound
+    # in memory or on disk, its ready marker checked) — never the
+    # candidate's own scripts/test, whatever a restart forgot
+    if _harness_home(tree) is None:
+        return None
     diff = _git(["diff", "--name-only", "origin/main...HEAD"], tree)
-    sel = tree / "scripts" / "impacted-tests"
-    if diff.returncode != 0 or not sel.is_file():
+    script, harness_env = _test_harness(tree)
+    if (
+        diff.returncode != 0
+        or not script.is_file()
+        or "--select-stdin" not in script.read_text(encoding="utf-8", errors="replace")
+    ):
         return None
     try:
-        cp = subprocess.run(
-            [str(sel), "--stdin"],
+        cp = run_gate_as(
+            "run",
+            [str(script), "--select-stdin"],
             input=diff.stdout,
             cwd=str(tree),
-            # The slice tree's selector — host-side, so the scrubbed env
-            # with no credential (gr659929).
-            env={**land_env(), "UV_PYTHON": ship_python()},
+            env=_container_probe_env(tree, harness_env),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1659,9 +2222,10 @@ def _bounded_test_targets(raw: object) -> list[str] | None:
     return targets
 
 
-def _checked_selection_full(tree: Path) -> bool | None:
-    """Read the legacy selector fallback for a checked run without a receipt."""
-    out = _selector_stdout(tree, 120)
+def _checked_selection_full(tree: Path, admitted: str | None) -> bool | None:
+    """Read the legacy selector fallback for a checked run without a receipt
+    (``None`` — unreadable, or HEAD is not the admitted commit)."""
+    out = _selector_stdout(tree, 120, admitted=admitted)
     if out is None:
         return None
     return out.strip() == "FULL"
@@ -2629,7 +3193,13 @@ def _land_floor(tree: Path) -> int | None:
     return parsed[1]
 
 
-def _cleanup(tree: Path, branch: str, todo_id: int = 0, store: Any = None) -> list[str]:
+def _cleanup(
+    tree: Path,
+    branch: str,
+    todo_id: int = 0,
+    store: Any = None,
+    journal: Path | None = None,
+) -> list[str]:
     """After a land: remove the folder, the attempt refs and the origin
     branch (when pushed). One note per step; failures are reported, not
     raised.
@@ -2647,9 +3217,18 @@ def _cleanup(tree: Path, branch: str, todo_id: int = 0, store: Any = None) -> li
     crash between the record and this cleanup is covered. That write comes
     before the refs are deleted, and they are kept when it fails. A linked worktree
     (a PR land, a land minted before
-    gr741695) is removed as before, with its stack and its branch. Either
-    way a legacy ``refs/factory/slice/<id>`` / ``refs/heads/slice/<id>`` on
-    GitHub is deleted as before."""
+    gr741695) is removed with its stack and its branch only when this land
+    made them. The origin branch (``refs/factory/slice/<id>`` /
+    ``refs/heads/slice/<id>`` on GitHub) is never deleted by a land.
+
+    Rule (iv) NARROWED (round 7a-2): every removal here is of something
+    THIS land recorded creating, by exact path or id, in its own journal
+    (:func:`_journal_add`) — its folder and compose project, the exact
+    attempt ref (at the sha) it cut from, a PR worktree and branch it made.
+    Anything not in the journal — an identically named directory, volume
+    or ref — is left alone (the land-env-prune lane's to judge), and the
+    origin branch, which the builder pushed and no land creates, is never
+    deleted here."""
     notes: list[str] = []
     try:
         root = _rs.slice_root()
@@ -2657,17 +3236,26 @@ def _cleanup(tree: Path, branch: str, todo_id: int = 0, store: Any = None) -> li
         return [f"cleanup skipped: {exc}"]
 
     if _land_clone(tree):
-        drop_notes: list[str] = []
-        try:
-            gone = _slice_ws.drop(tree, notes=drop_notes)
-        except Exception as exc:  # the land is real; a note, not a failure
+        if not (
+            _journal_has(journal, "folder", str(tree))
+            and _journal_has(journal, "compose", _slice_stacks.project_for_tree(tree))
+        ):
+            notes.append(
+                f"folder drop: skipped ({tree.name} is not in this land's journal)"
+            )
             gone = False
-            drop_notes.append(f"{type(exc).__name__}: {exc}")
-        notes.append(
-            "folder drop: ok"
-            if gone
-            else f"folder drop: FAILED ({'; '.join(drop_notes)[:200]})"
-        )
+        else:
+            drop_notes: list[str] = []
+            try:
+                gone = _slice_ws.drop(tree, notes=drop_notes)
+            except Exception as exc:  # the land is real; a note, not a failure
+                gone = False
+                drop_notes.append(f"{type(exc).__name__}: {exc}")
+            notes.append(
+                "folder drop: ok"
+                if gone
+                else f"folder drop: FAILED ({'; '.join(drop_notes)[:200]})"
+            )
         if todo_id > 0:
             # The stamp first, and the delete only when it took (repo_land's
             # rule): refs deleted under a ``build_ref`` that still names
@@ -2690,16 +3278,11 @@ def _cleanup(tree: Path, branch: str, todo_id: int = 0, store: Any = None) -> li
                 except Exception as exc:
                     notes.append(f"meta.{BUILD_REF_KEY}: clear FAILED ({exc})")
             if stamped:
-                try:
-                    notes.append(
-                        _slice_ws.delete_builds(_slice_ws.hub_path(root), todo_id)
-                    )
-                except Exception as exc:
-                    notes.append(f"attempt refs: delete FAILED ({exc})")
+                notes.extend(_delete_journaled_refs(journal, root))
             else:
                 notes.append("attempt refs kept: the task's meta could not be stamped")
         _unlink_land_lock(tree, todo_id)
-        notes.extend(_delete_remote_branch(root, branch))
+        notes.append("origin branch: left (not created by this land)")
         return notes
 
     def step(label: str, args: list[str]) -> bool:
@@ -2718,7 +3301,9 @@ def _cleanup(tree: Path, branch: str, todo_id: int = 0, store: Any = None) -> li
     # designed skip — evict_project would refuse it anyway, and a FAILED
     # note misreads that as docker trouble.
     project = _slice_stacks.project_for_tree(tree)
-    if not project.startswith(_slice_stacks.SLICE_PREFIX):
+    if not _journal_has(journal, "compose", project):
+        notes.append(f"compose down: skipped ({project} is not in this land's journal)")
+    elif not project.startswith(_slice_stacks.SLICE_PREFIX):
         notes.append(f"compose down: skipped (not a slice project: {project})")
     elif _evict_stack(project, volumes=True):
         notes.append("compose down: ok")
@@ -2727,9 +3312,43 @@ def _cleanup(tree: Path, branch: str, todo_id: int = 0, store: Any = None) -> li
             "compose down: FAILED "
             f"(docker compose -p {project} down --remove-orphans -v)"
         )
-    step("worktree remove", ["worktree", "remove", str(tree)])
-    step("branch -D", ["branch", "-D", branch])
-    notes.extend(_delete_remote_branch(root, branch))
+    if _journal_has(journal, "pr_tree", str(tree)):
+        step("worktree remove", ["worktree", "remove", str(tree)])
+    else:
+        notes.append(
+            f"worktree remove: skipped ({tree.name} is not in this land's journal)"
+        )
+    if _journal_has(journal, "pr_branch", branch):
+        step("branch -D", ["branch", "-D", branch])
+    else:
+        notes.append(f"branch -D: skipped ({branch} is not in this land's journal)")
+    notes.append("origin branch: left (not created by this land)")
+    return notes
+
+
+def _delete_journaled_refs(journal: Path | None, root: Path) -> list[str]:
+    """Delete exactly the attempt ref(s) this land's journal recorded cutting
+    from, each only while it still holds the recorded sha (``update-ref -d
+    <ref> <sha>``) — never the todo's other refs (round 7a-2 e)."""
+    entries = _journal_entries(journal, "ref")
+    if not entries:
+        return ["attempt refs: none in this land's journal (left)"]
+    hub = _slice_ws.hub_path(root)
+    notes: list[str] = []
+    for entry in entries:
+        ref, sha = entry.get("id", ""), entry.get("sha", "")
+        if not ref.startswith("refs/factory/build/") or not _SHA.fullmatch(sha):
+            notes.append(f"attempt ref {ref or '?'}: skipped (not exact)")
+            continue
+        try:
+            done = _git(["update-ref", "-d", ref, sha], hub)
+        except (OSError, subprocess.SubprocessError) as exc:
+            notes.append(f"attempt ref {ref}: delete FAILED ({type(exc).__name__})")
+            continue
+        notes.append(
+            f"attempt ref {ref}: "
+            + ("deleted" if done.returncode == 0 else "kept (moved or gone)")
+        )
     return notes
 
 
@@ -2893,13 +3512,46 @@ def _plan_pr(store: Any, todo_id: int) -> dict[str, Any] | None:
         return None
 
 
+#: The worktree this land job created (a PR land's ``slice-pr-<n>``), so a
+#: resumed submit of the SAME job may use it again; any other existing
+#: tree is a reuse and refused (round 6).
+LAND_OWN_TREE_KEY = "land_own_tree"
+
+
+def _reused_pr_tree(ctx: Any, params: dict[str, Any], number: int) -> str | None:
+    """The worktree a PR land would reuse, else ``None``: a pinned
+    ``params.worktree`` (always somebody else's), or an existing
+    ``slice-pr-<n>`` this job did not create."""
+    from precis.workers.job_types import dep_check as _dc
+
+    given = str(params.get("worktree") or "")
+    if given:
+        return given
+    try:
+        tree = _dc.pr_tree(_rs.slice_root(), number)
+    except RuntimeError:
+        return None  # _pr_worktree reports the unreadable root
+    own = (getattr(ctx, "meta", None) or {}).get(LAND_OWN_TREE_KEY)
+    if os.path.lexists(tree) and own != str(tree):
+        return str(tree)
+    return None
+
+
 def _pr_worktree(
     params: dict[str, Any], number: int, head: str
 ) -> tuple[Path | None, str]:
     """``(worktree, '')`` for a PR land, or ``(None, why)``: the pinned
     ``params.worktree`` (must exist), else ``slice-pr-<n>`` cut here from
-    the PR head, which must be ``head`` (the classified sha) when known."""
+    the PR head, which must be EXACTLY ``head`` (the classified full sha;
+    rule iii: a missing or abbreviated admission refuses)."""
     from precis.workers.job_types import dep_check as _dc
+
+    head = head.strip().lower()
+    if not _SHA.fullmatch(head):
+        return None, (
+            f"PR #{number} has no full classified head sha on record "
+            f"({head or 'none'}); a land is admitted at one exact commit"
+        )
 
     given = str(params.get("worktree") or "")
     if given:
@@ -2925,14 +3577,13 @@ def _pr_worktree(
         add = _git(["worktree", "add", str(tree), branch], root)
         if add.returncode != 0:
             return None, f"git worktree add {tree} failed: {add.stderr.strip()[:200]}"
-    if head:
-        rev = _git(["rev-parse", "HEAD"], tree).stdout.strip().lower()
-        if not rev or not rev.startswith(head.strip().lower()[:40]):
-            return None, (
-                f"PR #{number}'s head is {rev[:9] or '?'}, not {head[:9]} (the sha "
-                "the intake classified and the decision saw); a moved head needs "
-                "a new intake"
-            )
+    rev = _git(["rev-parse", "HEAD"], tree).stdout.strip().lower()
+    if rev != head:
+        return None, (
+            f"PR #{number}'s head is {rev[:9] or '?'}, not {head[:9]} (the sha "
+            "the intake classified and the decision saw); a moved head needs "
+            "a new intake"
+        )
     return tree, ""
 
 
@@ -3278,15 +3929,13 @@ def _fail(
 
 
 def _drop_land_folder(ctx: Any, todo_id: int, *, folder: str = FOLDER_PROBE) -> None:
-    """Drop this land job's clone once its ship is gone — on every failed
-    land, whatever the class. A folder with a ship still behind it (the
-    land lock held, or ship's own worktree lock live: :func:`_ship_busy`)
-    is left for the host sweep, which settles a terminal land's folder as
-    holding nothing (``run_slice``'s ``settle``); ``folder`` says whether
-    to look (:data:`FOLDER_PROBE`) or that the caller already knows
-    (:data:`FOLDER_DROP`, :data:`FOLDER_KEEP`). No folder, or one that is
-    not a land clone (a PR land's worktree, a land minted before
-    gr741695), is not touched. Never raises: the land's verdict stands."""
+    """Rule (iv), round 7: NO DELETION IN THE LAND PATH. A failed land's
+    clone is never removed here — whatever the class, ship behind it or
+    not; the host sweep (``run_slice``'s ``settle``) and the land-env-prune
+    lane own removal, of marked, inactive folders only. This records that
+    the folder was kept; ``folder`` (:data:`FOLDER_PROBE`,
+    :data:`FOLDER_DROP`, :data:`FOLDER_KEEP`) only says whether to say so.
+    Never raises: the land's verdict stands."""
     try:
         if folder == FOLDER_KEEP:
             return
@@ -3295,30 +3944,14 @@ def _drop_land_folder(ctx: Any, todo_id: int, *, folder: str = FOLDER_PROBE) -> 
         tree = _slice_ws.attempt_dir(root, todo_id, job_id, _slice_ws.ROLE_LAND)
         if job_id <= 0 or not tree.exists():
             return
-        busy = (
-            _ship_busy(tree, todo_id, _rs.slice_branch(todo_id))
-            if folder == FOLDER_PROBE
-            else None
-        )
-        if busy is not None:
-            ctx.append_chunk(
-                "job_event",
-                f"land_slice: folder {tree.name} kept for the host sweep: {busy['why']}",
-            )
-            return
-        notes: list[str] = []
-        gone = _slice_ws.drop(tree, notes=notes)
-        if gone:
-            _unlink_land_lock(tree, todo_id)
         ctx.append_chunk(
             "job_event",
-            f"land_slice: folder {tree.name} "
-            + ("dropped" if gone else "NOT dropped (left for the host sweep)")
-            + (f" ({'; '.join(notes)[:200]})" if notes else ""),
+            f"land_slice: folder {tree.name} kept (a land deletes nothing; "
+            "the host sweep settles it)",
         )
     except Exception:
         log.warning(
-            "land_slice: dropping td%d's land folder failed", todo_id, exc_info=True
+            "land_slice: td%d's land folder note failed", todo_id, exc_info=True
         )
 
 
@@ -3385,21 +4018,160 @@ def _pin_exempt(
 def _launch_on_record(ctx: Any, tree: Path) -> bool:
     """Whether a ship was ever launched for this job in ``tree``: the job's
     ``meta.compute_handle`` (a launch, a parked deferral), a proven launch
-    of the current submit attempt (:func:`run_slice._recover_launch`), or
-    the ship's own log or exit file in the folder (the paths a launch
-    without an attempt directory uses). Doubt counts as a launch: the
-    folder is then kept, as before."""
+    of the current submit attempt (:func:`run_slice._recover_launch`) —
+    lander-owned records only. Rule (i), round 7: nothing in the tree is
+    launch evidence (a branch can commit a ``scratch/land_slice.exit``).
+    Doubt counts as a launch."""
+    del tree  # never read for it (rule i)
     try:
         if (getattr(ctx, "meta", None) or {}).get("compute_handle"):
             return True
-        if _rs._recover_launch(ctx) is not None:
-            return True
+        return _rs._recover_launch(ctx) is not None
     except Exception:
+        # round 7a-2 (c): unreadable launch evidence refuses the recovery
+        # (the folder is then refused as unfinished, never reused)
+        log.warning("land_slice: launch evidence unreadable", exc_info=True)
+        return False
+
+
+#: Rule (iv) as NARROWED (COORD, round 7a-2): the land path never deletes
+#: by name pattern, by age or by enumerating siblings, and never deletes
+#: anything it cannot prove it created. What THIS land creates is recorded
+#: here, by exact path or id, BEFORE it is created — its attempt folder, its
+#: compose project, the attempt ref it cut from, a PR worktree and branch it
+#: made, its main-probe tree — and only what this journal names is removed
+#: by its cleanup. ``<ops>/land-journal/td<todo>-j<job>.jsonl``, one JSON
+#: object per line, append-only.
+LAND_JOURNAL_DIR = "land-journal"
+
+
+def _journal_path(todo_id: int, job_id: int) -> Path | None:
+    """This land job's journal file, ``None`` without positive ids."""
+    if todo_id <= 0 or job_id <= 0:
+        return None
+    return _rs.ops_root() / LAND_JOURNAL_DIR / f"td{todo_id}-j{job_id}.jsonl"
+
+
+def _journal_of(ctx: Any) -> Path | None:
+    params = (getattr(ctx, "meta", None) or {}).get("params") or {}
+    try:
+        return _journal_path(
+            int(params.get("todo_id") or 0), int(getattr(ctx, "ref_id", 0) or 0)
+        )
+    except (TypeError, ValueError):
+        return None
+
+
+def _journal_add(journal: Path | None, kind: str, ident: str, **extra: str) -> bool:
+    """Record that this land creates ``kind`` ``ident`` (before creating
+    it). ``False`` when it could not be recorded — the caller then must not
+    count on removing it later."""
+    if journal is None or not ident:
+        return False
+    try:
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        if journal.is_symlink():
+            return False
+        with journal.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"kind": kind, "id": ident, **extra}) + "\n")
         return True
-    scratch = tree / "scratch"
-    return (scratch / "land_slice.log").exists() or (
-        scratch / "land_slice.exit"
-    ).exists()
+    except OSError:
+        log.warning("land_slice: journal %s not written", journal, exc_info=True)
+        return False
+
+
+def _journal_entries(journal: Path | None, kind: str) -> list[dict[str, str]]:
+    """Every ``kind`` entry of a lander-owned journal (round 7a-2 c: a path
+    outside ops, or through a symlink, reads as empty)."""
+    if journal is None or not _lander_owned(str(journal)) or not journal.is_file():
+        return []
+    out: list[dict[str, str]] = []
+    try:
+        lines = journal.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("kind") == kind:
+            out.append({str(k): str(v) for k, v in entry.items()})
+    return out
+
+
+def _journal_has(journal: Path | None, kind: str, ident: str) -> bool:
+    """This land's journal recorded creating ``kind`` ``ident`` exactly."""
+    return bool(ident) and any(
+        e.get("id") == ident for e in _journal_entries(journal, kind)
+    )
+
+
+def _lander_owned(name: str) -> bool:
+    """Round 7a-2 (c): ``name`` is a path in the lander's own ops dir — an
+    absolute path whose every component exists as itself (no symlink on
+    the way: its resolved form is its literal form) under the resolved
+    ``ops_root``. A missing final file is fine (an exit file not yet
+    written); a missing or symlinked directory is not."""
+    if not name:
+        return False
+    path = Path(name)
+    if not path.is_absolute() or ".." in path.parts:
+        return False
+    try:
+        ops = _rs.ops_root()
+        for base in (ops, ops.resolve()):
+            if path.is_relative_to(base) and path != base:
+                rel = path.relative_to(base)
+                break
+        else:
+            return False
+        cur = base
+        for part in rel.parts:
+            cur = cur / part
+            if cur.is_symlink():
+                return False
+        return True
+    except (OSError, RuntimeError, PermissionError, ValueError):
+        return False
+
+
+def _foreign_evidence(handle: dict[str, Any]) -> str:
+    """The first log or exit path a saved handle (or its verify phase or
+    deselect result) names that is NOT lander-owned (:func:`_lander_owned`),
+    else ``""``. An empty name (a parked deferral that launched nothing)
+    is no evidence and passes."""
+    holders: list[dict[str, Any]] = [handle]
+    for key in ("verify", "deselect_result"):
+        if isinstance(handle.get(key), dict):
+            holders.append(handle[key])
+    for holder in holders:
+        for key in ("log", "exit_file"):
+            name = str(holder.get(key) or "")
+            if name and not _lander_owned(name):
+                return name
+    return ""
+
+
+def _drop_exit_file(handle: dict[str, Any]) -> None:
+    """Remove a handle's stale exit file before a relaunch — only a regular
+    file in the lander's own run dirs (rule i: lander state lives under
+    ``ops_root``; nothing in a tree, and never a path a handle merely
+    names, is removed)."""
+    name = str(handle.get("exit_file") or "")
+    if not name:
+        return
+    path = Path(name)
+    try:
+        ops = _rs.ops_root().resolve()
+        if (
+            path.is_file()
+            and not path.is_symlink()
+            and path.resolve().is_relative_to(ops)
+        ):
+            path.unlink()
+    except (OSError, PermissionError):
+        log.warning("land_slice: stale exit file %s not removed", name)
 
 
 def _fail_workspace(ctx: Any, todo_id: int, lane: Any, why: str) -> None:
@@ -3500,9 +4272,8 @@ def _land_start(
     ``slice/<todo>`` (:func:`_import_local_slice_branch`); then what GitHub
     holds under ``refs/factory/slice/<todo>`` (:func:`_slice_ws.import_legacy`).
     The commit to land is ``params.head``, else the task's
-    ``meta.pending_land.head``, else the ref's tip — unless that tip is a
-    ``wip:`` snapshot, which is refused (a snapshot can carry stashes and
-    other branches as extra parents). It must be the ref's
+    ``meta.pending_land.head`` — a FULL reviewed sha (round 7a-2): a
+    missing or abbreviated one refuses, never the ref's tip. It must be the ref's
     tip or an ancestor of it: the ref may hold a ``wip:`` snapshot the
     worker made on top of the builder's last real commit, and the land
     takes the commit below it. The cut starts at the ref's tip, whatever
@@ -3515,6 +4286,16 @@ def _land_start(
     head = str(params.get("head") or "").strip() or _pending_land_head(
         ctx.store, todo_id
     )
+    # rule (iii), round 7a-2 (a): a factory cut needs the reviewed commit's
+    # FULL sha — never the ref's moving tip, never an abbreviation git
+    # would expand to whatever the hub holds
+    head = head.lower()
+    if not _SHA.fullmatch(head):
+        raise _slice_ws.WorkspaceError(
+            f"the land of td{todo_id} names no full reviewed sha "
+            f"({head or 'none'}): a land is admitted at one exact commit; "
+            "next: re-mint the land with the reviewed head"
+        )
     if not ref:
         legacy = _slice_ws.build_ref(todo_id, 0)
         have = _slice_ws.hub_tip(hub, legacy)
@@ -3546,19 +4327,10 @@ def _land_start(
             f"td{todo_id}, or rebuild the slice"
         )
     start = _slice_ws.Start(sha=tip, ref=ref)
-    if not head:
-        # Nothing named the commit to land, so the ref's tip would be it —
-        # but a ``wip:`` snapshot is never landed: it can carry stashes and
-        # other branches as extra parents, content no reviewer saw.
-        if _slice_ws._is_wip(hub, tip):
-            raise _slice_ws.WorkspaceError(
-                f"the newest work of td{todo_id} ({ref}) is an unfinished snapshot; "
-                "next: let a build finish it"
-            )
-        return start, tip
+    # (round 7a-2: a missing head was refused above — never the ref's tip)
     shown = _git(["rev-parse", "--verify", "--quiet", f"{head}^{{commit}}"], hub)
-    sha = (shown.stdout or "").strip()
-    if shown.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", sha):
+    sha = (shown.stdout or "").strip().lower()
+    if shown.returncode != 0 or sha != head:
         raise _slice_ws.WorkspaceError(
             f"{ref} no longer holds {head[:12]} (the hub does not have it); "
             f"next: rebuild the slice"
@@ -3606,6 +4378,12 @@ def _cut_land_folder(
     hub = _slice_ws.ensure_hub(root)
     _slice_ws.sync_hub(root, url=url, base=base)
     start, head = _land_start(ctx, params, todo_id, hub, url, root)
+    # rule (iv) narrowed: what this land creates is journaled BEFORE it is
+    # created, by exact path / id — the only things its cleanup removes
+    journal = _journal_of(ctx)
+    _journal_add(journal, "folder", str(tree))
+    _journal_add(journal, "compose", _slice_stacks.project_for_tree(tree))
+    _journal_add(journal, "ref", start.ref or "", sha=start.sha, hub=str(hub))
     notes: list[str] = []
     _slice_ws.cut(
         hub,
@@ -3613,7 +4391,9 @@ def _cut_land_folder(
         base=base,
         branch=branch,
         start=start,
-        seed_from=root,
+        # round 5: no .venv in the tree; the land's environment is built
+        # outside it (_bind_land_env) after the refusals
+        seed_from=None,
         notes=notes,
     )
     if _git(["rev-parse", "HEAD"], tree).stdout.strip() != head:
@@ -3639,7 +4419,7 @@ def _cut_land_folder(
         )
     # What the cut resolved, for the conflict stamp: a legacy land has no
     # ``params.ref``, and ship's squash moves the clone's branch off ``head``.
-    ctx.set_meta(**{LAND_START_KEY: {"head": head, "ref": start.ref}})
+    _record_admission(ctx, head, start.ref or "")
     ctx.append_chunk(
         "job_event",
         f"land_slice: cut {tree.name} at {head[:12]} from {start.ref}"
@@ -3685,6 +4465,9 @@ def _land_tree_lack(ctx: Any, host: str, tree: Path) -> str | None:
     tree has them, or when the whole gate preflight is off."""
     if _capability_probe.gate_preflight_off():
         return None
+    env_dir = _bound_env_for(tree)
+    if env_dir is None or not (env_dir / LAND_ENV_READY).is_file():
+        return "a provisioned land environment (its sync did not finish)"
     try:
         with admission.hold(
             ctx.store,
@@ -3692,11 +4475,19 @@ def _land_tree_lack(ctx: Any, host: str, tree: Path) -> str | None:
             admission.Footprint(mem_mb=128, wall_s=15),
             admission.job_holder(ctx.ref_id),
         ):
-            extras = subprocess.run(
+            extras = run_gate_as(
+                "run",
                 [
-                    str(tree / ".venv" / "bin" / "python"),
+                    str(env_dir / "bin" / "python"),
                     "-I",
+                    # gr8888659 (review blocker 1): -S skips site.py, so no
+                    # .pth file, sitecustomize or usercustomize from the
+                    # tree runs; the venv's site-packages go on the path by
+                    # hand (they hold the host lockfile's wheels only).
+                    "-S",
                     "-c",
+                    "import glob, sys; "
+                    "sys.path[:0] = glob.glob(sys.prefix + '/lib/python*/site-packages'); "
                     "import fastapi, marker, openai, anthropic",
                 ],
                 cwd=tree,
@@ -3710,6 +4501,628 @@ def _land_tree_lack(ctx: Any, host: str, tree: Path) -> str | None:
     if extras.returncode != 0:
         return "land tree venv imports for the web and paper extras"
     return None
+
+
+def pin_bump_admitted(paths: list[str], denied: list[str]) -> bool:
+    """True when the deny gate's pin-bump exemption admitted this branch:
+    the diff names the group_vars file and it is no longer denied (only
+    :func:`_pin_exempt`'s content check removes it)."""
+    from precis.workers.job_types import pin_bump
+
+    return pin_bump.GROUP_VARS_PATH in paths and pin_bump.GROUP_VARS_PATH not in denied
+
+
+def _refuse_harness(
+    ctx: Any, todo_id: int, lane: Any, hits: list[str], *, folder: str = FOLDER_PROBE
+) -> None:
+    """Fail the land for a diff that changes the landing harness
+    (:func:`boundary_hits`, gr8888659). Stamped like a deny hit — no
+    rebuild can make a harness change landable by the factory, so the
+    tick's ruling ask opens on the frozen branch."""
+    ctx.set_meta(**{_rs.HUMAN_ONLY_KEY: hits[:50]})
+    _fail(
+        ctx,
+        todo_id,
+        lane,
+        "branch touches the landing harness: " + ", ".join(hits[:50]),
+        handoff=(
+            "land REFUSED: the branch changes the landing harness ("
+            + ", ".join(f"`{p}`" for p in hits[:50])
+            + "). A factory land runs main's scripts/, docker/dev/ and compose "
+            "files, never the branch's, and refuses such a diff before any of "
+            "its code runs (gr8888659). A harness change lands by hand: "
+            "`scripts/ship --remote` for ship's harness list, otherwise a "
+            "reviewed session land; a coordinator ruling decides."
+        ),
+        folder=folder,
+    )
+
+
+#: The harness files a pin-bump node's own commit changes (td659522):
+#: :func:`precis.workers.job_types.pin_bump.land_refusal` proves the
+#: change line by line, so a verified pin bump lands them — the one
+#: content-checked exception to the harness rule, as for its deny hit.
+PIN_HARNESS_FILES: frozenset[str] = frozenset({"pyproject.toml", "uv.lock"})
+
+#: Harness paths admitted per land tree in this worker (a verified pin
+#: bump's :data:`PIN_HARNESS_FILES`): :func:`_pin_harness` leaves them as
+#: the branch has them. Set by :func:`submit` and :func:`_harness_gate`
+#: before any pin, so a relaunch in a fresh worker re-proves it.
+_HARNESS_ADMITTED: dict[str, frozenset[str]] = {}
+
+#: The (tree, head, base) triples whose pin-bump admission was proved in
+#: this worker (review blocker 7c): a moved head or base proves it again.
+_HARNESS_PROVED: set[tuple[str, str, str]] = set()
+
+#: Where every land child's Python environment lives (gr8888659, rounds 5
+#: and 6, coordinator addenda 5 and 6): under the worker's own ops dir,
+#: never inside a tree, one directory per ADMITTED commit —
+#: ``<ops>/land-envs/<sha>``, or ``<sha>.<n>`` after a failed sync — bound
+#: once per land (:func:`_bind_land_env`) and passed to every child by
+#: :func:`run_gate_as` as ``UV_PROJECT_ENVIRONMENT``. ``sync_build_env``
+#: builds it from the HOST lockfile; nothing here ever deletes one.
+LAND_ENVS_DIR = "land-envs"
+
+#: Written into a land environment only after its sync succeeded, holding
+#: the admitted sha. A directory without it (a failed or interrupted sync)
+#: is never used again.
+LAND_ENV_READY = ".precis-land-ready"
+
+_SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+#: The land environment bound to each tree in this worker (tree path ->
+#: environment), set by :func:`_bind_land_env` / :func:`_reserve_land_env`.
+_LAND_ENVS: dict[str, Path] = {}
+
+#: Rule (i), round 7: where lander state USED to live inside a tree — the
+#: launch and verify logs and exit files, the drift helper, the
+#: land-notify journal, the mirror tips. The lander never reads or writes
+#: them now; a TRACKED file at any of them (``git add -f`` passes
+#: ``.gitignore``) refuses the land (:func:`_unclean_paths`).
+LEGACY_LANDER_PATHS = re.compile(
+    r"scratch/("
+    r"\.?land_slice\.(log|exit)([./].*)?"
+    r"|land_verify_[^/]*"
+    r"|lib/last_gated_main_sha\.py"
+    r"|last-gated-main-sha"
+    r"|land-notify-pending(/.*)?"
+    r"|factory-mirror-tips\.json"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def land_envs_root() -> Path:
+    """The directory every land environment lives under (absolute)."""
+    return (_rs.ops_root() / LAND_ENVS_DIR).absolute()
+
+
+def _ready(env: Path, sha: str) -> bool:
+    """``env`` finished its sync for ``sha`` (its marker says so)."""
+    try:
+        return (env / LAND_ENV_READY).read_text(encoding="utf-8").strip() == sha
+    except OSError:
+        return False
+
+
+def _env_slot(sha: str) -> tuple[Path | None, Path | None]:
+    """``(ready, fresh)`` for ``sha``: a finished environment to reuse, and
+    the first directory name never used (a marker-less directory — a failed
+    sync — is skipped, never reused, never deleted)."""
+    root = land_envs_root()
+    for k in range(100):
+        cand = root / (sha if k == 0 else f"{sha}.{k}")
+        if _ready(cand, sha):
+            return cand, None
+        if not os.path.lexists(cand):
+            return None, cand
+    return None, None
+
+
+#: Rule (i) applied to the lander's memory (round 7a-2 f): every tree ->
+#: environment / harness binding is ALSO lander-owned state on disk,
+#: ``<ops>/land-bindings/<sha256 of the tree path>.json``, so a worker that
+#: restarts still knows its land's environment and main-harness checkout
+#: (and never falls back to the candidate's own ``scripts/test``).
+LAND_BINDINGS_DIR = "land-bindings"
+
+
+def _binding_file(tree: Path) -> Path:
+    import hashlib
+
+    key = hashlib.sha256(str(tree).encode("utf-8")).hexdigest()
+    return _rs.ops_root() / LAND_BINDINGS_DIR / f"{key}.json"
+
+
+def _bind(kind: str, tree: Path, target: Path | None) -> None:
+    """Bind (or, with ``None``, unbind) ``tree``'s ``kind`` (``env`` or
+    ``harness``): in memory and in its on-disk binding file."""
+    table = _LAND_ENVS if kind == "env" else _LAND_HARNESS
+    if target is None:
+        table.pop(str(tree), None)
+    else:
+        table[str(tree)] = target
+    try:
+        path = _binding_file(tree)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            data = (
+                json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+            )
+        except ValueError:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        data.update(tree=str(tree), **{kind: str(target) if target else None})
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        log.warning("land_slice: binding of %s not saved", tree, exc_info=True)
+
+
+def _bound(kind: str, where: Path) -> Path | None:
+    """The ``kind`` bound to ``where`` or the nearest tree above it: this
+    worker's memory first, then the on-disk binding a previous worker
+    wrote — trusted only when it names a lander-owned target that is
+    complete (an environment under the land-envs root with its ready
+    marker, or a ``probe-*`` one; a harness under ``land-harness`` whose
+    ready marker names its own commit)."""
+    table = _LAND_ENVS if kind == "env" else _LAND_HARNESS
+    for d in (where, *where.parents):
+        mem = table.get(str(d))
+        if mem is not None:
+            return mem
+    for d in (where, *where.parents):
+        try:
+            path = _binding_file(d)
+            if path.is_symlink() or not path.is_file():
+                continue
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("tree") != str(d):
+            continue
+        name = data.get(kind)
+        if not name:
+            return None
+        target = Path(str(name))
+        if _trusted_binding(kind, target):
+            table[str(d)] = target
+            return target
+        return None
+    return None
+
+
+def _trusted_binding(kind: str, target: Path) -> bool:
+    """An on-disk binding's target is the lander's own and complete."""
+    if not _lander_owned(str(target)) or target.is_symlink():
+        return False
+    if kind == "env":
+        root = land_envs_root()
+        if target.parent not in (root, root.resolve()):
+            return False
+        return target.name.startswith("probe-") or _ready(
+            target, target.name.split(".", 1)[0]
+        )
+    root = _rs.ops_root() / LAND_HARNESS_DIR
+    if target.parent not in (root, root.resolve()):
+        return False
+    try:
+        mark = (target / LAND_HARNESS_READY).read_text(encoding="utf-8").strip()
+    except OSError:
+        return False
+    return mark == target.name.split(".", 1)[0]
+
+
+def _bound_env_for(where: Path) -> Path | None:
+    """The environment bound to ``where`` or the nearest tree above it."""
+    return _bound("env", where)
+
+
+def _bind_land_env(
+    ctx: Any,
+    tree: Path,
+    todo_id: int,
+    lane: Any,
+    admitted: str | None,
+    *,
+    announce: bool = False,
+) -> Path | None:
+    """Bind ``tree``'s land environment to the ADMITTED commit, once
+    (round 6): rule (iii) — HEAD must be a readable full sha EXACTLY equal
+    to ``admitted`` (the commit the land was cut at / the PR head); a
+    missing admission or an abbreviation refuses the land. A finished
+    environment for that sha is reused; otherwise a never-used directory
+    is built by ``sync_build_env`` from the host lockfile, and the ready
+    marker written only after it succeeded. A failed sync is neither
+    bound nor returned (round 7): the land fails. ``None`` has failed the
+    land."""
+    head = _head_of(tree).lower()
+    want = (admitted or "").strip().lower()
+    if not _SHA.fullmatch(head) or not _SHA.fullmatch(want) or head != want:
+        why = (
+            f"HEAD of {tree.name} is {head[:12] or 'unreadable'}, not the "
+            f"admitted commit {want[:12] or '?'}"
+        )
+        _fail(
+            ctx,
+            todo_id,
+            lane,
+            why,
+            handoff=f"land REFUSED: {why} (gr8888659): nothing ran.",
+            folder=FOLDER_KEEP,
+        )
+        return None
+    bound = _LAND_ENVS.get(str(tree))
+    if bound is None or not _ready(bound, head):
+        bound, fresh = _env_slot(head)
+    else:
+        fresh = None
+    if bound is not None:
+        _bind("env", tree, bound)
+        if announce:
+            ctx.append_chunk(
+                "job_event",
+                f"land_slice: td{todo_id} the land environment for "
+                f"{head[:12]} is ready (reused)",
+            )
+        return bound
+    if fresh is None:
+        why = f"no unused land environment directory left for {head[:12]}"
+        _fail_workspace(ctx, todo_id, lane, why)
+        return None
+    try:
+        note = _slice_ws.sync_build_env(
+            _rs.slice_root(),
+            tree,
+            venv=fresh,
+            # rule (ii): the land's fixed env (UV_NO_CONFIG=1, no worker
+            # HOME, XDG_CONFIG_HOME or SSH agent), the lander's UV_PYTHON
+            env={**land_env(), "UV_PYTHON": ship_python()},
+        )
+    except RuntimeError as exc:
+        _fail_workspace(ctx, todo_id, lane, str(exc))
+        return None
+    ctx.append_chunk("job_event", f"land_slice: td{todo_id} {note}")
+    if not note.startswith("synced"):
+        # never bound, never returned: no child may start under it, and a
+        # later bind takes the next never-used directory
+        _bind("env", tree, None)
+        _fail_workspace(
+            ctx, todo_id, lane, f"the land environment did not sync: {note}"
+        )
+        return None
+    fresh.mkdir(parents=True, exist_ok=True)
+    (fresh / LAND_ENV_READY).write_text(head + "\n", encoding="utf-8")
+    _bind("env", tree, fresh)
+    return fresh
+
+
+def _record_admission(ctx: Any, head: str, ref: str) -> None:
+    """Record the commit this land is admitted at (:data:`LAND_START_KEY`)
+    — on the job, and in this invocation's own view of the meta: the
+    context's ``meta`` is the claim-time copy, which ``set_meta`` does not
+    refresh, and the same submit binds to the admission right after."""
+    value = {"head": head, "ref": ref}
+    ctx.set_meta(**{LAND_START_KEY: value})
+    meta = getattr(ctx, "meta", None)
+    if isinstance(meta, dict):
+        meta[LAND_START_KEY] = value
+
+
+def _admitted_head(ctx: Any, pr: dict[str, Any] | None = None) -> str | None:
+    """The commit this land was admitted at: :data:`LAND_START_KEY`'s
+    ``head`` (the cut's, or a PR land's head recorded at submit), else a PR
+    land's classified head; ``None`` when neither is on record — and every
+    check then refuses (rule iii)."""
+    start = (getattr(ctx, "meta", None) or {}).get(LAND_START_KEY)
+    if isinstance(start, dict) and start.get("head"):
+        return str(start["head"])
+    if pr and pr.get("head_sha"):
+        return str(pr["head_sha"])
+    return None
+
+
+def _reserve_land_env(tree: Path) -> Path | None:
+    """For a tree no land bound (a verify probe's run tree): bind a
+    never-used, unprovisioned directory of its own (``probe-<random>``) —
+    its children run in containers, and uv must never fall back to a
+    ``.venv`` in the tree; no other land ever picks that directory."""
+    import uuid
+
+    bound = _bound_env_for(tree)
+    if bound is not None:
+        return bound
+    env = land_envs_root() / f"probe-{uuid.uuid4().hex}"
+    _bind("env", tree, env)
+    return env
+
+
+def _unclean_paths(tree: Path) -> list[str] | None:
+    """Every path ``git status --porcelain --ignored`` names in the tree —
+    modified, staged, untracked or ignored, whatever its name, with no
+    exemption (round 7: the lander keeps nothing in a tree) — plus every
+    TRACKED file at a :data:`LEGACY_LANDER_PATHS` path. A land runs only
+    in a PRISTINE tree (round 6): anything else is in no commit, so no
+    review covered it. ``None`` when git cannot say (fail closed)."""
+    st = _git(
+        [
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--ignored=matching",
+            "--untracked-files=all",
+            "--no-renames",
+        ],
+        tree,
+    )
+    if st.returncode != 0:
+        return None
+    names = {e[3:] for e in st.stdout.split("\0") if len(e) > 3}
+    tracked = _git(["ls-files", "-z", "--", ":(icase)scratch"], tree)
+    if tracked.returncode != 0:
+        return None
+    names |= {
+        f"{n} (tracked lander-state path)"
+        for n in tracked.stdout.split("\0")
+        if n and LEGACY_LANDER_PATHS.fullmatch(n)
+    }
+    return sorted(names)
+
+
+def _unclean_refusal(ctx: Any, tree: Path, todo_id: int, lane: Any) -> bool:
+    """Refuse the land unless the tree is pristine (:func:`_unclean_paths`).
+    Nothing is removed — the tree is left as it was. ``True`` has failed
+    the land."""
+    dirt = _unclean_paths(tree)
+    if dirt == []:
+        return False
+    named = ", ".join(f"`{n}`" for n in (dirt or [])[:20])
+    _fail(
+        ctx,
+        todo_id,
+        lane,
+        (
+            f"{tree.name} is not pristine: {named}"
+            if dirt
+            else f"git could not read {tree.name}'s status"
+        ),
+        handoff=(
+            "land REFUSED: "
+            + (
+                f"the land tree is not pristine ({named})"
+                if dirt
+                else "git could not read the land tree's status"
+            )
+            + ". A land runs only in a tree the lander created at the admitted "
+            "commit, where `git status --porcelain --ignored` prints nothing "
+            "(gr8888659). Nothing was removed and nothing ran."
+        ),
+        folder=FOLDER_KEEP,
+    )
+    return True
+
+
+def _head_of(tree: Path) -> str:
+    cp = _git(["rev-parse", "HEAD"], tree)
+    return cp.stdout.strip() if cp.returncode == 0 else ""
+
+
+def _pin_harness_admits(
+    ctx: Any, todo_id: int, tree: Path, base: str, paths: list[str], hits: list[str]
+) -> bool:
+    """True when every harness hit is a pin file and the branch is this
+    node's verified pin bump (``pin_bump.land_refusal`` answers ``None``)."""
+    if not hits or not set(hits) <= PIN_HARNESS_FILES:
+        return False
+    if todocore_read.on_core("todo"):
+        # pin_bump's land contract is not on core yet (as :func:`_pin_exempt`)
+        return False
+    if not _carries_pin(ctx.store, todo_id):
+        return False
+    from precis.workers.job_types import pin_bump
+
+    try:
+        return (
+            pin_bump.land_refusal(ctx.store, todo_id, tree, base, list(paths)) is None
+        )
+    except Exception:
+        # fail closed: an unverifiable pin bump is a harness diff
+        log.warning(
+            "land_slice: pin-bump proof for td%d failed", todo_id, exc_info=True
+        )
+        return False
+
+
+def _pin_harness(tree: Path, ref: str) -> str | None:
+    """Make every landing-harness path in the tree exactly ``ref``'s
+    committed bytes before a step runs it (gr8888659, FACTORY's pretest
+    reset): fail when any untracked or ignored file matches the list (a
+    planted ``conftest.py``, a ``.venv``: never removed — the callers
+    refuse the land first, :func:`_unclean_refusal`), check out every
+    harness path ``ref`` tracks from ``ref`` (the directories without
+    overlay), then prove the working tree equals ``ref`` on those paths.
+    ``None`` when pinned, else what failed (the caller fails closed).
+
+    ``ref`` is the land base for the integrated test tree (HEAD merged with
+    the base, so its harness IS the base's) and HEAD before ship starts:
+    the branch did not change the harness (:func:`boundary_hits` refused
+    it), so HEAD's copy is main's at the branch's fork point and ship's own
+    forward-merge moves it to the base. The lander's :func:`_git` runs
+    hooks off and blind to system/global config, so nothing in the tree
+    takes part in the pin."""
+    pats = boundary_patterns()
+
+    def failed(cp: subprocess.CompletedProcess[str], what: str) -> str:
+        detail = mask_secrets(cp.stderr or cp.stdout or "") or ""
+        return f"could not {what} ({detail.strip()[-200:] or 'git failed'})"
+
+    # Rounds 5-6: nothing is ever cleaned here; a tree that is not pristine
+    # fails the pin, and the callers refuse the land before this
+    # (_unclean_refusal).
+    dirt = _unclean_paths(tree)
+    if dirt is None:
+        return "could not read the tree's status"
+    if dirt:
+        return "the tree is not pristine: " + ", ".join(dirt[:10])
+    listed = _git(["ls-tree", "-r", "-z", "--name-only", ref], tree)
+    if listed.returncode != 0:
+        return failed(listed, f"list {ref[:12]}'s files")
+    admitted = _HARNESS_ADMITTED.get(str(tree), frozenset())
+    tracked = [
+        n
+        for n in listed.stdout.split("\0")
+        if n and n not in admitted and any(r.search(n) for r in pats)
+    ]
+    dirs = sorted({d for d in HARNESS_DIRS for n in tracked if n.startswith(d + "/")})
+    files = [n for n in tracked if not any(n.startswith(d + "/") for d in dirs)]
+    paths = [*dirs, *files]
+    if not paths:
+        return None
+    cp = _git(["checkout", "--no-overlay", "-q", ref, "--", *paths], tree)
+    if cp.returncode != 0:
+        return failed(cp, "restore the committed harness")
+    # The checkout rewrote files, so the index's stat data is stale: refresh
+    # it (exit 1 only says "needed refresh") before the content compare.
+    _git(["update-index", "-q", "--refresh"], tree)
+    same = _git(["diff-index", "--quiet", ref, "--", *paths], tree)
+    if same.returncode != 0:
+        return f"the tree's harness does not match {ref[:12]}"
+    return None
+
+
+def _harness_gate(
+    ctx: Any, tree: Path, base: str, ref: str, todo_id: int, lane: Any
+) -> bool:
+    """The harness rule before a step runs the tree's harness: refuse a
+    diff from ``base`` that touches it (:func:`boundary_hits`), else pin
+    the tree's copy to ``ref`` (:func:`_pin_harness`). ``False`` has failed
+    the land."""
+    paths = _rs.changed_paths(tree, base, git=_git)
+    if paths is None:
+        _fail(
+            ctx,
+            todo_id,
+            lane,
+            f"changed-path enumeration failed in {tree} (git failed); failing closed",
+            handoff=(
+                "land FAILED: git could not enumerate the branch's changed "
+                "paths, so the harness rule cannot run — the land refuses to "
+                "run the tree's harness blind."
+            ),
+            folder=FOLDER_DROP,
+        )
+        return False
+    hits = boundary_hits(paths)
+    # A pin bump this worker already proved (submit, or an earlier gate of
+    # this launch) is not asked again; a fresh worker re-proves it.
+    proved = bool(hits) and (str(tree), _head_of(tree), base) in _HARNESS_PROVED
+    if (
+        hits
+        and not proved
+        and not _pin_harness_admits(ctx, todo_id, tree, base, paths, hits)
+    ):
+        _refuse_harness(ctx, todo_id, lane, hits, folder=FOLDER_DROP)
+        return False
+    _HARNESS_ADMITTED[str(tree)] = frozenset(hits)
+    if hits:
+        _HARNESS_PROVED.add((str(tree), _head_of(tree), base))
+    if _unclean_refusal(ctx, tree, todo_id, lane):
+        return False
+    why = _pin_harness(tree, ref)
+    if why is not None:
+        _fail(
+            ctx,
+            todo_id,
+            lane,
+            f"main's harness could not be pinned in {tree.name}: {why}",
+            handoff=(
+                f"land DEFERRED (not red): the lander could not pin main's "
+                f"harness in its clone ({why}). Nothing ran; the tick re-mints "
+                "the land."
+            ),
+            attempt_free="harness-pin",
+            folder=FOLDER_DROP,
+        )
+        return False
+    return True
+
+
+def _untracked(tree: Path) -> frozenset[str] | None:
+    """The tree's untracked, non-ignored files outside ``scratch/`` (the
+    lander's own: the land log, the drift helper copy — a branch's
+    .gitignore must not decide whether they read as drift); ``None`` when
+    git cannot list them."""
+    cp = _git(
+        ["ls-files", "-z", "--others", "--exclude-standard", "--", ".", ":!scratch"],
+        tree,
+    )
+    if cp.returncode != 0:
+        return None
+    return frozenset(n for n in cp.stdout.split("\0") if n)
+
+
+def _tree_drift(
+    tree: Path, head: str, before: frozenset[str] | None = None
+) -> str | None:
+    """What changed in ``tree`` since the test step began at ``head``, or
+    ``None`` (gr8888659, the lander's own check after the test step and
+    before anything from the tree runs again): HEAD must still be
+    ``head``, every tracked file must match it, and no untracked,
+    non-ignored file may have appeared beyond ``before`` (the set the step
+    began with; ``None``: none). The primary guard is the
+    read-only mount (``PRECIS_TREE_RO``); this is what holds when the
+    harness that ran lacks it, and it fails closed."""
+    now = _git(["rev-parse", "HEAD"], tree)
+    if now.returncode != 0 or now.stdout.strip() != head:
+        return f"HEAD moved from {head[:12] or '?'} to {now.stdout.strip()[:12] or '?'}"
+    # Exit 1 only says some stat data needed a refresh.
+    _git(["update-index", "-q", "--refresh"], tree)
+    changed = _git(["diff-index", "--name-only", "-z", "HEAD", "--"], tree)
+    if changed.returncode != 0:
+        return "git could not compare the tree with HEAD"
+    names = [n for n in changed.stdout.split("\0") if n]
+    if names:
+        return "tracked files changed: " + ", ".join(names[:10])
+    now_extra = _untracked(tree)
+    if now_extra is None:
+        return "git could not list untracked files"
+    added = sorted(now_extra - (before or frozenset()))
+    if added:
+        return "untracked files appeared: " + ", ".join(added[:10])
+    return None
+
+
+def _tree_gate(
+    ctx: Any,
+    tree: Path,
+    head: str,
+    todo_id: int,
+    lane: Any,
+    before: frozenset[str] | None = None,
+) -> bool:
+    """Refuse the land when the test step changed the tree
+    (:func:`_tree_drift`): nothing from a changed tree runs. ``False``
+    has failed the land — the branch's own tests wrote it, so the red is
+    the branch's."""
+    why = _tree_drift(tree, head, before)
+    if why is None:
+        return True
+    _fail(
+        ctx,
+        todo_id,
+        lane,
+        f"the test step changed the land's tree: {why}",
+        handoff=(
+            f"land REFUSED: the test step changed the land's tree ({why}). A "
+            "test must not write the checkout — the land runs nothing from a "
+            "tree that changed under it (gr8888659). Write under tmp_path and "
+            "hand off again."
+        ),
+        folder=FOLDER_DROP,
+    )
+    return False
 
 
 def quick_test_files(paths: Iterable[str], tree: Path) -> list[str]:
@@ -3727,6 +5140,137 @@ def quick_test_files(paths: Iterable[str], tree: Path) -> list[str]:
         ):
             out.append(p)
     return sorted(set(out))
+
+
+#: Where a land keeps main's harness checkouts (gr8888659, FACTORY's
+#: advice: run the gate from a separate main checkout): rule (i), round 7
+#: — in the lander's own storage, ``<ops>/land-harness/<base sha>``, never
+#: inside a clone (or its git dir) the containers mount. Content-addressed
+#: by the base commit: written once, marked ready last, reused, never
+#: replaced or deleted by a land (rule iv).
+LAND_HARNESS_DIR = "land-harness"
+LAND_HARNESS_READY = ".precis-harness-ready"
+
+#: The marker a harness's ``scripts/test`` carries when it can test a tree
+#: other than its own checkout (``PRECIS_TEST_TREE``).
+_TEST_TREE_KNOB = "PRECIS_TEST_TREE"
+
+#: The harness checkout bound to each land tree in this worker.
+_LAND_HARNESS: dict[str, Path] = {}
+
+
+def _harness_home(tree: Path) -> Path | None:
+    """The main harness checkout bound to ``tree`` (or the nearest tree
+    above it) by :func:`_materialize_main_harness` — this worker's or, after
+    a restart, the on-disk binding (round 7a-2 f) — else ``None``."""
+    return _bound("harness", tree)
+
+
+def _materialize_main_harness(tree: Path, base: str) -> Path | None:
+    """Main's harness at ``base`` — ``scripts/`` and ``docker/dev/``,
+    ``git archive``d from the land's object store (``base`` is the verified
+    launch tip, content-addressed) — in the lander's own storage
+    (:data:`LAND_HARNESS_DIR`), bound to ``tree``. A ready copy for that
+    commit is reused; otherwise a never-used directory is written and
+    marked ready last (an interrupted or failed write is never used, and
+    nothing is removed). The test step and the verify probes then run THIS
+    ``scripts/test`` against the tree (``PRECIS_TEST_TREE``), so no
+    host-side harness byte comes from the branch's folder. ``None`` — git
+    failed, or a base whose ``scripts/test`` predates the knob (an older
+    release branch) — leaves the steps on the tree's own pinned copy."""
+    _bind("harness", tree, None)
+    sha = (
+        (
+            _git(
+                ["rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"], tree
+            ).stdout
+            or ""
+        )
+        .strip()
+        .lower()
+    )
+    if not _SHA.fullmatch(sha):
+        return None
+    root = _rs.ops_root() / LAND_HARNESS_DIR
+    fresh: Path | None = None
+    for k in range(100):
+        cand = root / (sha if k == 0 else f"{sha}.{k}")
+        try:
+            mark = (cand / LAND_HARNESS_READY).read_text(encoding="utf-8").strip()
+        except OSError:
+            mark = ""
+        if mark == sha and not cand.is_symlink():
+            _bind("harness", tree, cand)
+            return cand
+        if mark == f"{sha} no-knob":
+            return None
+        if not os.path.lexists(cand):
+            fresh = cand
+            break
+    if fresh is None:
+        return None
+    try:
+        cp = subprocess.run(
+            [
+                "git",
+                *_factory_git_mirror.TRUSTED_ARGS,
+                "archive",
+                "--format=tar",
+                sha,
+                "--",
+                "scripts",
+                "docker/dev",
+            ],
+            cwd=str(tree),
+            env=_factory_git_mirror.local_env(_with_ceiling(land_env())),
+            capture_output=True,
+            check=False,
+            timeout=120,
+        )
+        if cp.returncode != 0 or not cp.stdout:
+            return None
+        fresh.mkdir(parents=True)
+        with tarfile.open(fileobj=io.BytesIO(cp.stdout)) as tar:
+            tar.extractall(fresh, filter="data")
+        test = fresh / "scripts" / "test"
+        if _TEST_TREE_KNOB not in test.read_text(encoding="utf-8"):
+            (fresh / LAND_HARNESS_READY).write_text(
+                f"{sha} no-knob\n", encoding="utf-8"
+            )
+            return None
+        (fresh / LAND_HARNESS_READY).write_text(sha + "\n", encoding="utf-8")
+    except (OSError, subprocess.SubprocessError, tarfile.TarError):
+        log.warning("land_slice: main harness checkout failed", exc_info=True)
+        return None
+    _bind("harness", tree, fresh)
+    return fresh
+
+
+def _ship_compose(tree: Path) -> Path:
+    """The compose file ship's gate runs (review follow-up 12): main's at
+    the launch base when the launch wrote the harness checkout, else the
+    tree's pinned copy."""
+    harness = _harness_home(tree)
+    if harness is not None and (harness / "docker").is_dir():
+        return land_compose(harness)
+    return land_compose(tree)
+
+
+def _test_harness(run_tree: Path) -> tuple[Path, dict[str, str]]:
+    """The ``scripts/test`` a gate run in ``run_tree`` executes, and the env
+    names that point it at the tree: main's harness checkout when the
+    launch wrote one (:func:`_materialize_main_harness`), with
+    ``PRECIS_TEST_TREE`` and its own compose file; else the tree's own
+    pinned copy and its compose file."""
+    harness = _harness_home(run_tree)
+    if harness is not None and (harness / "scripts" / "test").is_file():
+        return harness / "scripts" / "test", {
+            _TEST_TREE_KNOB: str(run_tree),
+            "PRECIS_COMPOSE": str(land_compose(harness)),
+        }
+    return run_tree / "scripts" / "test", {
+        "PRECIS_COMPOSE": str(land_compose(run_tree))
+    }
 
 
 def _run_scripts_test(
@@ -3748,12 +5292,14 @@ def _run_scripts_test(
     compute_launch.check()
     host = admission.local_host()
     footprint = _rs._launch_footprint(ctx.store, "land")
+    script, harness_env = _test_harness(tree)
     with (
         admission.hold(
             ctx.store, host, footprint, admission.job_holder(ctx.ref_id)
         ) as adm,
-        subprocess.Popen(
-            [str(tree / "scripts" / "test"), "-rfE", *targets],
+        run_gate_as(
+            "popen",
+            [str(script), "-rfE", *targets],
             cwd=tree,
             env={
                 **land_env(),
@@ -3763,6 +5309,11 @@ def _run_scripts_test(
                 "UV_PYTHON": ship_python(),
                 "PRECIS_TEST_NPROC": test_nproc(),
                 "PRECIS_GATE_SLOTS": land_gate_slots(),
+                # gr8888659: main's harness checkout (or the pinned copy)
+                # and its compose file, never an operator or branch
+                # override, and the test container gets the tree read-only.
+                **harness_env,
+                "PRECIS_TREE_RO": "1",
             },
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -3824,6 +5375,11 @@ def _test_on_integrated_tree(
     """Test the merge result under the land lock, preserving the branch for ship."""
     ancestor = _git(["merge-base", "--is-ancestor", base_ref, "HEAD"], tree).returncode
     if ancestor == 0:
+        # gr8888659: the base is in HEAD and the branch left the harness
+        # alone, so the tree's harness is the base's — pinned to it.
+        why = _pin_harness(tree, base_ref)
+        if why is not None:
+            return "error", [], why
         return _run_scripts_test(ctx, tree, files, QUICK_TEST_TIMEOUT_S)
     if ancestor != 1:
         return "error", [], f"could not read ancestry for {base_ref}"
@@ -3837,7 +5393,11 @@ def _test_on_integrated_tree(
         return "error", [], "could not detach the land branch"
     try:
         merged = _git([*_SYNC_IDENTITY, "merge", "--no-edit", base_ref], tree)
-        if merged.returncode == 0:
+        why = _pin_harness(tree, base_ref) if merged.returncode == 0 else None
+        result: tuple[str, list[str], str]
+        if why is not None:
+            result = "error", [], why
+        elif merged.returncode == 0:
             result = _run_scripts_test(ctx, tree, files, QUICK_TEST_TIMEOUT_S)
         else:
             _git(["merge", "--abort"], tree)
@@ -3865,7 +5425,10 @@ def _red_on_launch_tip(
         deadline = time.monotonic() + QUICK_TEST_TIMEOUT_S
         targets = ids
         red = []
-        detail = ""
+        # gr8888659: the launch tip's own harness, pinned like the branch run's.
+        detail = _pin_harness(tree, base_ref) or ""
+        if detail:
+            targets = []
         while targets:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -3898,7 +5461,7 @@ def quick_test_step(
     :class:`admission.Refused` propagates to :func:`_launch_ship`'s
     attempt-free deferral and an ``OSError`` defers here the same way
     (review td818312). A checked land never gets here."""
-    paths = _rs.changed_paths(tree, base_ref)
+    paths = _rs.changed_paths(tree, base_ref, git=_git)
     files = quick_test_files(paths or [], tree)
     if paths is not None and not files:
         return True
@@ -4047,7 +5610,51 @@ def submit(ctx: Any, spec: Any) -> Any:
     )
     onto = land_target(ctx.store, params, todo_id)
     if number is not None:
+        # Round 6 (addendum 6, item 7): a land never reuses a worktree —
+        # it runs only in one the lander creates at the admitted commit.
+        reused = _reused_pr_tree(ctx, params, number)
+        if reused is not None:
+            _fail(
+                ctx,
+                todo_id,
+                lane,
+                f"a land never reuses a worktree: {reused}",
+                handoff=(
+                    f"land REFUSED: {reused} is a worktree this land did not "
+                    "create; a land runs only in a tree the lander creates at "
+                    "the admitted commit (gr8888659). Nothing ran and nothing "
+                    "was removed: drop the tree, then re-mint the land."
+                ),
+                folder=FOLDER_KEEP,
+            )
+            return None
+        # rule (iv) narrowed: the PR worktree, its branch and its compose
+        # project are journaled BEFORE this land creates them (they did not
+        # exist: _reused_pr_tree refused an existing one above)
+        try:
+            from precis.workers.job_types import dep_check as _dc
+
+            pr_root = _rs.slice_root()
+            pr_tree_path = _dc.pr_tree(pr_root, number)
+            if not os.path.lexists(pr_tree_path):
+                journal = _journal_of(ctx)
+                _journal_add(journal, "pr_tree", str(pr_tree_path))
+                _journal_add(journal, "pr_branch", _dc.pr_branch(number))
+                _journal_add(
+                    journal, "compose", _slice_stacks.project_for_tree(pr_tree_path)
+                )
+        except RuntimeError:
+            pass
         found, why = _pr_worktree(params, number, str((pr or {}).get("head_sha") or ""))
+        if found is not None:
+            # rule (iii): the PR head is this land's admission, recorded
+            # once — every launch and relaunch binds to it
+            ctx.set_meta(**{LAND_OWN_TREE_KEY: str(found)})
+            _record_admission(
+                ctx,
+                str((pr or {}).get("head_sha") or "").strip().lower(),
+                f"pull/{number}/head",
+            )
         if found is None:
             _fail(ctx, todo_id, lane, why, handoff=f"land FAILED: {why}.")
             return None
@@ -4084,68 +5691,32 @@ def submit(ctx: Any, spec: Any) -> Any:
         _land_busy(ctx, int(todo_id), lane, busy["why"])
         return None
     if number is None and tree.exists() and not _launch_on_record(ctx, tree):
-        # The folder is there but nothing was ever launched in it and no
-        # ship is behind it (checked above): a worker that died between the
-        # cut's rename and its last step (the branch on ``head``, ``origin``
-        # set) left it. A land folder holds nothing of its own — cut again.
-        dropped: list[str] = []
-        if not _slice_ws.drop(tree, notes=dropped):
-            _fail_workspace(
-                ctx,
-                todo_id,
-                lane,
-                f"the unfinished folder {tree.name} could not be removed "
-                f"({'; '.join(dropped)[:160]}); next: retry the land",
-            )
-            return None
-        ctx.append_chunk(
-            "job_event",
-            f"land_slice: {tree.name} was left unfinished by an earlier run "
-            "(no launch on record) — dropped, cut again",
+        # The folder is there but nothing was ever launched from it and no
+        # ship is behind it (checked above): a worker that died mid-cut left
+        # it. A land never reuses a folder and deletes nothing (rules i and
+        # iv): refuse attempt-free; the re-minted land (a new job) cuts a
+        # new folder, and the host sweep settles this one.
+        _fail(
+            ctx,
+            todo_id,
+            lane,
+            f"the unfinished folder {tree.name} is never reused or removed by a land",
+            handoff=(
+                f"land REFUSED: {tree.name} was left unfinished by an earlier "
+                "run (no launch on record). A land never reuses a folder and "
+                "deletes nothing (gr8888659): the re-minted land cuts a new "
+                "one; the host sweep settles this one."
+            ),
+            attempt_free="infra-land",
+            folder=FOLDER_KEEP,
         )
+        return None
     if number is None and not tree.exists():
         try:
             _cut_land_folder(ctx, params, todo_id, tree, onto, branch_hint)
         except _slice_ws.WorkspaceError as exc:
             _fail_workspace(ctx, todo_id, lane, str(exc))
             return None
-    # gr702380: top the tree's .venv up with the gate extras from the host
-    # checkout's lockfile — what run_slice does for every build attempt —
-    # then require them in the environment ship will run in. The land
-    # provisions its own clone, so a checkout the deploy role never
-    # reached (an unmanaged `deploy` builder's) still lands.
-    try:
-        sync_note = _slice_ws.sync_build_env(_rs.slice_root(), tree)
-    except RuntimeError as exc:
-        _fail_workspace(ctx, todo_id, lane, str(exc))
-        return None
-    ctx.append_chunk("job_event", f"land_slice: td{todo_id} {sync_note}")
-    try:
-        lack = _land_tree_lack(ctx, host, tree)
-    except admission.Refused as exc:
-        _fail(
-            ctx,
-            todo_id,
-            lane,
-            f"land host preflight deferred on {host}: {exc}",
-            handoff=f"land deferred: {host} lacks capacity for the gate preflight. "
-            "Retry when capacity frees.",
-            attempt_free=ADMISSION_RED_CLASS,
-            folder=FOLDER_KEEP,
-        )
-        return None
-    if lack is not None:
-        _fail(
-            ctx,
-            todo_id,
-            lane,
-            f"host {host} lacks {lack}",
-            handoff=f"land refused: host {host} lacks {lack}. Provision the "
-            "pinned build-ref host and retry the land using the existing build.",
-            attempt_free="host-lacks-gate",
-            folder=FOLDER_KEEP,
-        )
-        return None
     if onto is not None:
         _fetch_onto(tree, onto)
         ctx.set_meta(land_target=onto)
@@ -4169,7 +5740,7 @@ def submit(ctx: Any, spec: Any) -> Any:
     # is GitHub's verified tip when the oracle answers — the tracking
     # ref is branch-writable shared state (review td660513).
     base_ref = _land_base(tree, onto)
-    paths = _rs.changed_paths(tree, base_ref)
+    paths = _rs.changed_paths(tree, base_ref, git=_git)
     hits = ["<unreadable>"] if paths is None else _lanes.engine_hits(paths)
     shared = [] if paths is None else shared_write_hits(paths)
     ctx.set_meta(engine_paths=hits[:50], shared_paths=shared[:50])
@@ -4276,6 +5847,75 @@ def submit(ctx: Any, spec: Any) -> Any:
             ),
         )
         return None
+    # gr8888659: a land runs main's harness, never the branch's. A diff
+    # touching it is refused here, before the first step that executes
+    # anything from the tree (the checked lane's selector below, the
+    # quick lane's test step and ship in _launch_ship), and the tree's
+    # copy is pinned to its committed bytes for those steps.
+    harness = boundary_hits(paths)
+    pin_admitted = pin_bump_admitted(paths, denied)
+    if harness and not (pin_admitted and set(harness) <= PIN_HARNESS_FILES):
+        _refuse_harness(ctx, todo_id, lane, harness)
+        return None
+    _HARNESS_ADMITTED[str(tree)] = frozenset(harness)
+    if harness:
+        _HARNESS_PROVED.add((str(tree), _head_of(tree), base_ref))
+    # Round 5: an untracked or ignored boundary path (a .venv, a nested
+    # conftest.py) refuses the land before the pin; nothing is removed.
+    if _unclean_refusal(ctx, tree, todo_id, lane):
+        return None
+    harness_why = _pin_harness(tree, "HEAD")
+    if harness_why is not None:
+        _fail(
+            ctx,
+            todo_id,
+            lane,
+            f"main's harness could not be pinned in {tree.name}: {harness_why}",
+            handoff=(
+                f"land DEFERRED (not red): the lander could not pin main's "
+                f"harness in its clone ({harness_why}). Nothing ran; the tick "
+                "re-mints the land."
+            ),
+            attempt_free="harness-pin",
+        )
+        return None
+    # gr8888659 (review blocker 1; round 5): only now, past the deny,
+    # harness and loose-path refusals and the pin, is the land's
+    # environment bound — OUTSIDE the tree (:func:`_bind_land_env`, the admitted
+    # HEAD), from the host checkout's lockfile with the gate extras
+    # (gr702380), then required to hold them. Every land child runs under
+    # it (:func:`run_gate_as`).
+    if (
+        _bind_land_env(ctx, tree, todo_id, lane, _admitted_head(ctx, pr), announce=True)
+        is None
+    ):
+        return None
+    try:
+        lack = _land_tree_lack(ctx, host, tree)
+    except admission.Refused as exc:
+        _fail(
+            ctx,
+            todo_id,
+            lane,
+            f"land host preflight deferred on {host}: {exc}",
+            handoff=f"land deferred: {host} lacks capacity for the gate preflight. "
+            "Retry when capacity frees.",
+            attempt_free=ADMISSION_RED_CLASS,
+            folder=FOLDER_KEEP,
+        )
+        return None
+    if lack is not None:
+        _fail(
+            ctx,
+            todo_id,
+            lane,
+            f"host {host} lacks {lack}",
+            handoff=f"land refused: host {host} lacks {lack}. Provision the "
+            "pinned build-ref host and retry the land using the existing build.",
+            attempt_free="host-lacks-gate",
+            folder=FOLDER_KEEP,
+        )
+        return None
     if subject is None:
         if subjects == [] and not paths:
             # review td682306 (gr681208): an empty checkout is the done
@@ -4373,7 +6013,12 @@ def submit(ctx: Any, spec: Any) -> Any:
     wants_spot = (
         onto is None and not shared and (bool(hits) or params.get("checked") is True)
     )
-    spot = spot_selection(tree) if wants_spot else False
+    # round 7a-2 (f, d4): the selector runs only through main's harness
+    # checkout — materialized (and bound on disk) BEFORE it, never the
+    # candidate's own scripts/test
+    if wants_spot:
+        _materialize_main_harness(tree, base_ref)
+    spot = spot_selection(tree, _admitted_head(ctx, pr)) if wants_spot else False
     ctx.set_meta(spot_selection=spot)
     flag = (
         "--quick"
@@ -4763,14 +6408,13 @@ def _adopt_ship(
     flag = busy["stamp"].get("flag") or flag
     if not flag:
         params = dict((ctx.meta or {}).get("params") or {})
-        paths = _rs.changed_paths(tree)
+        paths = _rs.changed_paths(tree, git=_git)
         hits = ["<unreadable>"] if paths is None else _lanes.engine_hits(paths)
         shared = [] if paths is None else shared_write_hits(paths)
-        spot = (
-            spot_selection(tree)
-            if not shared and (hits or params.get("checked") is True)
-            else False
-        )
+        # gr8888659: an adopted ship's tree never passed this worker's
+        # harness rule, so the selector (branch code) does not run here; a
+        # pre-stamp land's relaunch plans --quick.
+        spot = False
         ctx.set_meta(
             engine_paths=hits[:50], shared_paths=shared[:50], spot_selection=spot
         )
@@ -4791,16 +6435,19 @@ def _adopt_ship(
         )
         or ""
     )
-    scratch = tree / "scratch"
     attempt = busy["stamp"].get("attempt")
     launched_todo = busy["stamp"].get("td")
+    # Rule (i): the adopted ship's log and exit file are read from the
+    # lander's run dir only — a stamp without one (a pre-round-7 launch)
+    # gets a fresh, empty run dir, never the tree's scratch/ files.
     attempt_dir = (
         _rs.ops_root() / f"td{launched_todo}" / attempt
-        if attempt and launched_todo
-        else None
+        if re.fullmatch(r"[0-9a-f]{32}", str(attempt or ""))
+        and re.fullmatch(r"[0-9]+", str(launched_todo or ""))
+        else _rs._launch_attempt_dir(ctx, todo_id)
     )
-    exit_file = attempt_dir / "exit" if attempt_dir else scratch / "land_slice.exit"
-    log_file = attempt_dir / "log" if attempt_dir else scratch / "land_slice.log"
+    exit_file = attempt_dir / "exit"
+    log_file = attempt_dir / "log"
     launched = _now()
     handle: dict[str, Any] = {
         "pid": pid,
@@ -5519,14 +7166,37 @@ def _sync_release(
                 note = "skipped: dirty tree"
             else:
                 tip = (
-                    _git(["rev-parse", "--verify", "--quiet", ref], tree).stdout or ""
-                ).strip()
+                    (_git(["rev-parse", "--verify", "--quiet", ref], tree).stdout or "")
+                    .strip()
+                    .lower()
+                )
+                want = (_admitted_head(ctx) or "").strip().lower()
+                # round 7a-2 (a): merge only a VERIFIED tip — the launch's
+                # mirror tip, else what GitHub's oracle serves for <onto> —
+                # into a HEAD that is exactly the admitted commit
+                verified = (
+                    tip == (main_tip or "").lower()
+                    if main_tip
+                    else _oracle_tip(onto) == tip
+                )
+                if not _SHA.fullmatch(tip) or not verified:
+                    note = f"skipped: {onto}'s tip {tip[:12] or '?'} is not verified"
+                    raise _SyncSkip(note)
+                if not _SHA.fullmatch(want) or _head_of(tree).lower() != want:
+                    note = "skipped: HEAD is not the admitted commit"
+                    raise _SyncSkip(note)
                 merging = True
-                merge = _git([*_SYNC_IDENTITY, "merge", "--no-edit", ref], tree)
+                merge = _git([*_SYNC_IDENTITY, "merge", "--no-edit", tip], tree)
                 merging = False
                 if merge.returncode == 0:
                     note = f"synced onto {tip[:12]}"
                     outcome = SYNC_MERGED
+                    # rule (iii): the lander's own merge commit is the new
+                    # admission ONLY when its parents are exactly the
+                    # admitted commit and the tip it merged
+                    if not _readmit_lander_merge(ctx, tree, tip):
+                        note += "; the merge is not the admitted commit + that tip"
+                        outcome = SYNC_LEFT
                 else:
                     names = _git(["diff", "--name-only", "--diff-filter=U"], tree)
                     paths = [p.strip() for p in names.stdout.splitlines() if p.strip()]
@@ -5536,6 +7206,8 @@ def _sync_release(
                         return SYNC_FAILED
                     detail = (merge.stderr or merge.stdout or "").strip()
                     note = f"skipped: merge failed ({detail[:120]})"
+    except _SyncSkip as skip:
+        note = str(skip)
     except (OSError, subprocess.TimeoutExpired) as exc:
         note = f"skipped: git did not answer ({type(exc).__name__})"
         if merging:
@@ -5561,6 +7233,59 @@ def _sync_release(
         )
         return SYNC_FAILED
     return outcome
+
+
+class _SyncSkip(Exception):
+    """A release/resolver sync skip with its note (round 7a-2)."""
+
+
+def _oracle_tip(onto: str) -> str:
+    """What GitHub serves for ``refs/heads/<onto>`` (the
+    :func:`~precis.workers.factory_git_mirror.ls_remote` oracle: a non-repo
+    cwd no on-disk config can redirect), lowercase, else ``""``."""
+    try:
+        url = _github_url(_rs.slice_root())
+        if url is None:
+            return ""
+        got = _factory_git_mirror.ls_remote(
+            url, (onto,), env=_factory_git.git_auth_env(base=land_env())
+        )
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return ""
+    return str((got or {}).get(onto) or "").strip().lower()
+
+
+def _readmit_lander_merge(ctx: Any, tree: Path, tip: str) -> bool:
+    """Rule (iii) for :func:`_sync_release`'s own merge (round 7a-2 a): the
+    admission moves to the commit the LANDER just made only when ONE
+    immutable read of it (``git show -s --format=%H %T %P``) proves it is
+    exactly the integration of the admitted commit and the verified tip:
+    its COMPLETE parent list is ``[admitted, tip]`` (an octopus merge, a
+    third parent, refuses), and its tree is the tree ``git merge-tree
+    --write-tree admitted tip`` computes. The result sha recorded is the
+    one that read named; anything else keeps the old admission, and the
+    bind then refuses the moved HEAD."""
+    want = (_admitted_head(ctx) or "").strip().lower()
+    tip = tip.strip().lower()
+    if not (_SHA.fullmatch(want) and _SHA.fullmatch(tip)):
+        return False
+    shown = _git(["show", "-s", "--format=%H %T %P", "HEAD"], tree)
+    fields = (shown.stdout or "").split() if shown.returncode == 0 else []
+    if len(fields) < 3:
+        return False
+    result, tree_id, parents = fields[0].lower(), fields[1].lower(), fields[2:]
+    if not _SHA.fullmatch(result) or [p.lower() for p in parents] != [want, tip]:
+        return False
+    expect = _git(["merge-tree", "--write-tree", want, tip], tree)
+    expected_tree = (
+        (expect.stdout or "").splitlines()[0].strip().lower()
+        if expect.returncode == 0 and expect.stdout
+        else ""
+    )
+    if not _SHA.fullmatch(expected_tree) or expected_tree != tree_id:
+        return False
+    _record_admission(ctx, result, f"lander merge of {tip} into {want}")
+    return True
 
 
 def _release_sync_conflict(
@@ -5685,9 +7410,10 @@ def _launch_ship(
         params.get("branch")
         or (f"slice/pr-{number}" if number is not None else _rs.slice_branch(todo_id))
     )
-    scratch = tree / "scratch"
-    log_path = scratch / "land_slice.log"
-    exit_path = scratch / "land_slice.exit"
+    # the parked/deferred handles name no files yet: a launch mints its own
+    # run dir outside the tree (rule i)
+    log_path: Path | str = ""
+    exit_path: Path | str = ""
     # release-train T1: a release fix lands onto its release branch —
     # read from the todo on every launch, so a relaunch lands the same
     # place the first launch did.
@@ -5804,12 +7530,8 @@ def _launch_ship(
                 ctx, tree, params, subject, onto
             ):
                 return None
-        evicted = _sweep_stacks(keep=tree)
-        if evicted:
-            ctx.append_chunk(
-                "job_event",
-                "land_slice: evicted idle slice stacks: " + ", ".join(evicted),
-            )
+        # round 7a-2 (e), rule (iv): a land never sweeps OTHER lands' stacks
+        # (enumerating siblings is pruning, the land-env-prune lane's job)
         # gr659929 (review td660513): ship's gates run the branch's own
         # scripts host-side, so ship's tree holds NO credential — not the
         # token in the env, not GH_TOKEN, not a token fd a gate child
@@ -5892,8 +7614,9 @@ def _launch_ship(
                 )
                 return None
         else:
-            # No credential resolves this launch — ship pushes origin on
-            # the host's own credentials, and poll must not read it as
+            # No credential resolves this launch — ship pushes origin
+            # directly (and, under the gr8888659 scrub, with no host
+            # credential, so the push is refused), and poll must not read it as
             # mirrored: drop every record an earlier token-bearing
             # attempt may have left — the launch files AND the durable
             # stamp on the todo (review td660513, second pass).
@@ -5999,7 +7722,6 @@ def _launch_ship(
         # ``precis/__init__.py`` shadowed the trusted package and read the
         # token fd.
         try:
-            scratch.mkdir(parents=True, exist_ok=True)
             if mirror_tips is not None and mirror is not None and url is not None:
                 # The launch tips persist NEXT TO the mirror, under the
                 # main checkout's scratch — never this tree's own
@@ -6050,35 +7772,56 @@ def _launch_ship(
                 ship_env["PATH"] = (
                     str(shim) + os.pathsep + (ship_env.get("PATH") or os.defpath)
                 )
+            target = onto or "main"
+            if mirror is not None and mirror_tips is not None:
+                base = mirror_tips.get(target)
+                if (
+                    base
+                    and _git(
+                        ["fetch", "--quiet", str(mirror), f"refs/heads/{target}"],
+                        tree,
+                    ).returncode
+                    != 0
+                ):
+                    raise RuntimeError(f"could not fetch the test base {base}")
+            else:
+                base = _land_base(tree, onto)
+            if not base:
+                raise RuntimeError(f"could not read the test base for {target}")
+            # gr8888659: every relaunch passes the harness rule again —
+            # refused when the diff touches it, else the tree's copy is
+            # pinned before the test step and again before ship runs it.
+            if not _harness_gate(ctx, tree, base, "HEAD", todo_id, lane):
+                return None
+            # Round 6: the environment is bound to the admitted commit (a
+            # fresh worker re-binds: the ready one for that sha, or a new
+            # sync) before any child starts.
+            if _bind_land_env(ctx, tree, todo_id, lane, _admitted_head(ctx)) is None:
+                return None
+            if _materialize_main_harness(tree, base) is None and flag == "--quick":
+                ctx.append_chunk(
+                    "job_event",
+                    "land_slice: no main harness checkout for this base — the "
+                    "test step runs the tree's pinned copy",
+                )
             if flag == "--quick":
-                target = onto or "main"
-                if mirror is not None and mirror_tips is not None:
-                    base = mirror_tips.get(target)
-                    if (
-                        base
-                        and _git(
-                            ["fetch", "--quiet", str(mirror), f"refs/heads/{target}"],
-                            tree,
-                        ).returncode
-                        != 0
-                    ):
-                        raise RuntimeError(f"could not fetch the test base {base}")
-                else:
-                    base = _land_base(tree, onto)
-                if not base:
-                    raise RuntimeError(f"could not read the test base for {target}")
+                tested = _git(["rev-parse", "HEAD"], tree).stdout.strip()
+                untracked = _untracked(tree) or frozenset()
                 if not quick_test_step(ctx, tree, base, todo_id, lane):
+                    return None
+                if not _tree_gate(ctx, tree, tested, todo_id, lane, untracked):
+                    return None
+                if not _harness_gate(ctx, tree, base, "HEAD", todo_id, lane):
                     return None
             # A parked relaunch (``carry``) has no submit intent: it mints a run
             # dir of its own, so a ship whose handle was never saved can be
             # found by the host sweep like any other launch's.
-            attempt_dir = None
-            if carry is not None or _rs._submit_attempt_dir(ctx, todo_id) is not None:
-                attempt_dir = _rs._launch_attempt_dir(ctx, todo_id)
-                exit_path = attempt_dir / "exit"
-            else:
-                exit_path.unlink(missing_ok=True)
-            log_path = _rs._attempt_log(attempt_dir, log_path)
+            # Rule (i), round 7: EVERY launch's log, exit file and records
+            # live in a run dir of the lander's own (``<ops>/td<id>/<run>``),
+            # never in the tree — no in-tree log, symlink or exit file.
+            attempt_dir = _rs._launch_attempt_dir(ctx, todo_id)
+            exit_path = attempt_dir / "exit"
+            log_path = (attempt_dir / "log").absolute()
             # The deadline rides the handle (gr647913): ``started_at`` + the wall
             # — the clock stamps share the ``_now()`` seam so a worker restart's
             # re-adoption resumes the job's own count instead of restarting the
@@ -6121,7 +7864,8 @@ def _launch_ship(
             # Requires: pairings a release cut honours, gr687874) reach the
             # squash through ship's branch-trailer carriage
             # (scripts/lib/ship-subject.sh::ship_branch_attr_trailers).
-            pid = _launch(
+            pid = run_gate_as(
+                "launch",
                 [ship_bin(tree), flag, *(("--onto", onto) if onto else ()), subject],
                 cwd=tree,
                 log=log_path,
@@ -6132,8 +7876,9 @@ def _launch_ship(
                 # to the real origin URL is rewritten to the lander's
                 # mirror, populated and synced under the credential by
                 # the lander alone. With no token resolvable the rewrite
-                # is absent and the host's own credentials apply, as
-                # before. UV_PYTHON pins ship's `uv run` steps to the
+                # is absent, and since gr8888659 the scrubbed env leaves
+                # ship no host credential either: its push is refused.
+                # UV_PYTHON pins ship's `uv run` steps to the
                 # worker's Python line:
                 # with no .venv in a slice tree uv takes the newest
                 # interpreter satisfying
@@ -6154,6 +7899,16 @@ def _launch_ship(
                     # (td599058): without it gate-slot.sh derives up to 6
                     # slots and a land wave can take the whole VM.
                     "PRECIS_GATE_SLOTS": land_gate_slots(),
+                    # gr8888659: ship's gate stack comes from the pinned
+                    # harness copy (:func:`_pin_harness`), by name, and its
+                    # bind gate mounts the tree read-only (src/, tests/
+                    # writable for ruff's fixes) — set, not inherited.
+                    "PRECIS_COMPOSE": str(_ship_compose(tree)),
+                    "PRECIS_TREE_RO": "1",
+                    # gr8888664: the landed commit is the reviewed tree byte
+                    # for byte — a gate that would need a ruff fix refuses
+                    # the land, nothing is amended.
+                    "PRECIS_SHIP_NO_AUTOFIX": "1",
                 },
                 # The land flock rides into the ship process, so the lock
                 # is held for the run's whole life — a second land_slice
@@ -6259,25 +8014,12 @@ FACTORY_MIRROR_KEY = "factory_mirror"
 
 
 def _read_mirror_tips(tree: Path) -> dict[str, str]:
-    """The legacy launch-tips copy (:data:`MIRROR_TIPS_FILE`): ``{}``
-    when absent or malformed. Consulted only once mirror mode is already
-    established by trusted evidence — a planted copy alone never marks
-    a launch mirrored."""
-    try:
-        raw = json.loads(
-            (tree / "scratch" / MIRROR_TIPS_FILE).read_text(encoding="utf-8")
-        )
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(raw, dict):
-        return {}
-    return {
-        str(k): str(v)
-        for k, v in raw.items()
-        if isinstance(k, str)
-        and isinstance(v, str)
-        and re.fullmatch(r"[0-9a-f]{40}", v)
-    }
+    """The legacy in-tree launch-tips copy (:data:`MIRROR_TIPS_FILE`) is
+    no longer read: rule (i), round 7 — lander state is never read back
+    from a tree. Always ``{}``; the handle's tips and the mirror record
+    beside the mirror are the sources."""
+    del tree
+    return {}
 
 
 def _mirror_in_play(
@@ -6317,6 +8059,18 @@ def _github_url(root: Path) -> str | None:
     tree) — the mirror populate's fetch source and the sync's push
     destination."""
     return _factory_git_mirror.github_url(root, env=land_env())
+
+
+def _github_repo_slug() -> str | None:
+    """``owner/repo`` of the real origin (:func:`_github_url` of the main
+    checkout), for ``GH_REPO`` — so gh never reads a tree's remotes; else
+    ``None``."""
+    try:
+        url = _github_url(_rs.slice_root()) or ""
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"github\.com[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$", url)
+    return f"{m.group(1)}/{m.group(2)}" if m else None
 
 
 #: Seconds a land defers after the mirror→origin sync loses the launch
@@ -6669,6 +8423,28 @@ def _drift_preflight(
         if helper is None:
             return out
     env = _factory_git.git_auth_env(base=land_env())
+    # rule (i): the helper and its cwd are the lander's (the helper's ROOT is
+    # its own home), and gh is told the repository instead of reading the
+    # tree's remotes. Round 7a-2 (b): with a live token the helper's git
+    # reads the lander's own verified MIRROR from the verified main tip —
+    # never the land tree's git dir under the credential; only the
+    # token-free path reads the land clone (GIT_DIR) from origin/main.
+    start = "origin/main"
+    if mirror is not None:
+        if not main_tip or not _SHA.fullmatch(main_tip.lower()):
+            out.update(ran=True, diag="no verified main tip for the mirror read")
+            return out
+        env["GIT_DIR"] = str(mirror)
+        start = main_tip.lower()
+    else:
+        gitdir = (_git(["rev-parse", "--absolute-git-dir"], tree).stdout or "").strip()
+        if not gitdir:
+            out.update(ran=True, diag="the land tree's git dir is unreadable")
+            return out
+        env["GIT_DIR"] = gitdir
+    repo = _github_repo_slug()
+    if repo:
+        env["GH_REPO"] = repo
     # gr702380: the helper's read is `gh api graphql`; when the land env's
     # PATH carries no gh at all the helper can only answer "page 1
     # unanswered" — name the real lack instead. (A PATH-less env — a
@@ -6696,12 +8472,12 @@ def _drift_preflight(
                 str(helper),
                 "--age-hours",
                 "--start",
-                "origin/main",
+                start,
                 "--hours",
                 "48",
                 "--diag",
             ],
-            cwd=tree,
+            cwd=helper.parents[2] if helper.parent.name == "lib" else helper.parents[1],
             # The helper's `gh api` read is the lander's own GitHub call,
             # so the credential wiring — on the allowlist env, not the
             # worker's whole env (gr659929). The allowlist's
@@ -6736,14 +8512,24 @@ def _drift_preflight(
     return out
 
 
-#: Where the preflight materialises main's copy of the drift helper. Under
-#: ``scratch/`` so the helper's ``ROOT`` (two levels up) is still the tree.
-#: Since gr550044 the logic lives in ``scripts/lib/last_gated_main_sha.py``
-#: (the dotless name is a shim that execs it), so the lib path is tried
-#: first — a materialised shim alone could not find its module. The lib
-#: copy lands at ``scratch/lib/`` so its ``parents[2]`` is still the tree.
-PREFLIGHT_HELPER_REL = Path("scratch") / "last-gated-main-sha"
-PREFLIGHT_LIB_REL = Path("scratch") / "lib" / "last_gated_main_sha.py"
+#: Where the preflight materialises main's copy of the drift helper,
+#: relative to a fresh lander-owned home (:func:`_drift_helper_home`) —
+#: rule (i), round 7: never in the tree (it used to be ``scratch/``, which
+#: also made every non-release land refuse itself as not pristine). Since
+#: gr550044 the logic lives in ``scripts/lib/last_gated_main_sha.py`` (the
+#: dotless name is a shim that execs it), so the lib path is tried first;
+#: its ``parents[2]`` (the helper's ``ROOT`` and cwd) is that home, and
+#: the helper reads the tree's git through ``GIT_DIR``.
+PREFLIGHT_HELPER_REL = Path("scripts") / "last-gated-main-sha"
+PREFLIGHT_LIB_REL = Path("scripts") / "lib" / "last_gated_main_sha.py"
+
+
+def _drift_helper_home() -> Path:
+    """A new, empty lander-owned directory for one preflight's helper copy
+    (``<ops>/drift-helper/<uuid>``) — outside every tree (rule i)."""
+    home = _rs.ops_root() / "drift-helper" / uuid.uuid4().hex
+    home.mkdir(parents=True)
+    return home
 
 
 def _mirror_preflight_helper(
@@ -6784,20 +8570,26 @@ def _mirror_preflight_helper(
             timeout=30.0,
         )
         if cp.returncode == 0 and cp.stdout.strip():
-            target = tree / rel
-            try:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(cp.stdout, encoding="utf-8")
-                target.chmod(0o755)
-                return target
-            except OSError:
-                log.warning("land_slice: could not write %s", target, exc_info=True)
+            return _write_helper(rel, cp.stdout)
     return None
+
+
+def _write_helper(rel: Path, text: str) -> Path | None:
+    """Write one helper copy under a fresh :func:`_drift_helper_home`."""
+    try:
+        target = _drift_helper_home() / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        target.chmod(0o755)
+        return target
+    except OSError:
+        log.warning("land_slice: could not write the drift helper", exc_info=True)
+        return None
 
 
 def _preflight_helper(tree: Path) -> Path | None:
     """The drift helper the preflight runs: ``origin/main``'s copy, written to
-    ``scratch/`` in ``tree`` after a fetch, else the tree's own helper, else
+    ``scratch/`` in ``tree`` after a fetch (never the tree's own copy, gr8888659), else
     ``None``.
 
     The TOKEN-FREE path only — :func:`_drift_preflight` calls this only
@@ -6818,20 +8610,10 @@ def _preflight_helper(tree: Path) -> Path | None:
     ):
         cp = _git(["show", f"origin/main:{src}"], tree)
         if cp.returncode == 0 and cp.stdout.strip():
-            target = tree / rel
-            try:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(cp.stdout, encoding="utf-8")
-                target.chmod(0o755)
-                return target
-            except OSError:
-                log.warning("land_slice: could not write %s", target, exc_info=True)
-    for own in (
-        tree / "scripts" / "lib" / "last_gated_main_sha.py",
-        tree / "scripts" / "last-gated-main-sha",
-    ):
-        if own.is_file():
-            return own
+            return _write_helper(rel, cp.stdout)
+    # gr8888659 (review blocker 8): never the branch's own copy — with
+    # main's unreadable the preflight has no helper, and ship's own guard
+    # decides.
     return None
 
 
@@ -6919,7 +8701,7 @@ def _defer_to_main(
         "polled_at",
     ):
         handle.pop(key, None)
-    Path(str(handle.get("exit_file") or os.devnull)).unlink(missing_ok=True)
+    _drop_exit_file(handle)
     handle.update(last_refusal=cross, not_before=due.strftime(_TS_FMT))
     handle[counter] = refusals
     if probe is None and side == "main":
@@ -7008,10 +8790,14 @@ def _launch_verify(
     argv: list[str] | None = None,
     store: Any = None,
     job_id: int | None = None,
+    admitted: str | None = None,
 ) -> dict[str, Any] | None:
     """Detached ``scripts/test <ids>`` in ``run_tree``, the log and exit
-    file under the SLICE tree's ``scratch/`` so they outlive a probe
-    worktree. ``argv`` replaces the bare id list (the ``deselect``
+    file in a run dir of the lander's own (rule i: never in a tree), so
+    they outlive a probe worktree. Rule (iii): ``run_tree``'s HEAD must be
+    exactly ``admitted`` (the land's admitted commit, or the origin/main
+    tip the main probe was cut at) — a missing admission or any other HEAD
+    launches nothing. ``argv`` replaces the bare id list (the ``deselect``
     phase's ``<targets> -n0 -m "not slow" --deselect <id>…``) while ``ids`` keeps the
     failing ids the phase is about. ``None`` when the launch itself
     failed — the caller falls back to the ordinary red.
@@ -7026,18 +8812,46 @@ def _launch_verify(
             "ids": list(ids),
             "run_tree": str(run_tree),
             "launch_pending": {"argv": argv},
+            "admitted": admitted,
             "deadline": compute_launch.deadline()
             or _now().timestamp() + wall_seconds(),
         }
-    scratch = slice_tree / "scratch"
-    log_path = scratch / f"land_verify_{phase}.log"
-    exit_path = scratch / f"land_verify_{phase}.exit"
+    del slice_tree  # rule (i): nothing of the lander's is written there
+    want = (admitted or "").strip().lower()
+    head = _head_of(run_tree).lower()
+    if not _SHA.fullmatch(want) or head != want:
+        log.warning(
+            "land_slice: verify launch (%s) refused: HEAD %s is not the admitted "
+            "commit %s",
+            phase,
+            head[:12] or "unreadable",
+            want[:12] or "(none on record)",
+        )
+        return None
+    runs = _rs.ops_root() / "verify-runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    run_dir = runs / f"{phase}-{uuid.uuid4().hex}"
+    run_dir.mkdir()
+    log_path = run_dir / "log"
+    exit_path = run_dir / "exit"
+    # gr8888659: the probe runs the run tree's harness — pinned to its
+    # committed bytes first, as for the test step and ship.
+    pinned = _pin_harness(run_tree, "HEAD")
+    if pinned is not None:
+        log.warning("land_slice: verify launch (%s) not pinned: %s", phase, pinned)
+        return None
+    # round 6: a probe tree's children get an environment outside it too
+    probe_env = _reserve_land_env(run_tree)
+    if probe_env is None:
+        log.warning("land_slice: verify launch (%s): HEAD unreadable", phase)
+        return None
     try:
-        scratch.mkdir(parents=True, exist_ok=True)
-        exit_path.unlink(missing_ok=True)
-        pid = _launch(
-            [str(run_tree / "scripts" / "test"), *(argv if argv is not None else ids)],
+        script, harness_env = _test_harness(run_tree)
+        pid = run_gate_as(
+            "launch",
+            [str(script), *(argv if argv is not None else ids)],
             cwd=run_tree,
+            venv=probe_env,
             log=log_path,
             exit_file=exit_path,
             # A gate run of the branch's tests on the host: the scrubbed
@@ -7050,6 +8864,8 @@ def _launch_verify(
                 "UV_PYTHON": ship_python(),
                 "PRECIS_TEST_NPROC": test_nproc(),
                 "PRECIS_GATE_SLOTS": land_gate_slots(),
+                **harness_env,
+                "PRECIS_TREE_RO": "1",
             },
             store=store,
             work_class="verify",
@@ -7073,6 +8889,7 @@ def _launch_verify(
         "log": str(log_path),
         "exit_file": str(exit_path),
         "run_tree": str(run_tree),
+        "admitted": want,
         "started_at": launched.strftime(_TS_FMT),
         # The phase's own deadline rides the handle the same way
         # (gr647913) — its wall counts from its own launch.
@@ -7195,12 +9012,26 @@ def _start_main_verify(ctx: Any, handle: dict[str, Any], v: dict[str, Any]) -> b
     except RuntimeError as exc:
         ctx.append_chunk("job_event", f"land_slice: main probe skipped ({exc})")
         return False
-    main_tree = _rs.worktrees_dir(root) / f"slice-main-td{todo_id}"
+    # round 7a-2 (e): the probe is named by THIS job too, and journaled
+    # (with its compose project) BEFORE the add — its cleanup removes
+    # exactly that, never a same-named leftover it did not make
+    job_id = int(getattr(ctx, "ref_id", 0) or 0)
+    main_tree = _rs.worktrees_dir(root) / f"slice-main-td{todo_id}-j{job_id}"
     project = _slice_stacks.project_for_tree(main_tree)
+    journal = _journal_of(ctx)
     # What this job is about to make goes on the job meta BEFORE the add:
     # a kill (or a crash) after this point must be able to remove it.
     ctx.set_meta(main_probe={"tree": str(main_tree), "stack": project})
     if not _clear_stale_main_probe(ctx, root, main_tree, project, todo_id):
+        return False
+    if not (
+        _journal_add(journal, "main_probe", str(main_tree))
+        and _journal_add(journal, "compose", project)
+    ):
+        ctx.append_chunk(
+            "job_event", "land_slice: main probe skipped (its journal is unwritable)"
+        )
+        ctx.set_meta(main_probe=None)
         return False
     # Lands run in their own clones, so nothing fetches in the host checkout
     # any more: its ``origin/main`` is refreshed here from the hub. The hub's
@@ -7233,7 +9064,22 @@ def _start_main_verify(ctx: Any, handle: dict[str, Any], v: dict[str, Any]) -> b
             ],
             root,
         )
-    add = _git(["worktree", "add", "--detach", str(main_tree), "origin/main"], root)
+    # rule (iii): the probe is cut at ONE tip, read once, and must still be
+    # it at launch
+    main_tip = (
+        (
+            _git(
+                ["rev-parse", "--verify", "--quiet", "origin/main^{commit}"], root
+            ).stdout
+            or ""
+        )
+        .strip()
+        .lower()
+    )
+    add = _git(
+        ["worktree", "add", "--detach", str(main_tree), main_tip or "origin/main"],
+        root,
+    )
     if add.returncode != 0:
         ctx.append_chunk(
             "job_event",
@@ -7252,10 +9098,11 @@ def _start_main_verify(ctx: Any, handle: dict[str, Any], v: dict[str, Any]) -> b
             argv=["-rap", *ids],
             store=ctx.store,
             job_id=ctx.ref_id,
+            admitted=main_tip,
         )
     except admission.Refused:
-        # Capacity, not evidence: drop the throwaway tree and let the
-        # caller defer attempt-free (review td702053).
+        # Capacity, not evidence: drop the throwaway tree (this job's own,
+        # journaled above) and let the caller defer attempt-free.
         _git(["worktree", "remove", "--force", str(main_tree)], root)
         ctx.set_meta(main_probe=None)
         raise
@@ -7264,6 +9111,7 @@ def _start_main_verify(ctx: Any, handle: dict[str, Any], v: dict[str, Any]) -> b
         ctx.set_meta(main_probe=None)
         return False
     verify["main_tree"] = str(main_tree)
+    verify["journal"] = str(journal) if journal is not None else ""
     _promote_verify(handle, verify)
     ctx.append_chunk(
         "job_event",
@@ -7281,61 +9129,57 @@ def _start_main_verify(ctx: Any, handle: dict[str, Any], v: dict[str, Any]) -> b
 def _clear_stale_main_probe(
     ctx: Any, root: Path, main_tree: Path, project: str, todo_id: int
 ) -> bool:
-    """What ``_start_main_verify`` clears before its add, when a crashed
-    run left ``slice-main-td<id>`` behind: ``worktree prune`` drops
-    registrations whose dirs vanished; if the path is still a REGISTERED
-    worktree it comes down through git; if it is an unregistered leftover
-    directory it is deleted — only that exact validated path, never
-    anything else. ``False`` → the ordinary red."""
-    _git(["worktree", "prune"], root)
+    """Round 7a-2 (e), rule (iv) narrowed: the probe path is this job's own
+    (``slice-main-td<id>-j<job>``); a tree already THERE is a leftover of
+    this same job only when its journal recorded creating it — then it is
+    removed by that exact path (a registered worktree through git). No
+    ``worktree prune`` (enumerating siblings), no name-based deletion of
+    anything the journal does not name: such a path is left alone and the
+    probe does not run (``False`` → the ordinary red)."""
+    del todo_id
+    if not os.path.lexists(main_tree):
+        return True
+    journal = _journal_of(ctx)
+    if not _journal_has(journal, "main_probe", str(main_tree)):
+        ctx.append_chunk(
+            "job_event",
+            f"land_slice: {main_tree.name} is there and not in this land's "
+            "journal — left alone, the main probe does not run",
+        )
+        return False
     listed = _git(["worktree", "list", "--porcelain"], root)
-    registered = set()
-    if listed.returncode == 0:
-        registered = {
-            ln.split(None, 1)[1].strip()
-            for ln in (listed.stdout or "").splitlines()
-            if ln.startswith("worktree ")
-        }
+    registered = {
+        ln.split(None, 1)[1].strip()
+        for ln in (listed.stdout or "").splitlines()
+        if listed.returncode == 0 and ln.startswith("worktree ")
+    }
+    if _journal_has(journal, "compose", project) and project.startswith(
+        _slice_stacks.SLICE_PREFIX
+    ):
+        _evict_stack(project, volumes=True)
     if str(main_tree) in registered or os.path.realpath(main_tree) in registered:
-        if project.startswith(_slice_stacks.SLICE_PREFIX):
-            _evict_stack(project, volumes=True)
         stale = _git(["worktree", "remove", "--force", str(main_tree)], root)
         if stale.returncode != 0:
             ctx.append_chunk(
                 "job_event",
-                "land_slice: stale main probe worktree remove failed: "
+                "land_slice: this job's earlier main probe worktree remove failed: "
                 f"{(stale.stderr or stale.stdout).strip()[:200]}",
             )
             return False
-        ctx.append_chunk(
-            "job_event",
-            f"land_slice: removed stale main probe worktree {main_tree.name}",
-        )
         return True
-    if not main_tree.exists():
-        return True
-    # An unregistered leftover directory — debris git no longer knows
-    # about. Deleted only when it is exactly the expected probe path.
-    expected = _rs.worktrees_dir(root) / f"slice-main-td{todo_id}"
-    if main_tree != expected:
-        ctx.append_chunk(
-            "job_event",
-            f"land_slice: refusing to delete {main_tree} (not {expected})",
-        )
-        return False
-    if project.startswith(_slice_stacks.SLICE_PREFIX):
-        _evict_stack(project, volumes=True)
     try:
+        if main_tree.is_symlink():
+            return False
         shutil.rmtree(main_tree)
     except OSError as exc:
         ctx.append_chunk(
             "job_event",
-            f"land_slice: stale main probe leftover remove failed: {exc}",
+            f"land_slice: this job's earlier main probe leftover remove failed: {exc}",
         )
         return False
     ctx.append_chunk(
         "job_event",
-        f"land_slice: deleted stale main probe leftover {main_tree.name}",
+        f"land_slice: removed this job's earlier main probe {main_tree.name}",
     )
     return True
 
@@ -7349,7 +9193,14 @@ def _drop_main_verify(v: dict[str, Any]) -> list[str]:
         return notes
     main_tree = Path(raw)
     project = _slice_stacks.project_for_tree(main_tree)
-    if project.startswith(_slice_stacks.SLICE_PREFIX):
+    # round 7a-2 (e): only the probe this land's journal recorded creating
+    journal = Path(str(v.get("journal") or "")) if v.get("journal") else None
+    if not _journal_has(journal, "main_probe", raw):
+        notes.append(f"main probe {main_tree.name}: left (not in this land's journal)")
+        return notes
+    if _journal_has(journal, "compose", project) and project.startswith(
+        _slice_stacks.SLICE_PREFIX
+    ):
         notes.append(
             f"main probe stack {project}: "
             + ("down" if _evict_stack(project, volumes=True) else "down FAILED")
@@ -7414,6 +9265,7 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
                 argv=v["launch_pending"]["argv"],
                 store=ctx.store,
                 job_id=ctx.ref_id,
+                admitted=v.get("admitted"),
             )
         except admission.Refused as exc:
             return _defer_admission_refused(ctx, handle, str(v["phase"]), exc)
@@ -7587,6 +9439,7 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
                     argv=argv,
                     store=ctx.store,
                     job_id=ctx.ref_id,
+                    admitted=_admitted_head(ctx),
                 )
             except admission.Refused as exc:
                 return _defer_admission_refused(ctx, handle, "deselect", exc)
@@ -7659,7 +9512,7 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
     receipt = _checked_target_receipt(handle)
     selections = None
     if receipt is None:
-        full = _checked_selection_full(tree)
+        full = _checked_selection_full(tree, _admitted_head(ctx))
         if full is False:
             return _ordinary_ship_red(ctx, handle)
         if full is None:
@@ -7674,7 +9527,7 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
             selections = [targets]
         elif targets is not None and kind == "testmon":
             # Ship had already rebased when it selected the static leg.
-            out = _selector_stdout(tree, 120)
+            out = _selector_stdout(tree, 120, admitted=_admitted_head(ctx))
             head, _, static = (out or "").partition("\n")
             if head in {"testmon=0", "testmon=1"}:
                 static_targets = _bounded_test_targets(static.splitlines())
@@ -7708,6 +9561,7 @@ def _poll_verify(ctx: Any, handle: dict[str, Any]) -> bool:
             argv=legs[0],
             store=ctx.store,
             job_id=ctx.ref_id,
+            admitted=_admitted_head(ctx),
         )
     except admission.Refused as exc:
         return _defer_admission_refused(ctx, handle, "deselect", exc)
@@ -7774,7 +9628,7 @@ def _land_without_main_reds(
         f"land_slice: {', '.join(ids)} red on origin/main too — {why}; "
         "relaunching scripts/ship --quick",
     )
-    Path(str(handle.get("exit_file") or os.devnull)).unlink(missing_ok=True)
+    _drop_exit_file(handle)
     fresh = _launch_ship(ctx, tree, "--quick", subject, carry=handle)
     if fresh is None:
         return True
@@ -7897,6 +9751,26 @@ def poll(ctx: Any, handle: Any) -> bool:
     if not isinstance(handle, dict):
         ctx.record_failure(f"land_slice: malformed handle {handle!r}")
         return True
+    # round 7a-2 (c): resumed launch evidence is read only from the lander's
+    # own run dirs — a log or exit path in a tree, outside ops, or through a
+    # symlink refuses the recovery before anything reads it
+    foreign = _foreign_evidence(handle)
+    if foreign:
+        params = (getattr(ctx, "meta", None) or {}).get("params") or {}
+        _fail(
+            ctx,
+            int(params.get("todo_id") or 0),
+            params.get("lane"),
+            f"resumed launch evidence is not the lander's own: {foreign}",
+            handoff=(
+                "land REFUSED: the saved handle names launch evidence outside "
+                f"the lander's own run dirs ({foreign}); nothing was read from "
+                "it (gr8888659). The re-minted land starts a fresh launch."
+            ),
+            attempt_free="infra-land",
+            folder=FOLDER_KEEP,
+        )
+        return True
     if isinstance(handle.get("verify"), dict) and "launch_pending" in handle["verify"]:
         return _poll_verify(ctx, handle)
     if handle.get("not_before"):
@@ -8015,7 +9889,7 @@ def poll(ctx: Any, handle: Any) -> bool:
             # fallback lane (Reto 2026-11-05, me570388). No attempt is
             # consumed and no builder is asked to fix what the ship said
             # about itself.
-            Path(str(handle.get("exit_file") or os.devnull)).unlink(missing_ok=True)
+            _drop_exit_file(handle)
             ctx.append_chunk(
                 "job_event",
                 f"land_slice: {cross} — relaunching scripts/ship "
@@ -8078,6 +9952,7 @@ def poll(ctx: Any, handle: Any) -> bool:
                         run_tree=tree,
                         store=ctx.store,
                         job_id=ctx.ref_id,
+                        admitted=_admitted_head(ctx),
                     )
                 except admission.Refused as exc:
                     return _defer_admission_refused(ctx, handle, "verify", exc)
@@ -8650,7 +10525,7 @@ def _landed_finish(
     except Exception as exc:  # pragma: no cover — reported, the land stands
         log.warning("land_slice: logbook write for td%d failed", todo_id, exc_info=True)
         summary.append(f"logbook: write FAILED ({exc})")
-    cleanup = _cleanup(tree, branch, todo_id, store)
+    cleanup = _cleanup(tree, branch, todo_id, store, journal=_journal_of(ctx))
     summary += cleanup
     closed_pr = None
     try:
@@ -8831,8 +10706,14 @@ def kill(ctx: Any, handle: Any) -> None:
     tree = str(probe.get("tree") or "")
     if not tree:
         return
+    # round 7a-2 (e): only the probe (and stack) this land's journal names
+    journal = _journal_of(ctx)
+    if not _journal_has(journal, "main_probe", tree):
+        return
     stack = str(probe.get("stack") or "")
-    if stack.startswith(_slice_stacks.SLICE_PREFIX):
+    if _journal_has(journal, "compose", stack) and stack.startswith(
+        _slice_stacks.SLICE_PREFIX
+    ):
         _evict_stack(stack, volumes=True)
     try:
         root = _rs.slice_root()

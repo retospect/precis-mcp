@@ -1,0 +1,11 @@
+# The land's hardened git configuration (gr8888659 rule ii, round 7a-2):
+# ONE list, read by scripts/fleet-wave (session land), land_slice /
+# factory_git_mirror (factory land: TRUSTED_ARGS and land_env's
+# GIT_CONFIG_COUNT) and scripts/lib/scrub-env.sh. One `key=value` per line;
+# every git a land starts gets each as `-c key=value` or a GIT_CONFIG_COUNT
+# entry, with GIT_CONFIG_NOSYSTEM=1, GIT_CONFIG_GLOBAL=/dev/null and
+# GIT_ATTR_NOSYSTEM=1 beside them. Widen, never narrow.
+core.hooksPath=/dev/null
+core.fsmonitor=false
+core.attributesFile=/dev/null
+protocol.ext.allow=never

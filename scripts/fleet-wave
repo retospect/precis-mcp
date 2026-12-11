@@ -173,25 +173,26 @@ with ``{coordinator}`` and ``{release_owner}`` filled. FLEET_LEGACY_FOOTERS=1
 restores the pre-v2 launch for one release: footers/<readonly|qland>.txt
 (which also needs ``{approval}``) and no apply.
 
-Landing (``land``). A branch lands only by ship run in its own tree, so
-a tier-R builder's work is landed by ``fleet-wave land TREE``, which runs
-``TREE/scripts/ship`` in one of its gate modes — ``--quick`` (the
-default: lint + fast DB-free guards, no pytest), ``--checked`` (opt-in,
-adds the selected
-pytest) or ``--remote`` (harness diffs) — with cwd=TREE and the
-output in ``$FLEET_STATE/land/<tree>-<stamp>.log``; it prints the log path
-and ship's exit code and returns it. It never cherry-picks or creates a
-branch (a copy leaves the builder's branch looking unmerged forever), and
-refuses a tree whose lock names a live OTHER session pid, that already has
-a ship running in it, or that has an active subagent task — and any run
-outside ``FLEET_COORDINATOR_TREE``. A lock whose pid is in the land's own
-ancestor chain is the calling session itself — what a failed land's ship
-re-assertion leaves behind (gr574979) — so a retry is not refused by it,
-and a failed run releases that lock before returning, leaving the tree
-free for the builder's relaunch (gr753258). A failed run whose log shows
-a bare ``remote rejected … (failed)``
-push (the transient host-error class ship's race classifier declines) is
-retried once.
+Landing (``land``). ``fleet-wave land TREE --sha <full sha>`` lands a
+tier-R builder's branch at ONE admitted commit — the reviewed one — by
+running ship in THE LANDER'S OWN CLONE of it
+(``$FLEET_STATE/land-clone/<tree>-<sha12>``: its own git dir, the shared
+objects borrowed read-only, the commit checked out on the builder's branch
+name), in one of ship's gate modes — ``--quick`` (the default: lint + fast
+DB-free guards, no pytest), ``--checked`` (opt-in, adds the selected
+pytest) or ``--remote`` (harness diffs) — with the output in
+``$FLEET_STATE/land/<tree>-<stamp>.log``; it prints the log path and
+ship's exit code and returns it. The land rules (round 7: state outside
+the tree, a fixed allowlist environment, exact full-sha equality, no
+deletion, the lander's own clone) are in :func:`cmd_land`'s docstring.
+It never cherry-picks, and refuses a tree whose lock names a live OTHER
+session pid, that already has a ship running in it, or that has an active
+subagent task — and any run outside ``FLEET_COORDINATOR_TREE``. A lock
+whose pid is in the land's own ancestor chain is the calling session
+itself (gr574979), and a failed run releases that lock (gr753258). A
+failed run whose log shows a bare ``remote rejected … (failed)`` push is
+retried once, only while the clone is still pristine at the admitted
+commit.
 
 The approval ledger lives in ``$FLEET_STATE/approvals/<tree>.tsv`` (never
 the repo: its lines carry user and session ids, and the repo is public).
@@ -289,6 +290,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -296,6 +298,7 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import IO, Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The pane parsers live in scripts/fleet_panes.py (shared with
@@ -364,10 +367,14 @@ class Fleet:
         # devin-tree would reject, so Devin launches pass --model only when set.
         self.model_set: str = args.model or os.environ.get("FLEET_MODEL", "")
         self.model: str = self.model_set or "opus"
-        self.repo = Path(
-            git("rev-parse", "--show-toplevel", cwd=Path.cwd()).strip() or "."
+        # gr8888659 7a-2 (g): the startup reads run under the lander's
+        # hardened git (no system/global config, no hooks or fsmonitor)
+        top = _tree_git(Path.cwd(), "rev-parse", "--show-toplevel")
+        self.repo = Path((top.stdout if top.returncode == 0 else "").strip() or ".")
+        cd = _tree_git(
+            Path.cwd(), "rev-parse", "--path-format=absolute", "--git-common-dir"
         )
-        common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        common = cd.stdout if cd.returncode == 0 else ""
         self.main = Path(common.strip()).parent if common.strip() else self.repo
         wt = args.worktrees or os.environ.get("FLEET_WORKTREES", "")
         self.worktrees = Path(wt) if wt else self.main / ".claude" / "worktrees"
@@ -509,30 +516,52 @@ def _bad_tree(tree: str) -> bool:
     return not re.fullmatch(r"[A-Za-z0-9._-]+", tree) or ".." in tree
 
 
-def _active_subagent_task(tree: Path) -> str:
+def _gitdir_of_file(tree: Path) -> str:
+    """A linked worktree's git dir, read from its ``.git`` file (``gitdir:
+    <path>``) without running git in it; ``""`` when it is not one."""
+    try:
+        text = (tree / ".git").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    m = re.fullmatch(r"gitdir: (.+)\n?", text)
+    if m is None:
+        return ""
+    gd = Path(m.group(1).strip())
+    return str(gd if gd.is_absolute() else (tree / gd).resolve())
+
+
+def _active_subagent_task(tree: Path, env: dict[str, str] | None = None) -> str:
     helper = SCRIPTS / "hooks" / "subagent-task-state.py"
     if not helper.is_file():
         return "state-check-unavailable"
     proc = subprocess.run(
-        ["python3", str(helper), "check", str(tree)],
+        ["python3", "-I", str(helper), "check", str(tree)]
+        if env is not None
+        else ["python3", str(helper), "check", str(tree)],
         capture_output=True,
         text=True,
         encoding="utf-8",
         check=False,
+        env=env,
     )
     if proc.returncode == 0:
         return proc.stdout.strip() or "unknown"
     return "" if proc.returncode == 1 else "state-check-unavailable"
 
 
-def _ship_lock_pid(tree: Path) -> int | None:
+def _ship_lock_pid(tree: Path, *, nogit: bool = False) -> int | None:
     """The pid of a live scripts/ship running inside <tree>, or None.
 
     The per-worktree ship lock (scripts/lib/ship-lock.sh) sits at
     ``<git rev-parse --absolute-git-dir>/precis-ship-worktree.lock.d`` and
     its holder file is ``<cwd> pid=<N> host=<H>``. A missing lock dir, an
-    unparseable holder, or a dead pid is no guard."""
-    gitdir = git("rev-parse", "--absolute-git-dir", cwd=tree).strip()
+    unparseable holder, or a dead pid is no guard. ``nogit`` (the land,
+    rule v) reads the tree's ``.git`` file instead of running git there."""
+    gitdir = (
+        _gitdir_of_file(tree)
+        if nogit
+        else git("rev-parse", "--absolute-git-dir", cwd=tree).strip()
+    )
     if not gitdir:
         return None
     try:
@@ -3245,21 +3274,6 @@ def _resolve_tree(f: Fleet, ref: str) -> Path | None:
     return p.resolve() if p.is_absolute() and p.is_dir() else None
 
 
-def _registered_trees(f: Fleet) -> dict[Path, str]:
-    """Registered worktree path -> its ``locked`` reason ('' when unlocked,
-    ``locked`` alone when the lock carries no reason), via
-    ``git worktree list --porcelain``."""
-    out: dict[Path, str] = {}
-    cur: Path | None = None
-    for ln in git("worktree", "list", "--porcelain", cwd=f.main).splitlines():
-        if ln.startswith("worktree "):
-            cur = Path(ln[len("worktree ") :]).resolve()
-            out[cur] = ""
-        elif ln.startswith("locked") and cur is not None:
-            out[cur] = ln[len("locked") :].strip() or "locked"
-    return out
-
-
 def _pid_alive(pid: int) -> bool:
     """scripts/inflight's pid_alive: EPERM (another user's live pid) is alive."""
     try:
@@ -3331,10 +3345,10 @@ def _release_own_land_lock(f: Fleet, tree: Path) -> bool:
     live-session lock was refused before the ship ran and is left
     untouched; a successful run keeps ship's lock, which ``close``
     releases with the tree."""
-    reason = _registered_trees(f).get(tree)
+    reason = _registered_branches(f).get(tree, ("", ""))[0]
     if not reason or not _own_session_lock(reason):
         return False
-    git("worktree", "unlock", str(tree), cwd=f.main)
+    _tree_git(f.main, "worktree", "unlock", str(tree))
     return True
 
 
@@ -3355,14 +3369,719 @@ def _push_retryable(log: Path) -> bool:
     return bool(_REMOTE_REJECT_FAILED.search(text))
 
 
-def cmd_land(f: Fleet, a: argparse.Namespace) -> int:
-    """Land a builder tree's own branch by running ship in that tree.
+#: scripts/ship's ``HARNESS_DIFF`` case — the ROUTING rule (Reto's
+#: ruling): the paths only the ``--remote`` lane may land. Checked here, in
+#: the coordinator's own copy (gr8888659), because the builder tree's ship
+#: is the branch's and could drop its own refusal.
+LAND_HARNESS_GLOBS: tuple[str, ...] = (
+    "scripts/ship",
+    "scripts/test",
+    "scripts/lib/*",
+    ".github/*",
+)
 
-    No cherry-pick, no new branch: a branch lands only by ship run in its
-    own tree, so the builder's branch is the thing that becomes merged.
-    A failed run releases the worktree lock its ship re-asserted with the
-    calling session's pid (gr753258) — that lock is the land's own, and it
-    would otherwise refuse the builder's relaunch as a live other session.
+#: The land boundary — the SECURITY list of paths the host executes, or
+#: that configure what it executes, at a land (gr8888659). Read from this
+#: script's own checkout, never the builder tree's. A boundary path outside
+#: the routing rule (scripts/gripe-note, a conftest.py, pyproject.toml, …)
+#: lands only with ``--harness-reviewed``: the reviewer's HARNESS line said
+#: what the change does, because the tree's ship runs it with this
+#: session's credentials.
+LAND_BOUNDARY = (
+    Path(__file__).resolve().parent.parent
+    / "src"
+    / "precis"
+    / "data"
+    / "land-boundary.ere"
+)
+
+#: Rule (ii) for git (round 7, 7a-2): the ONE shared list — read from this
+#: script's own checkout (``src/precis/data/land-git-config.txt``, as
+#: land_slice and scrub-env.sh read it): no system or global config, no
+#: hooks, no fsmonitor, no global attributes file, no ``ext::`` transport,
+#: no replace objects. Given as ``-c`` flags to the lander's own git and,
+#: through ``GIT_CONFIG_COUNT``, to any git a land child starts.
+LAND_GIT_CONFIG = (
+    Path(__file__).resolve().parent.parent
+    / "src"
+    / "precis"
+    / "data"
+    / "land-git-config.txt"
+)
+
+
+def _land_git_config() -> tuple[tuple[str, str], ...]:
+    """The shared list's ``(key, value)`` pairs; raises when it is
+    unreadable or empty (fail closed: no land git runs without it)."""
+    pairs = []
+    for line in LAND_GIT_CONFIG.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            key, sep, value = line.partition("=")
+            if not sep or not key.strip():
+                raise ValueError(f"land-git-config: malformed line {line!r}")
+            pairs.append((key.strip(), value.strip()))
+    if not pairs:
+        raise ValueError("land-git-config: the list is empty")
+    return tuple(pairs)
+
+
+_LANDER_GIT_CONFIG: tuple[tuple[str, str], ...] = _land_git_config()
+_TREE_GIT_ARGS: tuple[str, ...] = (
+    *(x for k, v in _LANDER_GIT_CONFIG for x in ("-c", f"{k}={v}")),
+    "--no-replace-objects",
+)
+
+#: Rule (ii): the ONLY parent variables a land's host child inherits — by
+#: name, never by prefix (a ``UV_*`` or ``PRECIS_*`` prefix let
+#: ``UV_CONFIG_FILE`` through; ``BASH_ENV`` applied before any scrub).
+LANDER_ENV_KEEP: tuple[str, ...] = (
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "TMPDIR",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+)
+
+#: What ship (still the candidate's own until the 7b harness split) needs
+#: on top: the operator's HOME and agent for its push and gh calls, and
+#: the docker endpoint. Named, never a prefix.
+SHIP_ENV_KEEP: tuple[str, ...] = (
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    "SSH_AUTH_SOCK",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
+    "COLIMA_HOME",
+    "COLIMA_PROFILE",
+    "PRECIS_GATE_DOCKER_HOST",
+    "PRECIS_GATE_SLOTS",
+    "PRECIS_TEST_NPROC",
+)
+
+#: ``FLEET_LAND_PASSENV`` (comma-separated names: the operator's own
+#: additions; the tests' fakes use it) may never name a variable that
+#: configures a tool or a shell.
+_PASSENV_REFUSED = re.compile(
+    r"(UV_|GIT_|PYTHON|NODE_|NPM_|LD_|DYLD_|BASH_FUNC_|PRECIS_).*"
+    r"|.*(_CMD|_CLI|_BIN|_EXE|_COMMAND|_HOOK|_SHELL|_PASSENV|_COMPOSE)"
+    r"|BASH_ENV|ENV|PS4|SHELLOPTS|BASHOPTS|HOME|PATH|SHELL",
+    re.IGNORECASE,
+)
+
+
+def _passenv() -> tuple[list[str], str]:
+    """``(names, "")`` from ``FLEET_LAND_PASSENV``, or ``([], why)``."""
+    names = [
+        n.strip()
+        for n in os.environ.get("FLEET_LAND_PASSENV", "").split(",")
+        if n.strip()
+    ]
+    bad = [n for n in names if _PASSENV_REFUSED.fullmatch(n)]
+    if bad:
+        return [], f"FLEET_LAND_PASSENV names tool configuration: {', '.join(bad)}"
+    return names, ""
+
+
+def _lander_env(
+    f: Fleet | None = None, *, keep: tuple[str, ...] = (), **extra: str
+) -> dict[str, str]:
+    """The fixed environment of every host process a land starts (rule ii):
+    the named :data:`LANDER_ENV_KEEP` (plus ``keep`` and the operator's
+    ``FLEET_LAND_PASSENV`` names) from the parent and nothing else — an
+    ``env -i`` built by name, with no shell in between — git's system and
+    global config off and :data:`_LANDER_GIT_CONFIG` forced on every git
+    below (``GIT_CONFIG_COUNT``), and an empty lander-owned HOME
+    (``$FLEET_STATE/land-home``) unless ``keep`` names HOME."""
+    names, _ = _passenv()
+    env = {
+        k: os.environ[k] for k in (*LANDER_ENV_KEEP, *keep, *names) if k in os.environ
+    }
+    # round 7a-2 (d): a FIXED PATH — absolute, existing directories only; an
+    # empty or ``.`` entry means the cwd (the candidate clone)
+    env["PATH"] = _fixed_path(env.get("PATH"))
+    if "HOME" not in keep:
+        if f is not None:
+            home = f.state / "land-home"
+            home.mkdir(parents=True, exist_ok=True)
+            env["HOME"] = str(home)
+        else:
+            env["HOME"] = os.devnull
+    env.update(
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_NO_REPLACE_OBJECTS="1",
+        GIT_TERMINAL_PROMPT="0",
+        GIT_ATTR_NOSYSTEM="1",
+        GIT_CONFIG_COUNT=str(len(_LANDER_GIT_CONFIG)),
+    )
+    for i, (k, v) in enumerate(_LANDER_GIT_CONFIG):
+        env[f"GIT_CONFIG_KEY_{i}"] = k
+        env[f"GIT_CONFIG_VALUE_{i}"] = v
+    env.update(extra)
+    return env
+
+
+def _fixed_path(path: str | None) -> str:
+    """Absolute, existing directories of ``path`` only, each once (as
+    land_git.fixed_path): no empty, ``.`` or relative entry."""
+    seen: list[str] = []
+    for entry in (path or os.defpath).split(os.pathsep):
+        if (
+            entry
+            and os.path.isabs(entry)
+            and os.path.isdir(entry)
+            and entry not in seen
+        ):
+            seen.append(entry)
+    return os.pathsep.join(seen)
+
+
+def _trusted_exe(name: str) -> str | None:
+    """Round 7a-2 (d): ``name``'s ABSOLUTE path on the fixed PATH, else
+    ``None`` — a land runs git, uv and gh by this path, never by a name a
+    candidate's ``./gh`` could answer."""
+    found = shutil.which(name, path=_fixed_path(os.environ.get("PATH")))
+    return found if found and os.path.isabs(found) else None
+
+
+def _tree_git(
+    tree: Path, *args: str, timeout: int = 30
+) -> subprocess.CompletedProcess[str]:
+    """One git call of the lander's (rule ii): :data:`_TREE_GIT_ARGS` and
+    the fixed :func:`_lander_env`, bounded. Rule (v): content reads run in
+    the lander's OWN clone, never in a builder worktree (whose shared
+    ``.git/config`` a builder can write); the primary checkout is asked
+    only registry questions (worktree list, the common dir)."""
+    # round 7a-2 (d): ``git`` resolves through the child env's FIXED PATH
+    # (absolute, existing dirs only — subprocess searches the env it is
+    # given), so a ``.`` entry or a ``./git`` in the clone never answers
+    if _trusted_exe("git") is None:
+        return subprocess.CompletedProcess(
+            ["git", *args], 127, stdout="", stderr="git not found on the fixed PATH"
+        )
+    return subprocess.run(
+        ["git", *_TREE_GIT_ARGS, *args],
+        cwd=tree,
+        env=_lander_env(),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=timeout,
+    )
+
+
+def _tree_dirty_paths(tree: Path) -> set[str] | None:
+    """The tree's uncommitted (staged or not) and untracked paths; ``None``
+    when git cannot say."""
+    status = _tree_git(
+        tree, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"
+    )
+    if status.returncode != 0:
+        return None
+    return {e[3:] for e in status.stdout.split("\0") if len(e) > 3}
+
+
+def _tree_unclean(tree: Path) -> list[str] | None:
+    """Every path ``git status --porcelain --ignored`` names in the tree —
+    modified, staged, untracked or ignored, whatever its name (round 6). A
+    land runs only in a PRISTINE tree: anything not in the admitted commit
+    is something no review covered. ``None`` when git cannot say (fail
+    closed)."""
+    st = _tree_git(
+        tree,
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--ignored=matching",
+        "--untracked-files=all",
+        "--no-renames",
+    )
+    if st.returncode != 0:
+        return None
+    names = {e[3:] for e in st.stdout.split("\0") if len(e) > 3}
+    # rule (i): a TRACKED file where lander state used to live (the
+    # land-notify journal a replay posts to production, the launch logs)
+    tracked = _tree_git(tree, "ls-files", "-z", "--", ":(icase)scratch")
+    if tracked.returncode != 0:
+        return None
+    names |= {
+        f"{n} (tracked lander-state path)"
+        for n in tracked.stdout.split("\0")
+        if n and LEGACY_LANDER_PATHS.fullmatch(n)
+    }
+    return sorted(names)
+
+
+#: Rule (i), round 7: where lander state used to live inside a tree (the
+#: same list as land_slice's). A tracked file at any of them refuses.
+LEGACY_LANDER_PATHS = re.compile(
+    r"scratch/("
+    r"\.?land_slice\.(log|exit)([./].*)?"
+    r"|land_verify_[^/]*"
+    r"|lib/last_gated_main_sha\.py"
+    r"|last-gated-main-sha"
+    r"|land-notify-pending(/.*)?"
+    r"|factory-mirror-tips\.json"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _tree_head(tree: Path) -> str:
+    """The tree's HEAD commit, a full lowercase sha, else ``""``."""
+    head = _tree_git(tree, "rev-parse", "--verify", "HEAD^{commit}")
+    sha = head.stdout.strip().lower() if head.returncode == 0 else ""
+    return sha if _FULL_SHA.fullmatch(sha) else ""
+
+
+#: Where the lander's clone fetches ``main`` from (rule v): the lander's
+#: own setting, never the shared repository's builder-writable config.
+#: ``FLEET_LAND_ORIGIN`` overrides (the tests point it at a local repo).
+LAND_ORIGIN_DEFAULT = "https://github.com/retospect/precis-mcp.git"
+
+
+def _land_origin() -> str:
+    return os.environ.get("FLEET_LAND_ORIGIN", "") or LAND_ORIGIN_DEFAULT
+
+
+#: The credential helper a session land's push uses (rule ii): git's
+#: system and global config are off for every land child, so the push
+#: does NOT use ``~/.gitconfig``'s helper; the clone's own config names
+#: this one — gh's, which reads the operator's gh login under ship's kept
+#: HOME (or ``GH_TOKEN``). ``FLEET_LAND_CREDENTIAL_HELPER`` overrides (the
+#: tests use a fake).
+LAND_CREDENTIAL_HELPER_DEFAULT = "auth git-credential"
+
+
+def _land_credential_helper() -> tuple[str, str]:
+    """``(helper, "")`` — the clone's ONE credential helper, by ABSOLUTE
+    path (round 7a-2 d): ``!<abs gh> auth git-credential``, or the
+    operator's ``FLEET_LAND_CREDENTIAL_HELPER`` (an absolute path, with or
+    without the leading ``!``); ``("", why)`` when none can be named — the
+    clone then has no helper and a push has no credential (fail closed)."""
+    given = os.environ.get("FLEET_LAND_CREDENTIAL_HELPER", "")
+    if given:
+        if not given.lstrip("!").startswith("/"):
+            return "", f"FLEET_LAND_CREDENTIAL_HELPER {given!r} is not an absolute path"
+        return given, ""
+    gh = _trusted_exe("gh")
+    if gh is None:
+        return "", "gh is not on the fixed PATH"
+    return f"!{shlex.quote(gh)} {LAND_CREDENTIAL_HELPER_DEFAULT}", ""
+
+
+def _registered_branches(f: Fleet) -> dict[Path, tuple[str, str]]:
+    """Registered worktree path -> ``(lock reason, branch)``, from
+    ``git worktree list --porcelain`` run under rule (ii) in the primary
+    checkout: a registry read, no content of any tree."""
+    out: dict[Path, tuple[str, str]] = {}
+    cur: Path | None = None
+    proc = _tree_git(f.main, "worktree", "list", "--porcelain")
+    for ln in (proc.stdout if proc.returncode == 0 else "").splitlines():
+        if ln.startswith("worktree "):
+            cur = Path(ln[len("worktree ") :]).resolve()
+            out[cur] = ("", "")
+        elif cur is None:
+            continue
+        elif ln.startswith("locked"):
+            out[cur] = (ln[len("locked") :].strip() or "locked", out[cur][1])
+        elif ln.startswith("branch refs/heads/"):
+            out[cur] = (out[cur][0], ln[len("branch refs/heads/") :])
+    return out
+
+
+def _common_dir(f: Fleet) -> Path | None:
+    """The shared repository's git common dir (absolute), else ``None``."""
+    proc = _tree_git(f.main, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    out = proc.stdout.strip() if proc.returncode == 0 else ""
+    return Path(out) if out and Path(out).is_dir() else None
+
+
+def _land_clone(f: Fleet, name: str, branch: str, sha: str) -> tuple[Path | None, str]:
+    """``(clone, "")`` — THE LANDER'S OWN CLONE for one land (rule v), else
+    ``(None, why)``. A new directory every land under
+    ``$FLEET_STATE/land-clone/`` (never reused, never deleted): its own git
+    dir and config; the shared repository's objects borrowed READ-ONLY
+    through ``objects/info/alternates`` (no git runs in the shared
+    repository, so its builder-writable ``.git/config`` — hooks path,
+    filters, fsmonitor, aliases — is never read); the admitted commit
+    checked out on ``branch`` by its full sha; ``origin/main`` fetched
+    from the lander's own :func:`_land_origin`."""
+    common = _common_dir(f)
+    if common is None:
+        return None, "the shared repository's git dir cannot be found"
+    root = f.state / "land-clone"
+    root.mkdir(parents=True, exist_ok=True)
+    clone: Path | None = None
+    for k in range(100):
+        stem = f"{name}-{sha[:12]}"
+        cand = root / (stem if k == 0 else f"{stem}.{k}")
+        if not os.path.lexists(cand):
+            clone = cand
+            break
+    if clone is None:
+        return None, f"no unused clone directory left for {name} at {sha[:12]}"
+    clone.mkdir()
+    r = _tree_git(clone, "init", "-q", f"--initial-branch={branch}")
+    if r.returncode != 0:
+        return None, f"git init of the land clone failed: {r.stderr.strip()[-200:]}"
+    info = clone / ".git" / "objects" / "info"
+    info.mkdir(parents=True, exist_ok=True)
+    (info / "alternates").write_text(f"{common / 'objects'}\n", encoding="utf-8")
+    for step in (
+        ("cat-file", "-e", f"{sha}^{{commit}}"),
+        ("checkout", "-q", "-B", branch, sha),
+        ("remote", "add", "origin", _land_origin()),
+        # how the land's push authenticates once git's system and global
+        # config are off (rule ii): ONE helper, by absolute path, named in
+        # the clone's own lander-written config — never ~/.gitconfig's
+        *(
+            [("config", "credential.helper", helper)]
+            if (helper := _land_credential_helper()[0])
+            else []
+        ),
+        (
+            "fetch",
+            "-q",
+            "--no-tags",
+            "origin",
+            "+refs/heads/main:refs/remotes/origin/main",
+        ),
+    ):
+        r = _tree_git(clone, *step, timeout=600)
+        if r.returncode != 0:
+            if step[0] == "cat-file":
+                return None, f"the admitted commit {sha} is not in the repository"
+            return None, (
+                f"git {step[0]} in the land clone failed: {r.stderr.strip()[-200:]}"
+            )
+    return clone, ""
+
+
+def _clone_config_digest(clone: Path) -> str:
+    """sha256 of the clone's own ``.git/config`` (the lander wrote it, with
+    its one credential helper and origin), ``""`` when unreadable or a
+    symlink — so a changed, replaced or redirected config never matches."""
+    cfg = clone / ".git" / "config"
+    try:
+        if cfg.is_symlink():
+            return ""
+        return hashlib.sha256(cfg.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _lander_python() -> str:
+    """The interpreter request provisioning passes as ``UV_PYTHON``: the
+    lander's own ``major.minor`` (as land_slice's ``ship_python``) — a
+    version uv resolves to a base interpreter, never anything a file in
+    the candidate tree (a ``.python-version(s)``) names."""
+    return f"{sys.version_info.major}.{sys.version_info.minor}"
+
+
+#: Written into a land environment only after its ``uv sync`` succeeded,
+#: holding the admitted sha; a directory without it is never used.
+LAND_ENV_READY = ".precis-land-ready"
+
+
+def _land_child(
+    argv: list[str],
+    *,
+    tree: Path,
+    env: dict[str, str],
+    **kw: Any,
+) -> subprocess.CompletedProcess[Any]:
+    """THE one door for a process fleet-wave's land starts in the land
+    clone — the environment's ``uv sync`` and ship: cwd the clone, no
+    stdin, exactly ``env`` (a :func:`_lander_env`: rule ii — no parent
+    variable reaches it unless named, and no shell runs before it), and
+    ``UV_PROJECT_ENVIRONMENT`` an absolute directory outside the tree."""
+    uv_env = env.get("UV_PROJECT_ENVIRONMENT", "")
+    if not uv_env or not Path(uv_env).is_absolute():
+        raise ValueError(f"the land environment {uv_env!r} is not absolute")
+    return subprocess.run(
+        argv, cwd=tree, env=env, stdin=subprocess.DEVNULL, check=False, **kw
+    )
+
+
+def _land_env_dir(f: Fleet, tree: Path, sha: str) -> tuple[Path | None, str]:
+    """``(environment, "")`` — the land's Python environment for the
+    ADMITTED commit ``sha``, OUTSIDE the tree (rounds 5 and 6):
+    ``$FLEET_STATE/land-env/<sha>`` (``<sha>.<n>`` after a failed sync:
+    a directory without the :data:`LAND_ENV_READY` marker is never used
+    again, and nothing is ever deleted here). Made by this lander's own
+    ``uv sync --frozen`` under :func:`_lander_env` (rule ii: no parent
+    ``UV_*``, ``BASH_ENV``, credential or HOME), with ``UV_NO_CONFIG=1``
+    and the lander's ``UV_PYTHON``; the marker is written only after it
+    succeeds. ``(None, why)`` when it cannot be made."""
+    root = f.state / "land-env"
+    if not root.is_absolute():
+        return None, f"FLEET_STATE {f.state} is not absolute"
+    fresh: Path | None = None
+    for k in range(100):
+        cand = root / (sha if k == 0 else f"{sha}.{k}")
+        marker = cand / LAND_ENV_READY
+        if marker.is_file() and not cand.is_symlink():
+            try:
+                if marker.read_text(encoding="utf-8").strip() == sha:
+                    return cand, ""
+            except OSError:
+                pass
+            continue
+        if not os.path.lexists(cand):
+            fresh = cand
+            break
+    if fresh is None:
+        return None, f"no unused land environment directory left for {sha[:12]}"
+    root.mkdir(parents=True, exist_ok=True)
+    uv_exe = _trusted_exe("uv")
+    if uv_exe is None:
+        return None, "uv is not on the fixed PATH"
+    try:
+        sync = _land_child(
+            [uv_exe, "sync", "--frozen"],
+            tree=tree,
+            env=_lander_env(
+                f,
+                UV_PROJECT_ENVIRONMENT=str(fresh),
+                UV_CACHE_DIR=str(f.state / "uv-cache"),
+                UV_NO_CONFIG="1",
+                UV_PYTHON=_lander_python(),
+                PYTHONDONTWRITEBYTECODE="1",
+            ),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=1800,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"uv sync of the land environment failed ({exc})"
+    if sync.returncode != 0:
+        tail = (sync.stderr or sync.stdout).strip()[-300:]
+        return None, f"uv sync of the land environment failed ({tail})"
+    (fresh / LAND_ENV_READY).write_text(sha + "\n", encoding="utf-8")
+    return fresh, ""
+
+
+def _tree_changed_paths(tree: Path) -> list[str] | None:
+    """The builder tree's committed (against its merge base with
+    ``origin/main``, else ``main``), uncommitted and untracked paths
+    (ignored files are not landed, so not counted); ``None`` when git
+    cannot say."""
+    base = ""
+    for ref in ("origin/main", "main"):
+        mb = _tree_git(tree, "merge-base", ref, "HEAD")
+        if mb.returncode == 0 and mb.stdout.strip():
+            base = mb.stdout.strip()
+            break
+    if not base:
+        return None
+    committed = _tree_git(
+        tree, "diff", "--name-only", "-z", "--no-renames", base, "HEAD"
+    )
+    dirty = _tree_dirty_paths(tree)
+    if committed.returncode != 0 or dirty is None:
+        return None
+    paths = {p for p in committed.stdout.split("\0") if p}
+    return sorted(paths | dirty)
+
+
+def _tree_harness_hits(tree: Path) -> list[str] | None:
+    """The tree's changed paths that match the routing rule
+    (:data:`LAND_HARNESS_GLOBS`); ``None`` when git cannot say."""
+    import fnmatch
+
+    paths = _tree_changed_paths(tree)
+    if paths is None:
+        return None
+    return [
+        p for p in paths if any(fnmatch.fnmatchcase(p, g) for g in LAND_HARNESS_GLOBS)
+    ]
+
+
+def _boundary_patterns() -> list[re.Pattern[str]] | None:
+    """The land-boundary list, compiled; ``None`` when it cannot be read or
+    is empty (fail closed)."""
+    try:
+        pats = [
+            re.compile(ln.strip(), re.IGNORECASE)
+            for ln in LAND_BOUNDARY.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.lstrip().startswith("#")
+        ]
+    except OSError:
+        return None
+    return pats or None
+
+
+def _tree_boundary_hits(tree: Path) -> list[str] | None:
+    """The tree's changed paths on the land boundary (:data:`LAND_BOUNDARY`);
+    ``None`` when git cannot say or the list cannot be read (fail closed)."""
+    paths = _tree_changed_paths(tree)
+    pats = _boundary_patterns()
+    if paths is None or pats is None:
+        return None
+    return [p for p in paths if any(r.search(p) for r in pats)]
+
+
+#: A full commit id (sha-1 or sha-256): ``--harness-reviewed`` names the
+#: exact reviewed commit, never an abbreviation or a ref that can move.
+_FULL_SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+
+def _harness_waiver_refusal(
+    tree: Path, reviewed: str, crossing: list[str]
+) -> tuple[str, str]:
+    """``(audit line, refusal reason)`` for a ``--harness-reviewed`` land
+    that crosses the boundary; the reason is empty when the land may go.
+
+    The landed tree must be the reviewed tree (the gr8888664 rule, applied
+    to the waiver): HEAD is exactly the reviewed commit, and no boundary
+    path is uncommitted — a dirty file would land without being in the
+    commit the review read. Untracked and ignored boundary paths never
+    reach a waiver: :func:`_tree_unclean` refuses them first."""
+    reviewed = reviewed.strip().lower()
+    head_proc = _tree_git(tree, "rev-parse", "--verify", "HEAD^{commit}")
+    head = head_proc.stdout.strip().lower() if head_proc.returncode == 0 else ""
+    dirty = _tree_dirty_paths(tree)
+    pats = _boundary_patterns()
+    why = ""
+    if not _FULL_SHA.fullmatch(reviewed):
+        why = (
+            f"--harness-reviewed takes the reviewed commit's full sha, not {reviewed!r}"
+        )
+    elif not head:
+        why = "git could not read the tree's HEAD"
+    elif head != reviewed:
+        why = f"HEAD {head} is not the reviewed commit {reviewed}"
+    elif dirty is None or pats is None:
+        why = "the tree's uncommitted paths cannot be read"
+    else:
+        loose = sorted(p for p in dirty if any(r.search(p) for r in pats))
+        if loose:
+            why = (
+                "boundary paths are uncommitted, so not in the reviewed "
+                f"commit: {', '.join(loose[:10])}"
+            )
+    verdict = "REFUSED" if why else "waived"
+    audit = (
+        f"fleet-wave: --harness-reviewed {verdict}: {', '.join(crossing)} "
+        f"@ {head or '?'} reviewed {reviewed or '?'} ({utc_stamp()})\n"
+    )
+    return audit, why
+
+
+def _retry_refusal(
+    tree: Path,
+    admitted: str,
+    reviewed: str,
+    crossing: list[str],
+    fh: IO[str],
+    *,
+    remote: bool = False,
+    config_digest: str = "",
+) -> str:
+    """Why a session land's ship may NOT be re-run, else ``""`` — every
+    launch rule again before a retry, in every mode (unwaived, waived and
+    ``--remote``): HEAD exactly the admitted commit (rule iii — a ship that
+    squashed or moved HEAD is not retried), the tree pristine, and, unless
+    ``--remote``, the boundary paths the ones the land was cleared for and
+    the waiver still holding. A refusal is written to the land log and to
+    stderr, with the audit line when there was a waiver."""
+    head = _tree_head(tree)
+    loose = _tree_unclean(tree)
+    # --remote clears no boundary set (its gate is CI): HEAD and pristine only
+    now = [] if remote else _tree_boundary_hits(tree)
+    why, audit, waiver_why = "", "", ""
+    if crossing:
+        # every refusal under a waiver carries the audit fields
+        audit, waiver_why = _harness_waiver_refusal(tree, reviewed, crossing)
+        audit = audit.replace(
+            "--harness-reviewed waived:", "--harness-reviewed REFUSED:"
+        )
+    if not head or head != admitted:
+        why = f"HEAD {head or '?'} is not the admitted commit {admitted}"
+    elif config_digest and _clone_config_digest(tree) != config_digest:
+        why = "the land clone's own .git/config changed since the lander wrote it"
+    elif loose is None or now is None:
+        why = "the land-boundary check cannot run again"
+    elif loose:
+        why = "the tree is no longer pristine: " + ", ".join(loose[:10])
+    elif not remote and sorted(now) != sorted(crossing):
+        why = (
+            "the tree's boundary paths changed since the land was cleared "
+            f"({', '.join(sorted(crossing)) or 'none'} -> "
+            f"{', '.join(sorted(now)) or 'none'})"
+        )
+    else:
+        why = waiver_why
+    if why:
+        record = f"{audit}fleet-wave: retry REFUSED: {why}\n"
+        fh.write(f"\n{record}")
+        fh.flush()
+        print(record, end="", file=sys.stderr)
+    return why
+
+
+def cmd_land(f: Fleet, a: argparse.Namespace) -> int:
+    """Land a builder's branch at ONE admitted commit by running ship in
+    the lander's own clone of it.
+
+    THE LAND RULES (round 7, coordinator addendum 7) — the code follows
+    them:
+
+    (i)   All lander state lives OUTSIDE the candidate tree and is never
+          read back from it: the clone, its environment, the log and the
+          retry state are under ``$FLEET_STATE`` (absolute, lander-owned).
+    (ii)  Every host process the land starts gets a FIXED environment by
+          allowlist (:func:`_lander_env`: named variables only, no shell
+          before it), every tool explicit config or none (``uv``:
+          ``UV_NO_CONFIG=1`` and the lander's ``UV_PYTHON``), and git
+          runs with system and global config off and hooks, fsmonitor,
+          attributes and replace objects disabled.
+    (iii) EXACT FULL-SHA EQUALITY: the land is admitted at ``--sha``, the
+          reviewed commit's full sha; a missing or abbreviated admission
+          refuses, and HEAD must equal it at every launch and retry.
+    (iv)  NO DELETION in the land path (narrowed, round 7a-2): never by
+          name pattern, age or sibling enumeration, never anything the
+          lander cannot prove it created; clones and environments are new
+          directories, never removed here (pruning is land-env-prune's).
+          Every executable a land starts (git, uv, the gh credential
+          helper) is called by its absolute path on a fixed PATH, and the
+          clone's own .git/config is checked unchanged before ship and
+          any retry.
+    (v)   THE LANDER'S OWN CLONE: no git runs in the builder's worktree —
+          its git dir is shared and builder-writable — the admitted commit
+          is checked out in a clone with its own git dir, borrowing objects
+          read-only (:func:`_land_clone`).
+    (vi)  Host tools on the candidate tree: what remains (ship's helpers)
+          is listed in the 7b/7c lanes; until then ship itself — the
+          candidate's own, pinned to main by the boundary rule — is the one
+          host child that keeps the operator's HOME (push credentials).
+
+    No cherry-pick, no pin branch: the clone's branch carries the builder's
+    branch name, so ship lands that branch. A tree whose lock names a live
+    OTHER session pid, with a ship or an active subagent task in it, is
+    refused, as is any run outside ``FLEET_COORDINATOR_TREE``. A failed
+    run releases a builder-tree lock naming this land's own session
+    (gr753258).
     """
     if why := _coordinator_refusal():
         print(f"fleet-wave: REFUSED: {why}", file=sys.stderr)
@@ -3371,8 +4090,20 @@ def cmd_land(f: Fleet, a: argparse.Namespace) -> int:
     if tree is None:
         print(f"fleet-wave: no such tree {a.tree!r}", file=sys.stderr)
         return 2
-    trees = _registered_trees(f)
-    if tree not in trees:
+    if not f.state.is_absolute():
+        print(
+            f"fleet-wave: REFUSED {a.tree}: FLEET_STATE {f.state} is not an "
+            "absolute path (the land's clone and environment must live at an "
+            "absolute, lander-owned path outside the tree)",
+            file=sys.stderr,
+        )
+        return 3
+    _, pass_why = _passenv()
+    if pass_why:
+        print(f"fleet-wave: REFUSED {a.tree}: {pass_why}", file=sys.stderr)
+        return 3
+    registered = _registered_branches(f)
+    if tree not in registered:
         print(f"fleet-wave: {tree} is not a registered worktree", file=sys.stderr)
         return 2
     if tree == f.main.resolve() or tree == Path.cwd().resolve():
@@ -3382,8 +4113,9 @@ def cmd_land(f: Fleet, a: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 3
-    if live := _live_session(trees[tree]):
-        if _own_session_lock(trees[tree]):
+    reason, branch = registered[tree]
+    if live := _live_session(reason):
+        if _own_session_lock(reason):
             print(
                 f"note: {a.tree} is locked to this session ({live}) — left "
                 "by a previous land's ship, not a builder; proceeding"
@@ -3395,47 +4127,199 @@ def cmd_land(f: Fleet, a: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 3
-    if ship_pid := _ship_lock_pid(tree):
+    if ship_pid := _ship_lock_pid(tree, nogit=True):
         print(
             f"fleet-wave: REFUSED {a.tree}: ship already running in the tree "
             f"(pid {ship_pid})",
             file=sys.stderr,
         )
         return 3
-    if task_id := _active_subagent_task(tree):
+    if task_id := _active_subagent_task(tree, env=_lander_env()):
         print(
             f"fleet-wave: REFUSED {a.tree}: active subagent task {task_id}",
             file=sys.stderr,
         )
         return 3
-    ship = tree / "scripts" / "ship"
-    if not ship.is_file():
-        print(f"fleet-wave: {ship} not found", file=sys.stderr)
-        return 2
     mode = "--quick"
     if a.remote:
         mode = "--remote"
     elif a.checked:
         mode = "--checked"
+    # rule (iii): the admission is the reviewed commit's full sha, given
+    admitted = (a.sha or "").strip().lower()
+    if not _FULL_SHA.fullmatch(admitted):
+        print(
+            f"fleet-wave: REFUSED {a.tree}: a land is admitted at one commit — "
+            "pass --sha <the reviewed commit's full sha>"
+            + (f" (not {a.sha!r})" if a.sha else ""),
+            file=sys.stderr,
+        )
+        return 3
+    if a.harness_reviewed and a.harness_reviewed.strip().lower() != admitted:
+        print(
+            f"fleet-wave: --harness-reviewed REFUSED: reviewed "
+            f"{a.harness_reviewed.strip().lower()} is not the admitted commit "
+            f"{admitted} ({utc_stamp()})",
+            file=sys.stderr,
+        )
+        return 3
+    if not branch:
+        print(
+            f"fleet-wave: REFUSED {a.tree}: its worktree has no branch checked out",
+            file=sys.stderr,
+        )
+        return 3
+    clone, clone_why = _land_clone(f, tree.name, branch, admitted)
+    if clone is None:
+        print(f"fleet-wave: REFUSED {a.tree}: {clone_why}", file=sys.stderr)
+        return 3
+    print(f"land clone: {clone}")
+    _, helper_why = _land_credential_helper()
+    if helper_why:
+        print(f"note: the land clone has no credential helper ({helper_why})")
+    # round 7a-2 (d): the clone's own git config is the lander's — written
+    # here, then never changed by anything the candidate runs (provisioning
+    # runs in the clone): its digest is checked before ship and any retry
+    config_digest = _clone_config_digest(clone)
+    ship = clone / "scripts" / "ship"
+    if not ship.is_file():
+        print(f"fleet-wave: {ship} not found", file=sys.stderr)
+        return 2
+    waived = ""
+    crossing: list[str] = []
+    routing = _tree_harness_hits(clone) if mode != "--remote" else []
+    if routing:
+        print(
+            f"fleet-wave: REFUSED {a.tree}: the branch changes the landing "
+            f"harness ({', '.join(routing[:10])}); its own ship would run that "
+            "code. Review the diff, then land it with --remote.",
+            file=sys.stderr,
+        )
+        return 3
+
+    def unclean_refusal(when: str) -> bool:
+        dirt = _tree_unclean(clone)
+        head = _tree_head(clone)
+        same_config = _clone_config_digest(clone) == config_digest
+        if dirt == [] and head == admitted and same_config:
+            return False
+        if a.harness_reviewed:
+            print(
+                f"fleet-wave: --harness-reviewed REFUSED: (land clone not "
+                f"pristine at the admitted commit) @ {head or '?'} reviewed "
+                f"{admitted} ({utc_stamp()})",
+                file=sys.stderr,
+            )
+        if not same_config:
+            why = "the land clone's own .git/config changed since the lander wrote it"
+        elif head != admitted:
+            why = f"HEAD {head or '?'} is not the admitted commit {admitted}"
+        elif dirt:
+            why = (
+                "the land clone is not pristine ("
+                + ", ".join(dirt[:10])
+                + "): a land runs only where `git status --porcelain --ignored` "
+                "prints nothing"
+            )
+        else:
+            why = "git could not read the land clone's status"
+        print(f"fleet-wave: REFUSED {a.tree} ({when}): {why}", file=sys.stderr)
+        return True
+
+    if unclean_refusal("before any check"):
+        return 3
+    if mode != "--remote":
+        # gr8888659: the main-harness rule for a session land. The tree's
+        # ship refuses a harness diff too, but that ship is the branch's.
+        if routing is None:
+            print(
+                f"fleet-wave: REFUSED {a.tree}: git could not read its diff, so "
+                "the harness check cannot run",
+                file=sys.stderr,
+            )
+            return 3
+        hits_now = _tree_boundary_hits(clone)
+        if hits_now is None:
+            print(
+                f"fleet-wave: REFUSED {a.tree}: the land-boundary check cannot "
+                "run (git could not read the tree, or the boundary list is gone)",
+                file=sys.stderr,
+            )
+            return 3
+        crossing = hits_now
+        if crossing and not a.harness_reviewed:
+            print(
+                f"fleet-wave: REFUSED {a.tree}: the tree changes files the host "
+                f"executes at a land ({', '.join(crossing[:10])}); its ship would "
+                "run them with this session's credentials. Land only after the "
+                "review's HARNESS line covers them: re-run with "
+                "--harness-reviewed <the reviewed commit's full sha>.",
+                file=sys.stderr,
+            )
+            return 3
+        if crossing:
+            audit, why = _harness_waiver_refusal(clone, a.harness_reviewed, crossing)
+            if why:
+                # the audit line goes out on a refusal too (addendum 3)
+                print(audit, end="", file=sys.stderr)
+                print(f"fleet-wave: REFUSED {a.tree}: {why}", file=sys.stderr)
+                return 3
+            waived = audit
+            print(waived, end="")
+    if unclean_refusal("before provisioning"):
+        return 3
+    env_dir, env_why = _land_env_dir(f, clone, admitted)
+    if env_dir is None:
+        print(f"fleet-wave: REFUSED {a.tree}: {env_why}", file=sys.stderr)
+        return 3
+    # immediately before ship: still pristine (provisioning ran the
+    # candidate's build), still the admitted commit
+    if unclean_refusal("after provisioning, before ship"):
+        return 3
+    common = _common_dir(f)
     argv = [str(ship), mode, *(["-m", a.message] if a.message else [])]
     logdir = f.state / "land"
     logdir.mkdir(parents=True, exist_ok=True)
     log = logdir / f"{tree.name}-{utc_stamp().replace(':', '')}.log"
+    ship_env = _lander_env(
+        f,
+        keep=SHIP_ENV_KEEP,
+        UV_PROJECT_ENVIRONMENT=str(env_dir),
+        UV_NO_CONFIG="1",
+        UV_PYTHON=_lander_python(),
+        PYTHONDONTWRITEBYTECODE="1",
+        # round 7a-2 H4: ship's scrub-env reads the LANDER'S trusted copy of
+        # the git hardening list (this coordinator checkout's), never the
+        # candidate clone's
+        PRECIS_LAND_GIT_CONFIG=str(LAND_GIT_CONFIG),
+        # the release round state is the shared repository's, not the clone's
+        **({"PRECIS_ROUND_STATE_ROOT": str(common)} if common else {}),
+    )
 
     def run_ship() -> int:
-        return subprocess.run(
-            argv,
-            cwd=tree,
-            stdin=subprocess.DEVNULL,
-            stdout=fh,
-            stderr=subprocess.STDOUT,
-            check=False,
+        return _land_child(
+            argv, tree=clone, env=ship_env, stdout=fh, stderr=subprocess.STDOUT
         ).returncode
 
     with log.open("w", encoding="utf-8") as fh:
+        # the audit line of a --harness-reviewed land: which boundary files,
+        # at which sha, the coordinator vouched for (gr8888659)
+        fh.write(waived)
+        fh.flush()
         rc = run_ship()
         fh.flush()
+        retry_why = ""
         if rc and _push_retryable(log):
+            retry_why = _retry_refusal(
+                clone,
+                admitted,
+                a.harness_reviewed,
+                crossing,
+                fh,
+                remote=mode == "--remote",
+                config_digest=config_digest,
+            )
+        if rc and _push_retryable(log) and not retry_why:
             # gr574979: ship is idempotent — a failed run's fix is re-run.
             print(
                 "fleet-wave: remote rejected (failed) is the transient "
@@ -3743,9 +4627,9 @@ def parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser(
         "land",
-        help="land a builder tree's own branch: run its scripts/ship in it "
-        "(coordinator tree only; --quick default, --checked opt-in, "
-        "--remote for harness diffs; no cherry-pick, no new branch)",
+        help="land a builder's branch at the admitted --sha: run ship in the "
+        "lander's own clone of it (coordinator tree only; --quick default, "
+        "--checked opt-in, --remote for harness diffs; no cherry-pick)",
     )
     s.add_argument("tree", help="wave NAME under the worktrees root, or a path")
     mode = s.add_mutually_exclusive_group()
@@ -3763,6 +4647,24 @@ def parser() -> argparse.ArgumentParser:
         "--remote",
         action="store_true",
         help="scripts/ship --remote (harness diffs; GitHub check.yml gate)",
+    )
+    s.add_argument(
+        "--harness-reviewed",
+        metavar="SHA",
+        default="",
+        help="the full sha of the commit whose review's HARNESS line covers "
+        "the TRACKED land-boundary files this tree changes (gr8888659); "
+        "without it such a land is refused, and with it the land is refused "
+        "unless it is the admitted --sha. The land clone must be pristine "
+        "(`git status --porcelain --ignored` empty) at every launch and retry",
+    )
+    s.add_argument(
+        "--sha",
+        default="",
+        help="REQUIRED: the full sha of the reviewed commit the land is "
+        "admitted at (rule iii). The land checks it out in the lander's own "
+        "clone under $FLEET_STATE/land-clone/ and refuses unless HEAD equals "
+        "it at every launch and retry",
     )
     s.add_argument("-m", "--message", default="", help="commit subject for ship")
     s.set_defaults(fn=cmd_land)

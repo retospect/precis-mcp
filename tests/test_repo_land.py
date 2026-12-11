@@ -293,7 +293,13 @@ def test_happy_path_squashes_one_commit_on_the_tip_and_launches_the_gate(
     assert Path(argv[1]).read_text(encoding="utf-8").startswith("#!/bin/sh")
     env = kw["env"]
     assert "SSH_AUTH_SOCK" not in env and "GH_CONFIG_DIR" not in env
-    assert not [k for k in env if land_slice._LAND_ENV_SECRET_RE.search(k)]
+    # gr8888659 7a-2: the hardened git config slots are not credentials
+    assert not [
+        k
+        for k in env
+        if land_slice._LAND_ENV_SECRET_RE.search(k)
+        and not land_slice._GIT_CONFIG_SCOPE_RE.fullmatch(k)
+    ]
     assert env["UV_PYTHON"] == "3.12" and env["UV_CACHE_DIR"]
     assert rig.fetches == ["https://github.com/retospect/catpath"]
 
@@ -312,7 +318,13 @@ def test_gate_env_drops_host_reach_and_credentials(
     assert not [k for k in env if k.startswith("PRECIS_")]
     for name in ("SSH_AUTH_SOCK", "DOCKER_HOST", "GH_CONFIG_DIR"):
         assert name not in env
-    assert not [k for k in env if land_slice._LAND_ENV_SECRET_RE.search(k)]
+    # gr8888659 7a-2: the hardened git config slots are not credentials
+    assert not [
+        k
+        for k in env
+        if land_slice._LAND_ENV_SECRET_RE.search(k)
+        and not land_slice._GIT_CONFIG_SCOPE_RE.fullmatch(k)
+    ]
     assert env["UV_PYTHON"] == "3.12"
     monkeypatch.delenv("UV_PYTHON", raising=False)
     assert "UV_PYTHON" not in repo_land.gate_env(replace(profile, uv_python=None))

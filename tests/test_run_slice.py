@@ -2341,7 +2341,9 @@ def test_brief_lint_steps_match_ship() -> None:
     scripts/ship's pre-qland lint (``QLAND_CMD`` / ``QLAND_TAIL`` /
     ``QLAND_MYPY`` / ``SECRET_SCAN``), so the prompt cannot drift from
     the land."""
-    qland = _ship_assignments(r"QLAND_(CMD|TAIL|MYPY)|SECRET_SCAN")
+    # RUFF_FIX: the autofix prefix QLAND_CMD carries (empty under
+    # PRECIS_SHIP_NO_AUTOFIX, gr8888664)
+    qland = _ship_assignments(r"QLAND_(CMD|TAIL|MYPY)|SECRET_SCAN|RUFF_FIX")
     assert qland
     guards = _ship_assignments(r"QUICK_GUARDS|CODE_HYGIENE")
     for step in run_slice._SHIP_LINT_STEPS:

@@ -1031,22 +1031,39 @@ def seed_env(src_root: Path, tree: Path, *, notes: list[str] | None = None) -> N
         notes.append(f"seeded the .venv of {tree.name} from {src_root}")
 
 
-def sync_build_env(src_root: Path, tree: Path) -> str:
+def sync_build_env(
+    src_root: Path,
+    tree: Path,
+    *,
+    venv: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> str:
     """Prepare the paper and web extras used by the precis builder gates.
 
     Use the host checkout's lockfile and the shared uv cache. Installing
     into the clone from the host checkout keeps the slice's build code in
     the session. Keep extras already present in the seed.
     Return a job note even if the dependency sync fails.
-    """
-    venv = tree.absolute() / ".venv"
-    tracked = _git(["ls-files", "--", ".venv"], tree)
-    if tracked.returncode != 0:
-        return f"could not check the .venv of {tree.name} ({_err(tracked)})"
-    if tracked.stdout or venv.is_symlink():
-        return f"skipped syncing the .venv of {tree.name}: checkout supplies .venv"
 
-    env = _rs()._git_env()
+    ``venv`` is an environment OUTSIDE the tree (a land's, gr8888659 round
+    5): built there, and the tree's own ``.venv`` is not looked at.
+    ``env`` is the land's FIXED environment (gr8888659 rule ii, round 7 —
+    the lander's allowlist with ``UV_NO_CONFIG=1`` and its ``UV_PYTHON``)
+    in place of the session's git env; ``UV_PROJECT_ENVIRONMENT`` and
+    ``UV_CACHE_DIR`` are set on top of either.
+    """
+    if venv is None:
+        venv = tree.absolute() / ".venv"
+        tracked = _git(["ls-files", "--", ".venv"], tree)
+        if tracked.returncode != 0:
+            return f"could not check the .venv of {tree.name} ({_err(tracked)})"
+        if tracked.stdout or venv.is_symlink():
+            return f"skipped syncing the .venv of {tree.name}: checkout supplies .venv"
+    else:
+        venv = venv.absolute()
+        venv.parent.mkdir(parents=True, exist_ok=True)
+
+    env = dict(env) if env is not None else _rs()._git_env()
     env["PATH"] = _rs().path_with_user_uv(env.get("PATH"))
     env["UV_PROJECT_ENVIRONMENT"] = str(venv)
     args = [

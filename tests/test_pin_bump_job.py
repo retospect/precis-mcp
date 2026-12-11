@@ -855,9 +855,22 @@ def test_the_derive_runs_credential_free_against_the_job_mirror(pin: Pin) -> Non
     assert "GH_FAKE" not in env and "GH_TOKEN" not in env
     mirror = pin.mirrors[0][2]
     count = int(env["GIT_CONFIG_COUNT"])
-    rewrites = {
-        env[f"GIT_CONFIG_VALUE_{i}"]: env[f"GIT_CONFIG_KEY_{i}"] for i in range(count)
-    }
+    pairs = [
+        (env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(count)
+    ]
+    # gr8888659 7a-2: the land's ONE hardened git list rides first, then
+    # only the mirror rewrites
+    from precis.workers import land_git
+
+    for pair in land_git.land_git_config():
+        assert pair in pairs, pair
+    rewrites = {v: k for k, v in pairs if k.startswith("url.")}
+    assert all(
+        k.startswith("url.")
+        or (k, v) in land_git.land_git_config()
+        or k in ("user.name", "user.email")
+        for k, v in pairs
+    )
     assert rewrites == {
         REMOTE + ".git": f"url.{mirror}.insteadOf",
         REMOTE: f"url.{mirror}.insteadOf",
@@ -2729,6 +2742,26 @@ def _amend_other_line(tree: Path) -> str:
     )
     _g(tree, "commit", "-q", "-a", "--amend", "--no-edit")
     return _g(tree, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("rel", ["pyproject.toml", "uv.lock"])
+def test_the_landers_check_proves_the_env_files_byte_for_byte(
+    pin: Pin, rel: str
+) -> None:
+    """gr8888659 (review blocker 7): pyproject.toml and uv.lock are what uv
+    reads on the host at a land, so a pin bump whose record names a commit
+    that also slips one more line into either (a build hook, an index) is
+    refused — "few lines" was never a content check."""
+    tree, base, _ = _landable(pin)
+    path = tree / rel
+    path.write_text(
+        path.read_text(encoding="utf-8") + "\n# slipped in by the build\n",
+        encoding="utf-8",
+    )
+    _g(tree, "commit", "-q", "-a", "--amend", "--no-edit")
+    pin.record()["commit"] = _g(tree, "rev-parse", "HEAD")
+    refusal = str(_land_refusal(pin, tree, base))
+    assert f"{rel} is not exactly the pin move" in refusal, refusal
 
 
 def _spoil_op(p: Pin, tree: Path) -> None:

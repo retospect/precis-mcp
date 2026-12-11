@@ -169,6 +169,15 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Rig:
     monkeypatch.setattr(
         "precis.workers.slice_stacks.evict_project", lambda project, *, volumes: True
     )
+    # these trees carry no pyproject: the real ``uv sync`` would fail, and a
+    # failed sync is never bound (the land fails attempt-free)
+    monkeypatch.setattr(
+        ws,
+        "sync_build_env",
+        lambda src_root, tree, **kw: (
+            f"synced the .venv of {tree.name} with paper/web extras"
+        ),
+    )
     the_rig.launches = launches
     return the_rig
 
@@ -186,7 +195,23 @@ def _params(**extra: Any) -> dict[str, Any]:
 def _submit(store: _Store, params: dict[str, Any]) -> tuple[_Ctx, Any]:
     ctx = _Ctx(store, params)
     ctx.ref_id = JOB
-    return ctx, land_slice.submit(ctx, None)
+    handle = land_slice.submit(ctx, None)
+    # what the framework keeps on the job's meta between submit and poll: the
+    # admission the cut recorded (a resumed land is checked against it)
+    setattr(store, "admitted", ctx.meta_set.get(land_slice.LAND_START_KEY))
+    return ctx, handle
+
+
+def _resume(store: _Store, params: dict[str, Any], first: Any, handle: Any) -> Any:
+    """The same job submitted again after an outage: its meta carries what
+    the first run set (the admission) and the launch on record
+    (``compute_handle``); the framework's ``None`` handle is not a launch."""
+    ctx = _Ctx(store, params)
+    ctx.ref_id = JOB
+    ctx.meta.update(first.meta_set)
+    ctx.meta["compute_handle"] = handle
+    setattr(ctx, "handle", land_slice.submit(ctx, None))
+    return ctx
 
 
 def _finish(handle: dict[str, Any], exit_code: int, log: str) -> None:
@@ -197,6 +222,9 @@ def _finish(handle: dict[str, Any], exit_code: int, log: str) -> None:
 def _poll(store: _Store, params: dict[str, Any], handle: dict[str, Any]) -> _Ctx:
     ctx = _Ctx(store, params)
     ctx.ref_id = JOB
+    admitted = getattr(store, "admitted", None)
+    if admitted is not None:
+        ctx.meta[land_slice.LAND_START_KEY] = admitted
     assert land_slice.poll(ctx, handle) is True
     return ctx
 
@@ -209,8 +237,9 @@ def test_a_land_cuts_at_head_runs_ship_in_the_clone_and_leaves_nothing(
 ) -> None:
     """The whole flow: the clone is cut at ``head`` on ``slice/42`` with
     ``origin/main`` and GitHub as its origin, ship launches in it, and after
-    the green land the folder, the hub's attempt refs and the task's
-    ``build_ref`` are gone. The builder's own folder is not involved."""
+    the green land the folder (the one its journal names), the exact attempt
+    ref it cut from and the task's ``build_ref`` are gone. The builder's own
+    folder is not involved."""
     ref = rig.push_attempt(rig.head)
     store = _store(build_ref={"state": "pushed", "ref": REF, "sha": rig.head})
     params = _params(ref=ref, head=rig.head)
@@ -231,6 +260,13 @@ def test_a_land_cuts_at_head_runs_ship_in_the_clone_and_leaves_nothing(
     [(argv, kw)] = rig.launches
     assert kw["cwd"] == tree and argv[0] == str(tree / "scripts" / "ship")
     assert argv[1] == "--quick" and argv[2] == SUBJECT
+    # the lander's state is outside the tree: ship's log and exit file are in
+    # the ops run dir, never the folder
+    ops = Path(os.environ["PRECIS_SLICE_OPS_DIR"])
+    for key in ("log", "exit_file"):
+        assert (
+            ops in Path(handle[key]).parents and tree not in Path(handle[key]).parents
+        )
     # the land lock is the todo's, in the host checkout's git common dir,
     # and names this folder
     lock = rig.root / ".git" / land_slice.LAND_LOCK_TODO_FILE.format(todo=TODO)
@@ -340,13 +376,14 @@ def test_a_head_that_is_not_below_the_tip_is_refused(rig: _Rig) -> None:
 # ── a land minted before the switch ────────────────────────────────
 
 
-def test_a_legacy_land_imports_the_branch_github_holds_and_deletes_it(
+def test_a_legacy_land_imports_the_branch_github_holds_and_leaves_it(
     rig: _Rig,
 ) -> None:
     """No ``ref`` on the params: the slice GitHub holds under
-    ``refs/factory/slice/42`` is imported into the hub as attempt ref 0, the
-    land cuts from it, and after the land GitHub's legacy ref is deleted
-    along with the hub's."""
+    ``refs/factory/slice/42`` is imported into the hub as attempt ref 0 and
+    the land cuts from it. After the land the hub's ref is deleted (the exact
+    ref and sha its journal names); GitHub's legacy ref is left: a land never
+    deletes the origin branch."""
     _git(rig.builder, "push", "-q", str(rig.github), f"+HEAD:refs/factory/slice/{TODO}")
     assert rig.github_ref(f"refs/factory/slice/{TODO}") == rig.head
     store = _store()
@@ -364,12 +401,12 @@ def test_a_legacy_land_imports_the_branch_github_holds_and_deletes_it(
     pctx = _poll(store, params, handle)
 
     assert pctx.status == "succeeded"
-    assert rig.github_ref(f"refs/factory/slice/{TODO}") is None
+    assert rig.github_ref(f"refs/factory/slice/{TODO}") == rig.head  # left
     assert ws.hub_builds(rig.hub, TODO) == {}
     assert not tree.exists()
 
 
-def test_a_legacy_land_takes_head_from_the_pending_land_then_the_tip(
+def test_a_legacy_land_takes_head_from_the_pending_land(
     rig: _Rig,
 ) -> None:
     second = _commit(rig.builder, "second.txt", "2\n", "feat(x): second (td42)")
@@ -402,12 +439,12 @@ REBASE_CONFLICT_LOG = (
 )
 
 
-def test_a_rebase_conflict_stamps_the_task_from_the_clone_then_drops_it(
+def test_a_rebase_conflict_stamps_the_task_from_the_clone_and_keeps_it(
     rig: _Rig,
 ) -> None:
     """Ship stops mid-rebase in the clone; the conflicted path is read from
-    it before the folder is dropped, and the handoff and the attempt are as
-    they always were."""
+    it, and the handoff and the attempt are as they always were. The folder is
+    kept: a failed land deletes nothing (the host sweep settles it)."""
     # main moves under the builder's file; the builder's commit adds the
     # same path, so the rebase conflicts on it
     other_main = rig.advance_github("feature.txt", "someone else's feature\n")
@@ -434,12 +471,12 @@ def test_a_rebase_conflict_stamps_the_task_from_the_clone_then_drops_it(
     assert conflict["files"] == ["feature.txt"]
     assert conflict["at"].endswith("Z")
     assert conflict["job"] == JOB
-    assert not tree.exists()  # dropped: the hub holds the work
+    assert tree.is_dir()  # kept: a failed land deletes nothing
     assert ws.hub_tip(rig.hub, ref) == rig.head
     assert not any(c.startswith("landed:") for c in store.comments(TODO))
 
 
-def test_an_ordinary_red_drops_the_clone_and_keeps_the_hubs_refs(rig: _Rig) -> None:
+def test_an_ordinary_red_keeps_the_clone_and_the_hubs_refs(rig: _Rig) -> None:
     ref = rig.push_attempt(rig.head)
     store = _store(build_ref={"state": "pushed", "ref": ref})
     params = _params(ref=ref, head=rig.head)
@@ -449,7 +486,7 @@ def test_an_ordinary_red_drops_the_clone_and_keeps_the_hubs_refs(rig: _Rig) -> N
     pctx = _poll(store, params, handle)
 
     assert pctx.status == "failed"
-    assert not rig.tree().exists()
+    assert rig.tree().is_dir()  # kept: a failed land deletes nothing
     assert ws.hub_tip(rig.hub, ref) == rig.head
     assert store.refs[TODO].meta["build_ref"]["ref"] == ref
     assert "conflict" not in store.refs[TODO].meta
@@ -462,13 +499,14 @@ def test_a_resumed_land_job_finds_its_own_folder(
     rig: _Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The same job submitted again (an outage relaunch) names the same
-    folder: it is there, it is the job's own, and nothing is cut again."""
+    folder: it is there, it is the job's own (a launch is on record in its
+    meta), and nothing is cut again."""
     ref = rig.push_attempt(rig.head)
     store = _store()
     params = _params(ref=ref, head=rig.head)
-    _ctx, _handle = _submit(store, params)
+    first, first_handle = _submit(store, params)
     tree = rig.tree()
-    marker = tree / "scratch" / "marker"
+    marker = tree / ".git" / "marker"  # inside the clone's own git dir
     marker.write_text("first run\n", encoding="utf-8")
     cuts: list[Path] = []
     real_cut = ws.cut
@@ -479,7 +517,8 @@ def test_a_resumed_land_job_finds_its_own_folder(
 
     monkeypatch.setattr(ws, "cut", counting_cut)
 
-    ctx, handle = _submit(store, params)
+    ctx = _resume(store, params, first, first_handle)
+    handle = ctx.__dict__["handle"]
 
     assert ctx.failure is None and handle is not None
     assert cuts == []
@@ -590,11 +629,13 @@ def _lock_file(rig: _Rig) -> Path:
     return rig.root / ".git" / land_slice.LAND_LOCK_TODO_FILE.format(todo=TODO)
 
 
-def test_a_half_cut_folder_is_dropped_and_cut_again(rig: _Rig) -> None:
+def test_a_half_cut_folder_is_refused_and_left_alone(rig: _Rig) -> None:
     """The worker died after ``cut`` renamed the clone into place and before
     the branch was put on ``head`` and ``origin`` set: the folder stands on
     the ref's ``wip:`` tip with ``origin`` the hub. The resubmitted job has
-    no launch on record, so the folder is dropped and cut again."""
+    no launch on record: a land never reuses or removes the folder, so it
+    fails attempt-free and the folder is exactly as it was (a re-minted land,
+    a new job, cuts a new one)."""
     snapshot = rig.snapshot_on_top()
     ref = rig.push_attempt(snapshot)
     tree = rig.tree()
@@ -612,27 +653,50 @@ def test_a_half_cut_folder_is_dropped_and_cut_again(rig: _Rig) -> None:
 
     ctx, handle = _submit(_store(), _params(ref=ref, head=rig.head))
 
-    assert ctx.failure is None and handle is not None
-    assert not (tree / "stale-marker").exists()  # a fresh clone
-    assert _g(tree, "rev-parse", "HEAD") == rig.head
-    assert _g(tree, "remote", "get-url", "origin") == str(rig.github)
-    assert not (tree / "leftover.txt").exists()
-    assert any("left unfinished" in t for _k, t in ctx.chunks)
+    assert handle is None and ctx.status == "failed"
+    assert "is never reused or removed by a land" in (ctx.failure or "")
+    assert ctx.meta_set["attempt_free"] == "infra-land"
+    assert (tree / "stale-marker").exists()  # nothing was dropped
+    assert _g(tree, "rev-parse", "HEAD") == snapshot  # nothing was re-cut
+    assert _g(tree, "remote", "get-url", "origin") == str(rig.hub)
+    assert rig.launches == []
 
 
 def test_a_launched_folder_is_not_cut_again(rig: _Rig) -> None:
-    """With a launch on record the folder is the job's, as before."""
+    """With a launch on record (the job's ``meta.compute_handle``) the folder
+    is the job's, as before."""
     ref = rig.push_attempt(rig.head)
     params = _params(ref=ref, head=rig.head)
     store = _store()
-    _submit(store, params)  # cuts and launches (the log is the evidence)
+    first, first_handle = _submit(store, params)  # cuts and launches
     tree = rig.tree()
-    (tree / "keep").write_text("k\n", encoding="utf-8")
+    (tree / ".git" / "keep").write_text("k\n", encoding="utf-8")
 
-    ctx, handle = _submit(store, params)
+    ctx = _resume(store, params, first, first_handle)
 
-    assert ctx.failure is None and handle is not None
-    assert (tree / "keep").exists()
+    assert ctx.failure is None and ctx.__dict__["handle"] is not None
+    assert (tree / ".git" / "keep").exists()
+
+
+def test_a_log_in_the_tree_is_no_launch_on_record(rig: _Rig) -> None:
+    """Nothing in the tree is launch evidence: a folder holding a ship's log
+    and exit file in ``scratch/`` (a branch can commit them) but no launch on
+    the job's meta is still refused."""
+    ref = rig.push_attempt(rig.head)
+    params = _params(ref=ref, head=rig.head)
+    store = _store()
+    first, _handle = _submit(store, params)
+    tree = rig.tree()
+    (tree / "scratch").mkdir(exist_ok=True)
+    (tree / "scratch" / "land_slice.exit").write_text("0\n", encoding="utf-8")
+
+    ctx = _Ctx(store, params)
+    ctx.ref_id = JOB
+    ctx.meta.update(first.meta_set)  # the admission, but no compute_handle
+    assert land_slice.submit(ctx, None) is None
+
+    assert "is never reused or removed by a land" in (ctx.failure or "")
+    assert tree.is_dir()
 
 
 def _host_branch(rig: _Rig, sha: str) -> None:
@@ -716,23 +780,24 @@ def test_a_failed_github_import_reads_as_the_workspace_layers_own_message(
 
 
 def test_the_floor_and_the_lock_after_a_land_with_a_ref_left_behind(
-    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+    rig: _Rig,
 ) -> None:
     """The land stamps ``build_floor`` with its own job id and clears
-    ``build_ref`` even when the hub's ref could not be deleted; the per-todo
-    lock file is gone with the land."""
+    ``build_ref`` even when the hub's ref is not deleted (it moved off the
+    sha the land's journal recorded, so ``update-ref -d <ref> <sha>`` leaves
+    it); the per-todo lock file is gone with the land."""
     ref = rig.push_attempt(rig.head)
-    monkeypatch.setattr(ws, "delete_builds", lambda hub, todo: "FAILED for j7: busy")
     store = _store(build_ref={"ref": ref})
     params = _params(ref=ref, head=rig.head)
     _ctx, handle = _submit(store, params)
     assert _lock_file(rig).exists()
+    _git(rig.hub, "update-ref", ref, rig.main)  # moved under the land
     _finish(handle, 0, GREEN_LOG)
 
     pctx = _poll(store, params, handle)
 
     assert pctx.status == "succeeded"
-    assert ws.hub_tip(rig.hub, ref) == rig.head  # the ref is still there ...
+    assert ws.hub_tip(rig.hub, ref) == rig.main  # the ref is still there ...
     meta = store.refs[TODO].meta
     assert meta["build_floor"] == JOB > BUILD_JOB  # ... and harmless
     assert meta["build_ref"] is None
@@ -802,17 +867,29 @@ def test_no_head_and_a_real_wip_tip_is_refused(rig: _Rig) -> None:
     store = _store()
     ctx, handle = _submit(store, _params(ref=ref))
     assert handle is None
-    assert "unfinished snapshot; next: let a build finish it" in (ctx.failure or "")
+    assert "names no full reviewed sha" in (ctx.failure or "")
     assert ctx.meta_set["attempt_free"] == "infra-land"
     assert "attempt:1" not in store.tag_strings(TODO)
     assert not rig.tree().exists() and rig.launches == []
 
 
-def test_no_head_and_a_real_finished_tip_lands_the_tip(rig: _Rig) -> None:
+def test_no_head_and_a_real_finished_tip_is_refused_too(rig: _Rig) -> None:
+    """A land is admitted at one exact commit: there is no ref-tip fallback,
+    even when the tip is a finished build."""
     ref = rig.push_attempt(rig.head)
     ctx, handle = _submit(_store(), _params(ref=ref))
-    assert ctx.failure is None and handle is not None
-    assert _g(rig.tree(), "rev-parse", "HEAD") == rig.head
+    assert handle is None
+    assert "names no full reviewed sha" in (ctx.failure or "")
+    assert ctx.meta_set["attempt_free"] == "infra-land"
+    assert not rig.tree().exists() and rig.launches == []
+
+
+def test_an_abbreviated_head_is_refused(rig: _Rig) -> None:
+    ref = rig.push_attempt(rig.head)
+    ctx, handle = _submit(_store(), _params(ref=ref, head=rig.head[:12]))
+    assert handle is None
+    assert "names no full reviewed sha" in (ctx.failure or "")
+    assert not rig.tree().exists() and rig.launches == []
 
 
 def _host_state(rig: _Rig) -> dict[str, str]:

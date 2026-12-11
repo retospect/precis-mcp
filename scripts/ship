@@ -184,7 +184,7 @@
 #                                        # re-run the same command.
 #         scripts/ship --replay-notes   # post every unsent land-notify note
 #                                        # parked in
-#                                        # scratch/land-notify-pending/
+#                                        # land_notify.PENDING_DIR
 #                                        # (gr543833); exit 1 while any
 #                                        # remain.
 #         scripts/ship --factory-review ["feat(x): subject"]
@@ -219,6 +219,15 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 WORKTREE="$PWD"
+# The gate's docker endpoint (gr8888659): PRECIS_GATE_DOCKER_HOST, when set,
+# is the daemon every gate container starts on — it replaces an inherited
+# DOCKER_HOST (and drops DOCKER_CONTEXT), so a caller's environment cannot
+# point the gate at another daemon. Unset, the current default stands: the
+# inherited DOCKER_HOST, else the docker CLI's current context.
+if [[ -n "${PRECIS_GATE_DOCKER_HOST:-}" ]]; then
+    export DOCKER_HOST="$PRECIS_GATE_DOCKER_HOST"
+    unset DOCKER_CONTEXT
+fi
 # shellcheck source=scripts/lib/git-network.sh
 source "${WORKTREE}/scripts/lib/git-network.sh"
 # Tolerant: --await reads only the state file and must answer from a tree
@@ -482,14 +491,14 @@ if [[ "${1:-}" == "--await" ]]; then
 fi
 
 # --replay-notes (gr543833): post every land-notify note still parked in
-# scratch/land-notify-pending/ (one <sha9>-<handle>.json per failed or
+# the lander-owned journal, land_notify.PENDING_DIR (one <sha9>-<handle>.json per failed or
 # interrupted notify — see scripts/lib/land_notify.py). A standalone verb
 # like --await: handled before flag parsing, the quiet re-exec and the
 # state record below (it is not a ship run and must not clobber the
 # record --await watches); the exit code is the replay's (0 = nothing
 # left pending).
 if [[ "${1:-}" == "--replay-notes" ]]; then
-    exec python3 "${WORKTREE}/scripts/lib/land_notify.py" --replay
+    exec python3 -I "${WORKTREE}/scripts/lib/land_notify.py" --replay
 fi
 
 # --factory-review: hand a hand session's branch to the factory's pre-land
@@ -499,7 +508,7 @@ fi
 # the record --await watches). The exit code is the verb's.
 if [[ "${1:-}" == "--factory-review" ]]; then
     shift
-    exec python3 "${WORKTREE}/scripts/lib/factory_review.py" "$@"
+    exec python3 -I "${WORKTREE}/scripts/lib/factory_review.py" "$@"
 fi
 
 # ── per-worktree --await state (gr541681) ────────────────────────────────
@@ -805,6 +814,49 @@ _relock() {
 }
 
 # ── 1. sanity ───────────────────────────────────────────────────────────
+# scrub_env_run (gr8888659): the host-side helpers that run the branch's
+# code get no credential from this session's environment or home. Sourced
+# here, past the function-definitions prelude the deploy-lag tests stage.
+# shellcheck source=scripts/lib/scrub-env.sh
+source "${WORKTREE}/scripts/lib/scrub-env.sh"
+
+# The qland drift helper is origin/main's copy (gr8888659, F4): it runs with
+# this session's gh login, so the branch's own scripts/last-gated-main-sha
+# never runs. Materialised under scratch/ (the lib at scratch/lib/, so the
+# helper's ROOT is still this tree and the shim finds it); no copy on
+# origin/main answers like an unanswerable lookup (empty, exit 0).
+main_drift_helper() {
+    local d="${WORKTREE}/scratch" rel
+    mkdir -p "${d}/lib" || return 0
+    rm -f "${d}/last-gated-main-sha" "${d}/lib/last_gated_main_sha.py"
+    for rel in scripts/last-gated-main-sha scripts/lib/last_gated_main_sha.py; do
+        git show "origin/main:${rel}" >"${d}/${rel#scripts/}" 2>/dev/null \
+            || rm -f "${d}/${rel#scripts/}"
+    done
+    if [[ ! -s "${d}/last-gated-main-sha" ]]; then
+        echo "last-gated-main-sha: origin/main carries no drift helper — age unknown" >&2
+        return 0
+    fi
+    chmod +x "${d}/last-gated-main-sha"
+    local rc=0
+    "${d}/last-gated-main-sha" "$@" || rc=$?
+    # Leave no trace in the tree (a checkout whose .gitignore lacks
+    # scratch/ would read the copies as mid-gate edits).
+    rm -f "${d}/last-gated-main-sha" "${d}/lib/last_gated_main_sha.py"
+    return "$rc"
+}
+
+# PRECIS_SHIP_NO_AUTOFIX=1 (gr8888659, gr8888664; the factory lander sets
+# it): the landed commit is the reviewed tree byte for byte. The gate's
+# lint is check-only, the bind gate mounts the whole tree read-only, the
+# warm gate carries nothing back, and a tree the gate changed refuses the
+# land instead of amending it.
+SHIP_NO_AUTOFIX="${PRECIS_SHIP_NO_AUTOFIX:-0}"
+RUFF_FIX='uv run ruff check --fix . && uv run ruff format . && '
+[[ "$SHIP_NO_AUTOFIX" == 1 ]] && RUFF_FIX=''
+# A gate command that writes the tree by design (the testmon map, coverage
+# data): its bind run keeps the read-write mount (session lanes only).
+GATE_WRITES_TREE=0
 if [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; then
     die "a rebase is in progress — finish it ('GIT_EDITOR=true git rebase --continue') or abort it, then re-run scripts/ship."
 fi
@@ -1133,7 +1185,28 @@ coverage_from_container() {
 # is a mid-gate edit that must not ride into the commit, so die naming it and
 # amend nothing (the working tree is left exactly as found).
 amend_ruff_fixes() {
-    local line st p out fix=() other=()
+    local line st p out fix=() other=() diffset boundary
+    # gr8888664: a factory land never amends — the gate must leave the
+    # reviewed tree exactly as it was, and any change refuses the land.
+    if [[ "$SHIP_NO_AUTOFIX" == 1 ]]; then
+        local dirt
+        dirt="$(git status --porcelain --untracked-files=all)" \
+            || die "git status failed — cannot prove the gate left the tree as reviewed; not landing"
+        if [[ -n "$(grep -v '^.. \.claude/' <<<"$dirt" || true)" ]]; then
+            die "the gate changed the tree (a ruff fix, or a write by branch code) — this land ships the reviewed tree byte for byte and never amends (gr8888664). Fix it on the branch:
+$(git status --porcelain --untracked-files=all | sed 's/^/    /')"
+        fi
+        return 0
+    fi
+    # A session's ruff fixes are amended only into files this branch already
+    # changes, never into a land-boundary file (tests/conftest.py, the
+    # project env, scripts/…): branch code ran while src/ and tests/ were
+    # writable, so anything else is not ruff's (gr8888659).
+    diffset="$(git -c core.quotepath=false diff --name-only "$(git merge-base origin/main HEAD)" HEAD 2>/dev/null || true)"
+    boundary="${WORKTREE}/src/precis/data/land-boundary.ere"
+    # No list, no amend: a ruff fix to a file this check cannot clear is
+    # refused below rather than folded in (fail closed).
+    [[ -f "$boundary" ]] || boundary=""
     # -z: NUL-separated, paths unquoted (non-ASCII safe); a rename/copy entry
     # is followed by its origin path as an extra field, consumed below.
     out="$(mktemp)"
@@ -1147,7 +1220,10 @@ amend_ruff_fixes() {
             IFS= read -r -d '' _orig || true
         fi
         [[ "$p" == .claude/* ]] && continue
-        if [[ "$st" == " M" && ( "$p" == *.py || "$p" == *.pyi ) ]]; then
+        if [[ "$st" == " M" && ( "$p" == *.py || "$p" == *.pyi ) ]] \
+            && grep -qxF -- "$p" <<<"$diffset" \
+            && [[ -n "$boundary" ]] \
+            && ! grep -qiE -f <(grep -v -e '^#' -e '^$' "$boundary") <<<"$p"; then
             fix+=("$p")
         else
             other+=("$p")
@@ -1235,19 +1311,35 @@ gate_net_host() {
 # `VAR=1 cmd1 && cmd2` prefix would only cover the first `&&` leg).
 #
 # In a standalone clone (a factory land) the git dir is `<tree>/.git`, inside
-# the tree the bind run mounts read-write; it is mounted read-only over
-# /app/.git, as scripts/test does (GIT_DIR_MOUNT there has the why). A linked
-# worktree's `.git` is a file whose target the container cannot reach, so it
-# needs none.
+# the tree the bind run mounts; it is mounted read-only over /app/.git, as
+# scripts/test does (GIT_DIR_MOUNT there has the why). A linked worktree's
+# `.git` is a file whose target the container cannot reach, so it needs none.
+#
+# The tree itself is mounted READ-ONLY (gr8888659), with src/ and tests/
+# read-write on top: those are what ruff's fixes rewrite, exactly the trees
+# the warm gate's sync_from_container carries back. Nothing a gate command
+# runs — conftest, a mypy plugin, a test — can then rewrite scripts/,
+# docker/dev/, .venv or pyproject.toml, which ship's later host-side steps
+# read. PRECIS_TREE_RO=0 is the operator's escape hatch.
 gate_sh() {
     local cmd="$1"; shift
     if [[ "$GATE_MODE" == warm ]]; then
         compose exec -T "$@" precis-gate bash -lc "$cmd"
     else
-        local git_ro=()
+        local git_ro=() tree_mount=(-v "${WORKTREE}:/app") d
+        if [[ "${SHIP_NO_AUTOFIX:-0}" == 1 ]]; then
+            tree_mount=(-v "${WORKTREE}:/app:ro")
+        elif [[ "${PRECIS_TREE_RO:-1}" != 0 && "${GATE_WRITES_TREE:-0}" != 1 ]]; then
+            tree_mount=(-v "${WORKTREE}:/app:ro")
+            for d in src tests; do
+                if [[ -d "${WORKTREE}/${d}" ]]; then
+                    tree_mount+=(-v "${WORKTREE}/${d}:/app/${d}")
+                fi
+            done
+        fi
         [[ -d "${WORKTREE}/.git" ]] && git_ro=(-v "${WORKTREE}/.git:/app/.git:ro")
         compose run --rm --no-deps "${TEST_DB_ENV[@]+"${TEST_DB_ENV[@]}"}" "$@" \
-            -v "${WORKTREE}":/app "${git_ro[@]+"${git_ro[@]}"}" \
+            "${tree_mount[@]}" "${git_ro[@]+"${git_ro[@]}"}" \
             precis-dev bash -lc "$cmd"
     fi
 }
@@ -1353,6 +1445,12 @@ run_gate() {
         esac
         shift
     done
+    # The testmon map and the full gate's coverage data are written under
+    # /app: those (session-only) runs keep a read-write bind mount.
+    GATE_WRITES_TREE=0
+    if [[ "$want_testmon" == 1 || "$IMPACTED" == 1 || "$QUICK" != 1 ]]; then
+        GATE_WRITES_TREE=1
+    fi
     # Hold a fleet-wide gate slot for exactly the heavyweight part (gr202193);
     # released on every path below so a red gate's `die` doesn't keep it.
     # NOT taken for --quick: that path runs ruff+mypy without pytest, which is
@@ -1381,7 +1479,7 @@ run_gate() {
         # A failed sync-back is fatal on a green gate: ruff's autofixes stayed
         # in the container, so the tree about to be amended is not the tree
         # that passed lint (gr346536). On a red gate it is only noise.
-        if ! sync_from_container; then
+        if [[ "$SHIP_NO_AUTOFIX" != 1 ]] && ! sync_from_container; then
             if [[ "$rc" == 0 ]]; then
                 gate_slot_release
                 rm -f "$GATE_RUN_LOG"
@@ -1962,7 +2060,7 @@ _forward_merge_in_lock() {
         || die "merge conflict integrating origin/main — resolve in ${WORKTREE}, then 'git add -A && git commit' and re-run scripts/ship."
     # Advisory fleet scan (purely local: worktree dirs + ls-tree), same as the
     # sync step's. Never blocks.
-    [[ -n "$mig_ours" ]] && { scripts/migration-check --quiet || true; }
+    [[ -n "$mig_ours" ]] && { scrub_env_run scripts/migration-check --quiet || true; }
     if [[ "$kind" == quick ]]; then
         if [[ "$QLAND_LINT_RAN" == 1 ]]; then
             local _gate_what="lint only"
@@ -2081,7 +2179,7 @@ _release_preflight() {
     # "no open release".
     . "${WORKTREE}/scripts/lib/round-lock.sh"
     state_root="$(round_state_root)" || die "release round state root unusable — refusing. Nothing was pushed."
-    relinfo="$(python3 "${WORKTREE}/scripts/lib/round_state.py" \
+    relinfo="$(python3 -I "${WORKTREE}/scripts/lib/round_state.py" \
         "${state_root}/precis-round/round.json" \
         open-release)" || rc=$?
     rc=${rc:-0}
@@ -2772,10 +2870,10 @@ for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
     # Both are also in
     # /whatneedsdoing (the fleet-wide view).
     case "$CHANGED" in
-        *src/precis/migrations/*) scripts/migration-check --quiet || true ;;
+        *src/precis/migrations/*) scrub_env_run scripts/migration-check --quiet || true ;;
     esac
     case "$CHANGED" in
-        *docs/backlog/*) scripts/backlog-lint || true ;;
+        *docs/backlog/*) scrub_env_run scripts/backlog-lint || true ;;
     esac
 
     # Squawk on this ship's NEW migration SQL — see _squawk_new_migrations.
@@ -2819,7 +2917,7 @@ for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
             # >=3.12 interpreter: the agent host's deploy user, gr550941), not a
             # verdict, and reads as unknowable like any other failed lookup.
             drift_err="$(mktemp)"
-            drift_age="$(scripts/last-gated-main-sha --age-hours --diag --start origin/main --hours "$drift_refuse" 2>"$drift_err")" || drift_rc=$?
+            drift_age="$(main_drift_helper --age-hours --diag --start origin/main --hours "$drift_refuse" 2>"$drift_err")" || drift_rc=$?
             drift_diag="$(grep -m1 '^last-gated-main-sha: ' "$drift_err" || true)"
             drift_tail="$(tail -n 1 "$drift_err")"
             rm -f "$drift_err"
@@ -2923,7 +3021,7 @@ for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
                 # verdict. Any other failure is `uv run --frozen` not starting
                 # (an unwritable cache, no wheel for the interpreter uv picked —
                 # gr551238): still a refusal, but named for what it is.
-                if ! hooks_out="$(scripts/gen-devin-hooks render --check 2>&1)"; then
+                if ! hooks_out="$(scrub_env_run scripts/gen-devin-hooks render --check 2>&1)"; then
                     if grep -q '^stale ' <<<"$hooks_out"; then
                         die ".devin/hooks.v1.json is stale — it is generated from .claude/settings.json. next=scripts/gen-devin-hooks render, then commit the file and re-run scripts/ship."
                     fi
@@ -2994,7 +3092,7 @@ for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
                     QLAND_WHAT="ruff autofix · mypy · import contracts · hygiene tests: type-ignore ratchet, posix/encoding/extra-only guards, docs, secret-scan"
                 fi
                 say "pre-qland lint (${QLAND_WHAT}) — ${GATE_MODE} gate, no gate slot"
-                QLAND_CMD="uv run ruff check --fix . && uv run ruff format . && uv run ruff check . && uv run ruff format --check . && ${QLAND_MYPY}${QLAND_TAIL}"
+                QLAND_CMD="${RUFF_FIX}uv run ruff check . && uv run ruff format --check . && ${QLAND_MYPY}${QLAND_TAIL}"
             fi
             run_gate "$QLAND_CMD" \
                 || die "pre-qland lint is RED — not shipping. This is the class of failure that reddens the NEXT tree's gate, so it does not get deferred (deliberate override: PRECIS_QLAND_LINT=0). Fix it and re-run scripts/ship --quick."
@@ -3020,7 +3118,7 @@ for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
             # guards. A harness/schema diff has no honest subset (FULL) — this
             # lane refuses rather than quietly running the suite.
             setup_gate_infra
-            SEL_OUT="$(printf '%s\n' "$CHANGED" | scripts/impacted-tests --stdin)" \
+            SEL_OUT="$(printf '%s\n' "$CHANGED" | scrub_env_run scripts/impacted-tests --stdin)" \
                 || die "scripts/impacted-tests failed — cannot compute the checked selection. Fix it (or land lint-only with --quick deliberately) and re-run scripts/ship --checked."
             if [[ "$SEL_OUT" == FULL ]]; then
                 die "the diff touches the harness/schema — the selector answers FULL, which the checked lane cannot run. Land with --quick (lint only; the release gate covers it) or a local full gate (--full / --impacted)."
@@ -3072,7 +3170,7 @@ for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
     PYTEST_N="${PRECIS_GATE_N:-6}"
     if [[ "$DOCS_ONLY" == 1 ]]; then
         say "docs/config-only change → light gate (ruff · doc-pointer test), skipping mypy+pytest"
-        run_gate 'uv run ruff check --fix . && uv run ruff format . && uv run ruff check . && uv run ruff format --check . && uv run pytest -q -n0 tests/test_doc_pointers.py' \
+        run_gate "${RUFF_FIX}uv run ruff check . && uv run ruff format --check . && uv run pytest -q -n0 tests/test_doc_pointers.py" \
             || die "light gate is RED — not shipping. Fix the failure above and re-run scripts/ship."
     else
         # Impacted mode (/land): testmon selects only the tests this change
@@ -3126,7 +3224,7 @@ for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
             PYTEST_CMD="uv run pytest -q -n ${PYTEST_N} ${COV_ARGS}${SLOW_ARGS}"
             say "integration gate (ruff autofix · mypy · import contracts · pytest+cov) — ${GATE_MODE} gate, -n ${PYTEST_N}, ${SLOW_LANE} lane"
         fi
-        run_gate "uv run ruff check --fix . && uv run ruff format . && uv run ruff check . && uv run ruff format --check . && uv run mypy src tests && uv run lint-imports && ${PYTEST_CMD}" \
+        run_gate "${RUFF_FIX}uv run ruff check . && uv run ruff format --check . && uv run mypy src tests && uv run lint-imports && ${PYTEST_CMD}" \
             || die "gate is RED — not shipping. Fix the failure above and re-run scripts/ship."
     fi
 
@@ -3433,7 +3531,14 @@ else
     # "Fixes: gr123" trailer; docs/conventions/shipping.md). Only for a commit
     # this run pushed — the nothing-new path re-names main's tip. Best-effort:
     # gripe-note always exits 0 and caps its prod call at 25 s.
-    if [[ -n "$LANDED_SHA" && "$LANDED_SHA" != "$OLD_MAIN" && -x "${WORKTREE}/scripts/gripe-note" ]]; then
+    # gripe-note posts with this session's credentials (gr8888659): it runs
+    # only when the land left it and the prod-precis wrapper it calls exactly
+    # as main had them before — the tree's copy is then main's bytes, never
+    # code this land brought in.
+    if [[ -n "$LANDED_SHA" && "$LANDED_SHA" != "$OLD_MAIN" && -x "${WORKTREE}/scripts/gripe-note" ]] \
+        && ! git diff --quiet "$OLD_MAIN" "$LANDED_SHA" -- scripts/gripe-note scripts/prod-precis scripts/lib 2>/dev/null; then
+        say "gripe-note not run: this land changed scripts/gripe-note, scripts/prod-precis or scripts/lib — post its notes by hand from main's copy"
+    elif [[ -n "$LANDED_SHA" && "$LANDED_SHA" != "$OLD_MAIN" && -x "${WORKTREE}/scripts/gripe-note" ]]; then
         "${WORKTREE}/scripts/gripe-note" --rev "$LANDED_SHA" --text 'landed {sha} on main' || true
     fi
     # Status ladder (gr541800): the refs the squash subject names move —
@@ -3442,14 +3547,15 @@ else
     # "landed: <sha>" + STATUS:done. After gripe-note, so the resolved:
     # comment is the newest. Best-effort: always exits 0, one log line; a
     # call fault retries once at 2× and every handle's calls are journaled
-    # to scratch/land-notify-pending/ BEFORE they run, so the outer alarm
+    # to the lander-owned journal (land_notify.PENDING_DIR, never the tree)
+    # BEFORE they run, so the outer alarm
     # (PRECIS_LAND_NOTIFY_BUDGET) can cut a stuck notify without losing a
     # note — leftovers are replayable via `scripts/ship --replay-notes`.
     if [[ -n "$LANDED_SHA" && "$LANDED_SHA" != "$OLD_MAIN" && -f "${WORKTREE}/scripts/lib/land_notify.py" ]]; then
         _bounded "${PRECIS_LAND_NOTIFY_BUDGET:-600}" \
-            python3 "${WORKTREE}/scripts/lib/land_notify.py" --sha "$LANDED_SHA" \
+            python3 -I "${WORKTREE}/scripts/lib/land_notify.py" --sha "$LANDED_SHA" \
                 --subject "$(git log -1 --format=%s "$LANDED_SHA")" || true
-        _pending=("${WORKTREE}/scratch/land-notify-pending"/*.json)
+        _pending=("${PRECIS_LAND_NOTIFY_PENDING:-$HOME/.local/state/precis/land-notify-pending}"/*.json)
         if [[ -f "${_pending[0]}" ]]; then
             printf 'land-notify: %d unsent note(s) — replay: scripts/ship --replay-notes\n' "${#_pending[@]}"
         fi

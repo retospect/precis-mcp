@@ -1,0 +1,53 @@
+# The land boundary (gr8888659): repo paths the HOST executes, or that
+# configure what the host executes, when a land runs. One POSIX extended
+# regex per line, matched against a repo-relative path (grep -E; Python
+# re.search, land_slice folds case).
+#
+# A security boundary, not a routing rule. land_slice refuses a factory land
+# whose diff matches any line before any branch code runs, and resets those
+# paths to main's version around the gate; FACTORY's pretest reads the same
+# file. scripts/ship's HARNESS_DIFF is a different list answering a
+# different question (which diffs must take the pre-merge --remote CI path,
+# Reto's ruling); tests/test_land_boundary_list.py asserts that routing list
+# is a SUBSET of this one, so this file can only be the wider. Widen, never
+# narrow; that test also fails when scripts/test sources or runs a
+# host-side file this list does not cover.
+#
+# It judges TRACKED changes only (round 6): a land runs in a PRISTINE tree
+# (`git status --porcelain --ignored` empty), so any untracked or ignored
+# path refuses it whatever its name; a tracked change matching a line here
+# needs the reviewer's HARNESS line (fleet-wave land --harness-reviewed).
+^scripts(/|$)
+^docker(/|$)
+Dockerfile
+compose[^/]*\.ya?ml$
+(^|/)conftest\.py$
+^pyproject\.toml$
+^uv\.lock$
+(^|/)\.python-versions?$
+(^|/)uv\.toml$
+(^|/)tailwind\.config\.js$
+(^|/)\.?pytest\.(ini|toml)$
+(^|/)setup\.cfg$
+(^|/)\.?ruff\.toml$
+(^|/)\.?mypy\.ini$
+(^|/)\.gitattributes$
+(^|/)\.squawk\.toml$
+(^|/)\.coveragerc$
+(^|/)\.npmrc$
+(^|/)package(-lock)?\.json$
+(^|/)node_modules(/|$)
+(^|/)postcss\.config\.
+(^|/)\.postcssrc
+^\.github(/|$)
+^Makefile$
+\.envrc$
+(^|/)\.env$
+^\.pre-commit-config\.yaml$
+(^|/)noxfile\.py$
+(^|/)tox\.ini$
+^\.venv(/|$)
+(^|/)(site|user)customize\.py$
+\.pth$
+^src/precis/data/land-boundary\.ere$
+^src/precis/data/land-git-config\.txt$

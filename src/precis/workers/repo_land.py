@@ -146,7 +146,16 @@ def gate_env(profile: _lanes.RepoProfile) -> dict[str, str]:
     if profile.uv_python:
         env["UV_PYTHON"] = profile.uv_python
     env["UV_CACHE_DIR"] = str(_rs.uv_cache_dir())
-    return {k: v for k, v in env.items() if not _ls._LAND_ENV_SECRET_RE.search(k)}
+    # the land env's GIT_CONFIG_COUNT pairs (gr8888659 7a-2: the hardening
+    # list and the identity) stay whole — a pair's ``_KEY`` name is a git
+    # config slot, not a credential, and dropping it would leave a count
+    # naming missing keys
+    return {
+        k: v
+        for k, v in env.items()
+        if not _ls._LAND_ENV_SECRET_RE.search(k)
+        or _ls._GIT_CONFIG_SCOPE_RE.fullmatch(k)
+    }
 
 
 def commands_script(steps: Iterable[tuple[str, str]]) -> str:

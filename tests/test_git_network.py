@@ -46,7 +46,10 @@ def test_shell_calls_keep_distinct_default_and_explicit_timeouts() -> None:
         check=True,
     )
     arguments = cp.stdout.splitlines()
+    # gr8888659 round 7: the helper runs isolated (-I), so a module in the
+    # candidate tree (the cwd) never shadows one it imports
     assert arguments == [
+        "-I",
         str(HELPER),
         "--timeout",
         "300",
@@ -54,6 +57,7 @@ def test_shell_calls_keep_distinct_default_and_explicit_timeouts() -> None:
         "fetch",
         "origin",
         "main",
+        "-I",
         str(HELPER),
         "--timeout",
         "60",

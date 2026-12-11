@@ -119,6 +119,7 @@ from pathlib import Path
 
 from precis.utils.secret_scan import mask_secrets
 from precis.workers import factory_git as _factory_git
+from precis.workers import land_git as _land_git
 
 log = logging.getLogger(__name__)
 
@@ -152,11 +153,10 @@ CACHE_LOCK_TIMEOUT_S = 120.0
 #: read resolves (review td660513, pre-land pass — the drift helper's
 #: mirror ``git show`` under the token was the reported hole). Git also
 #: exports ``GIT_NO_REPLACE_OBJECTS=1`` to the children it spawns.
-TRUSTED_ARGS: tuple[str, ...] = (
-    "-c",
-    "core.hooksPath=/dev/null",
-    "--no-replace-objects",
-)
+#: gr8888659 rule (ii), round 7a-2: built from the ONE shared list
+#: (:mod:`precis.workers.land_git`) — no hooks, no fsmonitor program, no
+#: global attributes file, no ``ext::`` transport.
+TRUSTED_ARGS: tuple[str, ...] = _land_git.trusted_args()
 
 #: The origin URL may be pinned by the operator: the env wins over the
 #: (adversary-writable) checkout config so a redirect cannot be planted.

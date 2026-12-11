@@ -33,10 +33,10 @@ scripts/fleet-wave::_active_subagent_task 1
 scripts/fleet-wave::_apply_authority 1
 scripts/fleet-wave::_assign_batch 1
 scripts/fleet-wave::_ensure_tree 1
+scripts/fleet-wave::_land_child 1
 scripts/fleet-wave::_launch_kimi 1
 scripts/fleet-wave::_render_batch_brief 1
 scripts/fleet-wave::_tools_call 1
-scripts/fleet-wave::cmd_land.run_ship 1
 scripts/fleet-wave::cmd_launch 1
 scripts/gate-fast-select::_fetch_db 1
 scripts/gen_mcpd_wrappers.py::main 1
@@ -144,9 +144,8 @@ src/precis/workers/job_types/boundary_probe.py::_container_present 1
 src/precis/workers/job_types/boundary_probe.py::_rm_container 1
 src/precis/workers/job_types/boundary_probe.py::_rm_tagged 2
 src/precis/workers/job_types/ci_verdict_poll.py::_gh 1
-src/precis/workers/job_types/land_slice.py::_collected_count 1
 src/precis/workers/job_types/land_slice.py::_drift_preflight 1
-src/precis/workers/job_types/land_slice.py::_selector_stdout 1
+src/precis/workers/job_types/land_slice.py::run_gate_as 2
 src/precis/workers/job_types/lane_health.py::_probe_claude_p 1
 src/precis/workers/job_types/pr_action.py::_gh 1
 src/precis/workers/job_types/run_slice.py::_run 1

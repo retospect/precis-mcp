@@ -860,8 +860,11 @@ def test_narrow_lock_hook_rejection_dies_at_once(rr: ReleaseRig) -> None:
 
 
 def test_lint_autofix_amend_is_rescanned_for_risky_paths(rr: ReleaseRig) -> None:
-    """The lint's auto-fix amend lands after the preflight scan: a fix that only
-    touched app.py but whose lint rewrote safe_fetch.py is refused before the lock."""
+    """The lint's auto-fix runs after the preflight scan: a fix that only
+    touched app.py but whose lint rewrote safe_fetch.py is refused before the
+    lock. Since gr8888659 the amend takes only files the branch already
+    changes, so the rewrite is refused at the amend — never folded in, never
+    reaching the post-amend rescan."""
     wt = rr.worktree("amend", {"app.py": _app(l1="L1")})
     before = rr.refs()
     gate = (
@@ -872,9 +875,11 @@ def test_lint_autofix_amend_is_rescanned_for_risky_paths(rr: ReleaseRig) -> None
     rc = p.wait(timeout=120)
     out = log.read_text(encoding="utf-8")
     assert rc != 0, out
-    assert "amended ruff auto-fixes" in out
-    assert "a migration on a frozen release goes to the coordinator" in out
-    assert "safe_fetch.py" in out.split("this change touches", 1)[1]
+    assert "amended ruff auto-fixes" not in out, out
+    refusal = "refusing to amend them into the shipped commit"
+    assert refusal in out, out
+    assert "safe_fetch.py" in out.split(refusal, 1)[1]
+    assert "Nothing was amended or reset" in out
     assert "shipping release fix" not in out, "refused only after taking the lock path"
     assert rr.refs() == before
     assert not rr.lockdir().exists()

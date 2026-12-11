@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._docker_probe import docker_hangs, ship_reaches_docker
 from tests._timing import budget
 
 pytestmark = pytest.mark.skipif(
@@ -173,23 +174,37 @@ class Rig:
             if lib.is_file() and lib.suffix in (".sh", ".py"):
                 shutil.copy2(lib, scripts / "lib" / lib.name)
         shutil.copy2(REPO / "scripts" / "migration-check", scripts / "migration-check")
+        # The land boundary list a session ship's autofix amend checks
+        # against (gr8888659); without it the amend refuses (fails closed).
+        data = self.primary / "src" / "precis" / "data"
+        data.mkdir(parents=True)
+        shutil.copy2(REPO / "src" / "precis" / "data" / "land-boundary.ere", data)
+        # The land's ONE hardened git config list (gr8888659 7a-2): scrub-env
+        # refuses to run a host helper without it (fails closed), as in any
+        # real checkout of the repository
+        shutil.copy2(REPO / "src" / "precis" / "data" / "land-git-config.txt", data)
         # Drift guard: "age unknown" never refuses (no gh in the rig).
         stub = scripts / "last-gated-main-sha"
         stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         stub.chmod(0o755)
         # --checked computes its selection via scripts/impacted-tests. The
         # real selector needs the project env + python index, which the rig
-        # repo does not carry — stub it: emit $PRECIS_IMPACTED_STUB verbatim
-        # when set (the test drives the full protocol: 'testmon=N' + targets,
-        # or 'FULL', or a missing file for selector failure), else a minimal
-        # 'testmon=0' + one target.
+        # repo does not carry — stub it: emit the file the test names
+        # (``PRECIS_IMPACTED_STUB`` to :meth:`ship`) verbatim (the test drives
+        # the full protocol: 'testmon=N' + targets, or 'FULL', or a missing
+        # file for selector failure), else a minimal 'testmon=0' + one target.
+        # The name rides a file the rig owns, not the env: ship runs the
+        # selector under scrub-env, whose named allowlist (gr8888659 7a-2)
+        # passes no PRECIS_* test seam to branch code.
+        self.impacted_seam = self.root / "impacted-stub-path"
         stub = scripts / "impacted-tests"
         stub.write_text(
             "#!/bin/sh\n"
             # Drain stdin: ship pipes the changed list in, and a stub that exits
             # first makes printf die of SIGPIPE (pipefail => selector "failed").
             "cat >/dev/null\n"
-            'if [ -n "${PRECIS_IMPACTED_STUB:-}" ]; then cat "$PRECIS_IMPACTED_STUB";'
+            f'seam="$(cat "{self.impacted_seam}" 2>/dev/null)"\n'
+            'if [ -n "$seam" ]; then cat "$seam";'
             ' else printf "testmon=0\\ntests/test_stub.py\\n"; fi\n',
             encoding="utf-8",
         )
@@ -255,7 +270,17 @@ class Rig:
         """Start scripts/ship. ``hold=True`` makes the fake gate wait for
         ``release()`` rather than for ``sleep`` seconds; ``msg`` overrides
         the default ``-m`` squash subject."""
+        if ship_reaches_docker(flags) and (why := docker_hangs()):
+            # gr8888659: never leave a hung lander behind on a host whose
+            # daemon does not answer (the bounded probe, tests/_docker_probe.py).
+            pytest.skip(
+                f"scripts/ship {' '.join(flags) or '(full gate)'} asks docker: {why}"
+            )
         log = self.root / f"{wt.name}.log"
+        if "PRECIS_IMPACTED_STUB" in env:
+            self.impacted_seam.write_text(env["PRECIS_IMPACTED_STUB"], encoding="utf-8")
+        else:
+            self.impacted_seam.unlink(missing_ok=True)
         full_env = {
             **self.env,
             "PRECIS_FAKE_LINT_SLEEP": str(sleep),

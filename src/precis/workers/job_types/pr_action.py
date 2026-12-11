@@ -102,19 +102,28 @@ def wall_seconds() -> float:
 # ── Seam ───────────────────────────────────────────────────────────
 
 
-def _gh(args: list[str]) -> subprocess.CompletedProcess[str]:
+def _gh(
+    args: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    cwd: str | None = None,
+    exe: str | None = None,
+) -> subprocess.CompletedProcess[str]:
     """Run ``gh <args>`` as the factory's GitHub identity (``GH_TOKEN`` from
     the vault token, ``factory_git``; the host's ``gh auth`` when there is
-    none); never raises on a non-zero exit."""
+    none); never raises on a non-zero exit. A lander passes its own fixed
+    ``env``, ``cwd`` and absolute ``exe`` (gr8888659 round 7a-2)."""
     try:
         return subprocess.run(
-            [os.environ.get("PRECIS_GH_BIN") or "gh", *args],
+            [exe or os.environ.get("PRECIS_GH_BIN") or "gh", *args],
             capture_output=True,
             text=True,
             encoding="utf-8",
             check=False,
             timeout=_GH_TIMEOUT_S,
-            env=_factory_git.git_auth_env(),
+            env=env if env is not None else _factory_git.git_auth_env(),
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return subprocess.CompletedProcess(args, 127, stdout="", stderr=str(exc))

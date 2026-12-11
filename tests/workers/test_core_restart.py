@@ -43,7 +43,7 @@ from precis.workers.job_types import (
 )
 from tests.test_claim_order import _run
 from tests.test_jobrun_claim import _claim
-from tests.test_land_slice import seams
+from tests.test_land_slice import FULL_SHA, seams
 from tests.test_ssh_node_executor import _spec
 
 job_database = fixtures.job_database
@@ -211,6 +211,12 @@ def _detached_run(
     holder: jobrun.Holder = OLD,
     **values: Any,
 ) -> int:
+    # gr8888659 round 7 (rule iii): a land run carries its admission — the
+    # commit its cut recorded, which the seams' tree HEAD answers
+    values.setdefault(
+        "data",
+        {land_slice.LAND_START_KEY: {"head": FULL_SHA, "ref": "test-admission"}},
+    )
     number, created = jobrun.put(
         connection,
         "alpha",
@@ -521,8 +527,12 @@ def test_reserved_takeover_observes_live_land_without_restarting(
     parent = bind(connection, actor=jobapi.WORKER_ACTOR).put("todo")
     number = _detached_run(connection, parent.id, params={"todo_id": parent.id})
     tree = land_seams["tree"]
-    exit_file = tree / "scratch" / "land_slice.exit"
-    log_file = tree / "scratch" / "land_slice.log"
+    # round 7a-2 (c): a poll refuses evidence outside the lander's own ops
+    # dir (a tree's scratch is the branch's), so the run files live there
+    run_dir = run_slice.ops_root() / "run-test"
+    run_dir.mkdir(parents=True)
+    exit_file = run_dir / "land_slice.exit"
+    log_file = run_dir / "land_slice.log"
     handle = {
         "pid": 4242,
         "pgid": 4242,

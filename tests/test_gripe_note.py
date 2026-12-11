@@ -235,10 +235,37 @@ def test_release_note_never_fails_or_holds_the_deploy(
 def test_ship_lands_when_the_gripe_note_fails(tmp_path: Path) -> None:
     """A failing gripe-note after the push never changes ship's exit status."""
     rig = Rig(tmp_path)
+    # The failing gripe-note is MAIN's copy: ship runs gripe-note (with the
+    # session's credentials) only when the land leaves it, scripts/prod-precis
+    # and scripts/lib unchanged (gr8888659) — see the test below.
+    fake = rig.primary / "scripts" / "gripe-note"
+    fake.write_text(
+        "#!/bin/sh\necho 'gripe-note: posting failed (fake)'; exit 1\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    rig.g(rig.primary, "add", "-A")
+    rig.g(rig.primary, "commit", "-q", "-m", "a failing gripe-note")
+    rig.g(rig.primary, "push", "-q", "origin", "main")
+    wt = rig.worktree("gn", {"gn.txt": "g\n"})
+    try:
+        p, log = rig.ship(wt, "--quick", sleep=1)
+        out = _finish(p, log)
+    finally:
+        rig.release()
+    assert "gn.txt" in _tree_files(rig)
+    assert "gripe-note: posting failed (fake)" in out
+
+
+def test_ship_never_runs_a_gripe_note_its_own_land_changed(tmp_path: Path) -> None:
+    """gr8888659: gripe-note posts to production with the session's
+    credentials, so a land that changes it (or scripts/lib) is not run from
+    the landed tree; ship says so and still lands."""
+    rig = Rig(tmp_path)
     wt = rig.worktree("gn", {"gn.txt": "g\n"})
     fake = wt / "scripts" / "gripe-note"
     fake.write_text(
-        "#!/bin/sh\necho 'gripe-note: posting failed (fake)'; exit 1\n",
+        "#!/bin/sh\necho 'gripe-note: the branch copy ran'; exit 0\n",
         encoding="utf-8",
     )
     fake.chmod(0o755)
@@ -250,7 +277,8 @@ def test_ship_lands_when_the_gripe_note_fails(tmp_path: Path) -> None:
     finally:
         rig.release()
     assert "gn.txt" in _tree_files(rig)
-    assert "gripe-note: posting failed (fake)" in out
+    assert "gripe-note: the branch copy ran" not in out
+    assert "gripe-note not run: this land changed scripts/gripe-note" in out
 
 
 def test_note_gripes_posts_once_and_reports(store: Store) -> None:

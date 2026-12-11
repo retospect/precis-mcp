@@ -59,7 +59,9 @@ timeout (gr543833 — a momentarily dead prod used to lose the note
 outright). Skips when PRECIS_LAND_NOTIFY=0 or nothing is named.
 
 The notes are journaled, at-least-once: each handle's exact calls are
-written to ``<repo>/scratch/land-notify-pending/<sha9>-<handle>.json``
+written to ``PENDING_DIR/<sha9>-<handle>.json`` (lander-owned, outside
+every tree: ``~/.local/state/precis/land-notify-pending`` unless
+``PRECIS_LAND_NOTIFY_PENDING`` names another)
 BEFORE they run and deleted only once the handle posted — a notify that
 fails, crashes or is killed mid-run leaves its unsent notes replayable.
 ``--replay`` posts every file in the dir and deletes it on success;
@@ -96,8 +98,32 @@ TIMEOUT_S = 60.0
 #: A subject names a handful of refs; past this the tail is reported only.
 MAX_HANDLES = 8
 #: Journal for unsent notes: one ``<sha9>-<handle>.json`` per handle,
-#: drained by ``--replay`` / ``scripts/ship --replay-notes``.
-PENDING_DIR = SCRIPTS.parent / "scratch" / "land-notify-pending"
+#: drained by ``--replay`` / ``scripts/ship --replay-notes``. Lander state,
+#: so OUTSIDE every tree (gr8888659 rule i: a branch could commit a
+#: ``scratch/land-notify-pending/*.json`` whose arguments a replay would
+#: post to production): ``$PRECIS_LAND_NOTIFY_PENDING``, else the
+#: operator's ``~/.local/state/precis/land-notify-pending``.
+_PENDING_DEFAULT = Path.home() / ".local" / "state" / "precis" / "land-notify-pending"
+
+
+def _pending_dir() -> Path:
+    """The journal dir: ``$PRECIS_LAND_NOTIFY_PENDING`` only when it is an
+    ABSOLUTE path with no git checkout on the way up (round 7a-2 c: never a
+    relative or in-tree directory a branch could fill), else the default."""
+    given = os.environ.get("PRECIS_LAND_NOTIFY_PENDING", "")
+    if not given:
+        return _PENDING_DEFAULT
+    path = Path(given)
+    if not path.is_absolute() or ".." in path.parts:
+        return _PENDING_DEFAULT
+    if any((d / ".git").exists() for d in (path, *path.parents)):
+        return _PENDING_DEFAULT
+    return path
+
+
+PENDING_DIR = _pending_dir()
+#: The old in-tree journal: a TRACKED file there refuses a land.
+LEGACY_PENDING_REL = "scratch/land-notify-pending"
 REPLAY_HINT = "replay: scripts/ship --replay-notes"
 
 _HANDLE = r"(?:gr|td)\d+"

@@ -56,7 +56,7 @@ acquire_round_lock() {
     local common
     common="$(round_state_root)" || return 1
     exec 9>"${common}/precis-round-lifecycle.lock"
-    python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null || {
+    python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null || {
         exec 9>&-
         printf 'release lifecycle busy — a cut, deploy, abandon or release fix is running; retry after it completes\n' >&2
         return 1
@@ -73,7 +73,7 @@ acquire_main_gated_publication() {
     reader="$(dirname "${BASH_SOURCE[0]}")/round_state.py"
     acquire_round_lock || return 1
     common="$(round_state_root)" || return 1
-    if ! python3 "$reader" "$common/precis-round/round.json" publication
+    if ! python3 -I "$reader" "$common/precis-round/round.json" publication
     then
         release_round_lock
         printf 'main gate keeps its local pin; global gated publication deferred while a release is recorded\n' >&2
@@ -89,5 +89,5 @@ release_journal_clear() {
     local common reader
     reader="$(dirname "${BASH_SOURCE[0]}")/round_state.py"
     common="$(round_state_root)" || return 1
-    python3 "$reader" "$common/precis-round/round.json" journal "${1:-}"
+    python3 -I "$reader" "$common/precis-round/round.json" journal "${1:-}"
 }

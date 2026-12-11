@@ -2548,6 +2548,21 @@ def _land_refusal(
             f"{GROUP_VARS_PATH} changes more than its {GROUP_VARS_KEY} line "
             f"to {version}"
         )
+    # gr8888659 (review blocker 7): pyproject.toml and uv.lock are what uv
+    # reads on the host at a land, so they are proved byte for byte too —
+    # each must be exactly the pin move :func:`_edited` makes from the
+    # parent's text, never just "few lines".
+    package, sha = record.get("package"), _rl._hex(record.get("sha"))
+    if not isinstance(package, str) or not package or not sha:
+        return "the pin record names no package or sha"
+    parents = {
+        path: _answered(_rr._show(tree, parent, path), path)
+        for path in (PYPROJECT_PATH, LOCK_PATH, GROUP_VARS_PATH)
+    }
+    moved = _edited(parents, package, version, sha)
+    for path in (PYPROJECT_PATH, LOCK_PATH):
+        if _answered(_rr._show(tree, head, path), path) != moved[path]:
+            return f"{path} is not exactly the pin move to {package} v{version}"
     return _fixture_refusal(store, version)
 
 

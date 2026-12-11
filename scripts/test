@@ -82,6 +82,10 @@
 # pytest-randomly plugins, which --impacted and --random pull in on the fly
 # so no image rebuild is needed).
 #
+# --select-stdin : the impacted-tests selector (`scripts/impacted-tests
+# --stdin`) IN THE CONTAINER, the diff's paths on stdin, its answer on
+# stdout — a lander never runs that branch code on the host (gr8888659).
+#
 # --typecheck : the gate's mypy check (`uv run mypy src tests`), through the
 # same container path as pytest — same compose project, same worktree bind
 # mount — so it sees the SAME tree the rest of this script tests, and the
@@ -92,7 +96,25 @@
 # trailing args override the default `src tests` target.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# HARNESS is the checkout this script lives in: every helper it sources or
+# runs on the host comes from here. WORKTREE is the tree under test — the
+# same checkout, unless PRECIS_TEST_TREE names another (gr8888659: a land
+# runs main's harness from its own checkout against the branch's tree, so
+# nothing the branch wrote runs on the host).
+HARNESS="$PWD"
+if [[ -n "${PRECIS_TEST_TREE:-}" ]]; then
+    cd "$PRECIS_TEST_TREE"
+fi
 WORKTREE="$PWD"
+# The gate's docker endpoint (gr8888659): PRECIS_GATE_DOCKER_HOST, when set,
+# is the daemon every gate container starts on — it replaces an inherited
+# DOCKER_HOST (and drops DOCKER_CONTEXT), so a caller's environment cannot
+# point the gate at another daemon. Unset, the current default stands: the
+# inherited DOCKER_HOST, else the docker CLI's current context.
+if [[ -n "${PRECIS_GATE_DOCKER_HOST:-}" ]]; then
+    export DOCKER_HOST="$PRECIS_GATE_DOCKER_HOST"
+    unset DOCKER_CONTEXT
+fi
 
 # --help / -h : print usage and exit BEFORE any side effect (gr343798). This
 # must stay the first thing checked — no gate slot, no tmpfs test-db, no
@@ -215,7 +237,7 @@ if [[ "${1:-}" == "--bg" ]]; then
     shift
     mkdir -p "$RUNS_DIR"
     RUN_ID="$(date -u +%Y%m%d-%H%M%S)-$$"
-    python3 - "$0" "${RUNS_DIR}/${RUN_ID}" "$@" <<'PY'
+    python3 -I - "$0" "${RUNS_DIR}/${RUN_ID}" "$@" <<'PY'
 import os
 import signal
 import subprocess
@@ -458,7 +480,8 @@ fi
 # add the static (contract + map + corpus) half on top.
 SEL_ARGS=()
 if [[ "$SELECTED" == 1 ]]; then
-    _sel_out="$(scripts/impacted-tests)" || { echo "ERR: scripts/impacted-tests failed" >&2; exit 1; }
+    [[ -z "${PRECIS_TEST_TREE:-}" ]] || { echo "ERR: --selected runs the selector host-side in the tree; not with PRECIS_TEST_TREE (the tree under test is data, gr8888659)" >&2; exit 2; }
+    _sel_out="$("${HARNESS}/scripts/impacted-tests")" || { echo "ERR: scripts/impacted-tests failed" >&2; exit 1; }
     if [[ "$LIST_ONLY" == 1 ]]; then
         echo "checked selection (preview — nothing runs; drop --list to run it):" >&2
         echo "$_sel_out"
@@ -496,7 +519,7 @@ if [[ -n "${PRECIS_TEST_PASSENV:-}" ]]; then
     done
 fi
 
-INFRA_COMPOSE="${PRECIS_COMPOSE:-${PWD}/docker/dev/compose.yaml}"
+INFRA_COMPOSE="${PRECIS_COMPOSE:-${HARNESS}/docker/dev/compose.yaml}"
 [[ -f "$INFRA_COMPOSE" ]] || {
     echo "ERR: compose file not found at ${INFRA_COMPOSE} (set PRECIS_COMPOSE)" >&2
     exit 1
@@ -504,7 +527,7 @@ INFRA_COMPOSE="${PRECIS_COMPOSE:-${PWD}/docker/dev/compose.yaml}"
 # Per-worktree compose project so this worktree's precis-test-db is isolated
 # from every sibling's, instead of all colliding on the default project `dev`
 # (gr176375). See scripts/lib/compose-project.sh.
-source "${WORKTREE}/scripts/lib/compose-project.sh"
+source "${HARNESS}/scripts/lib/compose-project.sh"
 COMPOSE_PROJECT="$(compose_project_for "$WORKTREE")"
 # Repo-git inside the container (gr515188): a linked worktree's .git FILE
 # points at the host git-common dir, which the /app bind-mount does not
@@ -535,17 +558,31 @@ if [[ -n "$_git_common" && -d "$_git_common" ]]; then
         GIT_DIR_MOUNT=(-v "${_git_common}:${_git_common}:ro")
     fi
 fi
+# The tree mount (gr8888659). PRECIS_TREE_RO=1 — what a land sets for its
+# test step — mounts the tree READ-ONLY at /app, so nothing a test runs in
+# the container can change the tree the lander runs next (a test that
+# rewrote /app/scripts/ship used to be what ship executed host-side). The
+# container writes elsewhere: its caches live on the gate-cache volume and
+# /tmp (compose.yaml), the image sets PYTHONDONTWRITEBYTECODE, and the
+# preflight stamp moves to /tmp. A run that must write the tree (the
+# --impacted map, --coverage data) keeps the default read-write mount.
+TREE_MOUNT=(-v "${WORKTREE}:/app")
+TREE_RO_ENV=()
+if [[ "${PRECIS_TREE_RO:-0}" == 1 ]]; then
+    TREE_MOUNT=(-v "${WORKTREE}:/app:ro")
+    TREE_RO_ENV=(-e PRECIS_PREFLIGHT_STAMP=/tmp/precis-preflight)
+fi
 # Gate-slot admission (gr202193): the test container runs on one shared
 # Docker VM with every sibling worktree's — cap concurrency so runs queue
 # briefly instead of OOM-killing each other at random. A runaway's own
 # container now OOMs alone at its mem_limit (exit 137; gate_oom_note names
 # it — sourced with the lib).
-source "${WORKTREE}/scripts/lib/gate-slot.sh"
+source "${HARNESS}/scripts/lib/gate-slot.sh"
 # Disk preflight: a docker VM disk near full dies later as a raw ENOSPC with no
 # test output, which reads as a red run. Refuse now (exit 3), before any compose
 # call, naming the cause. Unknown free space only warns; PRECIS_DOCKER_DISK_CHECK=0
 # skips. --typecheck is checked too (mypy writes caches).
-source "${WORKTREE}/scripts/lib/docker-disk.sh"
+source "${HARNESS}/scripts/lib/docker-disk.sh"
 docker_disk_preflight "scripts/test" || exit $?
 # TESTMON_LOG stays empty outside --impacted mode; cleanup() no-ops on it
 # then (see the testmon-exit-guard block near the bottom for why impacted
@@ -674,7 +711,7 @@ cleanup() {
     # host-side (stdlib only); a failed write just means the view reports
     # the DB as unverifiable instead of measured.
     if [[ "$COVERAGE" == "1" && -f .coverage ]]; then
-        python3 "${WORKTREE}/scripts/lib/coverage_manifest.py" .coverage \
+        python3 "${HARNESS}/scripts/lib/coverage_manifest.py" .coverage \
             || echo "WARNING: .coverage.precis.json not written — the tests view will report the DB as unverified" >&2
     fi
     gate_slot_release
@@ -884,7 +921,7 @@ if [[ "${1:-}" == "--typecheck" ]]; then
         # `wait` at once instead of deferring until mypy finishes (gr567623).
         (
             compose run --rm --no-deps "${GIT_DIR_MOUNT[@]+"${GIT_DIR_MOUNT[@]}"}" \
-                -v "${WORKTREE}":/app precis-dev \
+                "${TREE_MOUNT[@]}" precis-dev \
                 bash -lc 'uv run --no-sync mypy "$@"' _ "${MYPY_ARGS[@]}"
         ) &
         printf '%s\n' "$!" >"$RUN_BG_PID_FILE" 2>/dev/null || true
@@ -895,6 +932,28 @@ if [[ "${1:-}" == "--typecheck" ]]; then
         echo "scripts/test: retrying --typecheck once — a lone 137 is usually a sibling OOM spike" >&2
     done
     gate_oom_note "$rc" "the mypy container"
+    RUN_COMPLETED=1
+    exit "$rc"
+fi
+
+# --select-stdin (gr8888659 round 7, rule vi): the impacted-tests selector
+# IN THE GATE CONTAINER — `scripts/impacted-tests --stdin` imports the
+# tree's src/, so a lander never runs it on the host. stdin (the diff's
+# path list) is handed to the container; stdout is the selector's answer,
+# exit its status. Like --typecheck: the tree mount above, no test DB, no
+# gate slot, no credential.
+if [[ "${1:-}" == "--select-stdin" ]]; then
+    shift
+    _sel_in="$(mktemp "${TMPDIR:-/tmp}/precis-select.XXXXXX")"
+    cat >"$_sel_in"
+    rc=0
+    # admission: exempt — a lander's bounded selector probe (no test DB, no gate slot), as --typecheck
+    compose run --rm --no-deps -T "${GIT_DIR_MOUNT[@]+"${GIT_DIR_MOUNT[@]}"}" \
+        "${TREE_MOUNT[@]}" precis-dev \
+        bash -lc 'uv run --no-sync python scripts/impacted-tests --stdin' \
+        <"$_sel_in" || rc=$?
+    rm -f "$_sel_in"
+    gate_oom_note "$rc" "the selector container"
     RUN_COMPLETED=1
     exit "$rc"
 fi
@@ -1296,7 +1355,8 @@ run_pytest() {
         "${TEST_DB_ENV[@]+"${TEST_DB_ENV[@]}"}" "${TESTMON_ENV[@]+"${TESTMON_ENV[@]}"}" \
         "${ARTIFACT_ENV[@]+"${ARTIFACT_ENV[@]}"}" \
         "${PASSENV[@]+"${PASSENV[@]}"}" \
-        -v "${WORKTREE}":/app precis-dev \
+        "${TREE_RO_ENV[@]+"${TREE_RO_ENV[@]}"}" \
+        "${TREE_MOUNT[@]}" precis-dev \
         bash -lc 'CORE_FLAGS=""; DEV_FLAGS=""; AUTO_WITH=""; export AUTO_WITH; if [ "${PRECIS_TEST_AUTOBRIDGE}" != "0" ]; then _STAMP="${PRECIS_PREFLIGHT_STAMP:-/app/.precis-preflight}"; _STAMP_HIT=""; if [ -n "${PRECIS_PREFLIGHT_KEY:-}" ] && [ -f "$_STAMP" ] && [ "$(cat "$_STAMP" 2>/dev/null)" = "${PRECIS_PREFLIGHT_KEY}" ]; then _STAMP_HIT=1; fi; if [ -z "$_STAMP_HIT" ]; then CORE_FLAGS="$(uv run --no-sync ${UV_WITH} python3 scripts/lib/check-core-deps.py --with-flags 2>/dev/null || true)"; DEV_FLAGS="$(uv run --no-sync ${UV_WITH} python3 scripts/lib/check-dev-deps.py --with-flags 2>/dev/null || true)"; AUTO_WITH="${CORE_FLAGS:+${CORE_FLAGS} }${DEV_FLAGS}"; if [ -n "$AUTO_WITH" ]; then echo "scripts/test: stale precis-dev image — auto-bridging missing dep(s) for this run: ${AUTO_WITH} (durable fix: scripts/build-image precis-dev; opt out: PRECIS_TEST_AUTOBRIDGE=0)" >&2; fi; fi; fi; uv run --no-sync ${UV_WITH} ${AUTO_WITH} bash scripts/lib/pytest-inner.sh "$@"' \
         _ "${VERBOSITY[@]+"${VERBOSITY[@]}"}" "${NPROC[@]+"${NPROC[@]}"}" "${tm_args[@]+"${tm_args[@]}"}" \
         "${FAST_ARGS[@]+"${FAST_ARGS[@]}"}" "${TESTMON_MARKER_ARGS[@]+"${TESTMON_MARKER_ARGS[@]}"}" \
@@ -1352,7 +1412,7 @@ if [[ -n "$TESTMON_LOG" ]]; then
     set +e
     run_pytest testmon "$@" 2>&1 | tee "$TESTMON_LOG"
     PYTEST_RC=${PIPESTATUS[0]}
-    python3 "${WORKTREE}/scripts/lib/testmon-exit-guard.py" "$TESTMON_LOG" "$PYTEST_RC" "$WORKTREE"
+    python3 "${HARNESS}/scripts/lib/testmon-exit-guard.py" "$TESTMON_LOG" "$PYTEST_RC" "$WORKTREE"
     GUARD_RC=$?
     set -e
     # gr471933: rc 75 = testmon crashed with no pytest summary (the guard has

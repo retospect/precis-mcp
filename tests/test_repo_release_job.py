@@ -524,7 +524,12 @@ def test_prepare_commits_the_two_version_lines_on_the_tip_and_launches_the_verif
     script = Path(argv[1]).read_text(encoding="utf-8")
     assert "uv lock --check" in script and "✖ gate check failed" in script
     env = kw["env"]
-    assert not [k for k in env if land_slice._LAND_ENV_SECRET_RE.search(k)]
+    assert not [
+        k
+        for k in env
+        if land_slice._LAND_ENV_SECRET_RE.search(k)
+        and not land_slice._GIT_CONFIG_SCOPE_RE.fullmatch(k)
+    ]
     for name in ("SSH_AUTH_SOCK", "GH_CONFIG_DIR", "DOCKER_HOST"):
         assert name not in env
     assert env["UV_PYTHON"] == "3.12" and not [

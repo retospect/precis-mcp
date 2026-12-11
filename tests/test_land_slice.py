@@ -32,7 +32,7 @@ pytestmark = pytest.mark.skipif(
 from precis.plans import lanes, nodes
 from precis.plans.templates import PENDING_SHA
 from precis.store.types import ChunkInsert, Tag
-from precis.workers import admission
+from precis.workers import admission, land_git
 from precis.workers.executors import ssh_node
 from precis.workers.job_types import (
     Reconcile,
@@ -44,6 +44,13 @@ from precis.workers.job_types import (
 
 FULL_SHA = "abc1234" + "0" * 33
 SUBJECT = "feat(x): widget (td42)"
+#: the tree the fixture's fake ``merge-tree --write-tree`` computes (and the
+#: fake merge commit carries)
+MERGE_TREE = "c" * 40
+#: the attempt ref the fixture's land journal says it cut from
+BUILD_REF = "refs/factory/build/42/0"
+#: the config keys the land's git hardening forces (round 7a-2)
+_HARDENING_KEYS = {k for k, _v in land_git.land_git_config()}
 # The real preflight, captured before the `seams` fixture replaces it.
 _REAL_DRIFT_PREFLIGHT = land_slice._drift_preflight
 
@@ -162,7 +169,13 @@ class _Ctx:
     def __init__(self, store: _Store, params: dict[str, Any]) -> None:
         self.store = store
         self.ref_id = 901
-        self.meta: dict[str, Any] = {"params": params}
+        # round 7 (rule iii): a land is admitted at one exact commit — the
+        # job meta a resumed land carries from its cut (a cut records its
+        # own head over this; a test of a missing admission drops it)
+        self.meta: dict[str, Any] = {
+            "params": params,
+            land_slice.LAND_START_KEY: {"head": FULL_SHA, "ref": "test-admission"},
+        }
         self.status: str | None = None
         self.failure: str | None = None
         self.chunks: list[tuple[str, str]] = []
@@ -186,8 +199,23 @@ def _proc(stdout: str = "", rc: int = 0) -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess([], rc, stdout=stdout, stderr="")
 
 
+@pytest.fixture(autouse=True)
+def _bound_tmp_tree(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Round 6: every land child needs a bound environment; a test that
+    drives a step directly on ``tmp_path`` gets one (never provisioned)."""
+    monkeypatch.setitem(
+        land_slice._LAND_ENVS,
+        str(tmp_path),
+        land_slice.land_envs_root() / f"probe-test-{tmp_path.name}",
+    )
+
+
 @pytest.fixture
 def seams(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
+    # round 6: land environments live under this test's own ops dir, and
+    # no binding leaks between tests
+    monkeypatch.setenv("PRECIS_SLICE_OPS_DIR", str(tmp_path / "ops"))
+    monkeypatch.setattr(land_slice, "_LAND_ENVS", {})
     calls: dict[str, Any] = {
         "real_launch": land_slice._launch,
         "git": [],
@@ -238,10 +266,23 @@ def seams(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
                 sha = calls["hub_commits"].get(args[3][: -len("^{commit}")])
                 return _proc(sha + "\n") if sha else _proc(rc=1)
             return _proc(FULL_SHA + "\n")
+        if args == ["show", "-s", "--format=%H %T %P", "HEAD"]:
+            # round 7a-2: ONE read of the lander's own release-sync merge —
+            # result, tree and the complete parent list (the admission
+            # moves to it only as [admitted, merged tip] over the tree
+            # ``merge-tree`` computes)
+            head = calls.get("cut_head") or FULL_SHA
+            parents = calls.get("merge_parents") or f"{FULL_SHA} {FULL_SHA}"
+            return _proc(f"{head} {MERGE_TREE} {parents}\n")
+        if args[:2] == ["merge-tree", "--write-tree"]:
+            return _proc(f"{calls.get('merge_tree') or MERGE_TREE}\n")
         if args == ["rev-parse", "HEAD"]:
-            return _proc((calls.get("cut_head") or "") + "\n")
+            # the land tree's HEAD: the cut's commit, else the admitted one
+            return _proc((calls.get("cut_head") or FULL_SHA) + "\n")
         if args[:2] == ["checkout", "-q"]:
             calls["checkout"] = args
+            # the checkout moves the tree's HEAD (rule iii compares it)
+            calls["cut_head"] = args[-1]
             return _proc()
         if args[:1] == ["rev-parse"] and len(args) == 2 and args[1].startswith("refs/"):
             # A bare ref-tip read — ``_pushed_tip_ahead`` (gr681208)
@@ -270,6 +311,9 @@ def seams(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
             return _proc(calls["diff_names"])
         if args[:2] == ["worktree", "list"]:
             return _proc(calls["worktree_list"])
+        if args[:2] == ["status", "--porcelain=v1"]:
+            # the land tree's status (round 6's pristine check)
+            return _proc(calls.get("status", ""))
         return _proc()
 
     def fake_launch(argv: list[str], **kw: Any) -> int:
@@ -279,13 +323,23 @@ def seams(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
         return 5150 + len(calls["launch"])
 
     monkeypatch.setattr(land_slice, "_git", fake_git)
+    # round 7a-2: the tip GitHub's ls-remote oracle serves for the land
+    # target — what a release/resolver sync verifies the fetched tip against
+    calls["oracle_tip"] = FULL_SHA
+    monkeypatch.setattr(land_slice, "_oracle_tip", lambda onto: calls["oracle_tip"])
 
-    def fake_changed_paths(tree: Path, base: str = "origin/main") -> Any:
+    def fake_changed_paths(
+        tree: Path, base: str = "origin/main", *, git: Any = None
+    ) -> Any:
         calls.setdefault("changed_base", []).append(base)
+        # round 7 (rule ii): the lander passes its own git runner
+        calls.setdefault("changed_git", []).append(git)
         return calls["changed_paths"]
 
     monkeypatch.setattr(run_slice, "changed_paths", fake_changed_paths)
-    monkeypatch.setattr(land_slice, "spot_selection", lambda tree: calls["spot"])
+    monkeypatch.setattr(
+        land_slice, "spot_selection", lambda tree, admitted=None: calls["spot"]
+    )
     # gr817941: the quick land's test step runs ``scripts/test``; no test
     # reaches a container. ``test_runs`` records (cwd, targets) for the
     # branch run and the launch-tip rerun; ``test_result`` answers the
@@ -353,11 +407,23 @@ def seams(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
     _fake_workspace(monkeypatch, calls, tmp_path)
     tree = calls["attempt_dir"](tmp_path, 42, 901, "land")
     (tree / "scratch").mkdir(parents=True)
-    # a folder that stands for a job already launched in it: the ship's log
-    # is the evidence a resubmit keeps the folder (a folder with none is an
-    # unfinished cut and is cut again)
-    (tree / "scratch" / "land_slice.log").write_text("", encoding="utf-8")
+    # a folder that stands for a job already launched from it: round 7
+    # (rule i) — the evidence is the lander's own record, never a file in
+    # the tree; ``on_record=False`` stands an unfinished cut (refused)
+    calls["on_record"] = True
+    monkeypatch.setattr(
+        land_slice, "_launch_on_record", lambda ctx, tree: calls["on_record"]
+    )
     calls["tree"] = tree
+    # round 7a-2 (e): a land removes only what its own journal names. The
+    # folder above stands for one this land cut, so its journal holds what
+    # the cut records (folder, compose project, the attempt ref it cut from)
+    journal = land_slice._journal_path(42, 901)
+    land_slice._journal_add(journal, "folder", str(tree))
+    land_slice._journal_add(
+        journal, "compose", land_slice._slice_stacks.project_for_tree(tree)
+    )
+    land_slice._journal_add(journal, "ref", BUILD_REF, sha=FULL_SHA)
     calls["gitdir"] = str(tmp_path / "gitdir")
     Path(calls["gitdir"]).mkdir()
     return calls
@@ -429,8 +495,19 @@ def _fake_workspace(
         ws.append(("delete_builds", todo))
         return f"attempt refs of td{todo}: deleted"
 
-    def sync_build_env(src_root: Path, tree: Path) -> str:
-        ws.append(("sync_build_env", {"src_root": src_root, "tree": tree}))
+    def sync_build_env(
+        src_root: Path,
+        tree: Path,
+        *,
+        venv: Path | None = None,
+        env: dict[str, str] | None = None,
+    ) -> str:
+        ws.append(
+            (
+                "sync_build_env",
+                {"src_root": src_root, "tree": tree, "venv": venv, "env": env},
+            )
+        )
         return f"synced the .venv of {tree.name} with paper/web extras"
 
     def _is_wip(hub: Path, sha: str) -> bool:
@@ -461,13 +538,25 @@ def _ws_args(seams: dict[str, Any], name: str) -> list[Any]:
     return [arg for n, arg in seams["ws"] if n == name]
 
 
-def _legacy_handle(handle: dict[str, Any], tmp_path: Path) -> Path:
-    """Re-point ``handle`` at a linked worktree of the host checkout, as a
-    land minted before gr741695 and still running holds: a folder that is
-    not one of the lander's own clones (``slice-td<id>``)."""
+def _legacy_handle(
+    handle: dict[str, Any], tmp_path: Path, *, journaled: bool = True
+) -> Path:
+    """Re-point ``handle`` at a linked worktree of the host checkout, a
+    folder that is not one of the lander's own clones (``slice-td<id>``).
+    Round 7a-2 (e): the land removes a linked worktree, its branch and its
+    compose project only when its journal says THIS land made them (a PR
+    land's own worktree); ``journaled=False`` stands a worktree somebody
+    else made (a land minted before gr741695), which it leaves alone."""
     legacy = tmp_path / ".claude" / "worktrees" / "slice-td42"
     (legacy / "scratch").mkdir(parents=True, exist_ok=True)
     handle["worktree"] = str(legacy)
+    if journaled:
+        journal = land_slice._journal_path(42, 901)
+        land_slice._journal_add(journal, "pr_tree", str(legacy))
+        land_slice._journal_add(journal, "pr_branch", "slice/42")
+        land_slice._journal_add(
+            journal, "compose", land_slice._slice_stacks.project_for_tree(legacy)
+        )
     return legacy
 
 
@@ -1129,7 +1218,15 @@ def test_submit_launches_ship_with_the_slice_subject(seams: dict[str, Any]) -> N
         kw["env"]["UV_PYTHON"] == f"{sys.version_info.major}.{sys.version_info.minor}"
     )
     assert handle["subject"] == SUBJECT and handle["pid"] == 5151
-    assert handle["log"] == str(tree / "scratch" / "land_slice.log")
+    # round 7 (rule i): the log and exit file are in a run dir of the
+    # lander's own under the ops root, never in the tree
+    ops = Path(os.environ["PRECIS_SLICE_OPS_DIR"])
+    log_path = Path(handle["log"])
+    assert log_path.name == "log" and log_path.parent.parent == ops / "td42"
+    assert Path(handle["exit_file"]) == log_path.parent / "exit"
+    assert not str(log_path).startswith(str(tree))
+    assert not (tree / "scratch" / "land_slice.log").exists()
+    assert not (tree / "scratch" / "land_slice.log").is_symlink()
     assert ctx.meta_set["land_subject"] == SUBJECT
     # the launch event names the cap, because ship never echoes the resolved
     # `-n` (jo570059's log could not confirm whether the cap applied)
@@ -1147,7 +1244,7 @@ def test_submit_launches_ship_with_the_slice_subject(seams: dict[str, Any]) -> N
 # ── launch env (gr659929) ──────────────────────────────────────────
 
 
-def test_land_env_scrubs_credentials_keeps_knobs(
+def test_land_env_scrubs_credentials_keeps_only_named_knobs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """gr659929: every land child starts from the allowlist env — the
@@ -1168,10 +1265,15 @@ def test_land_env_scrubs_credentials_keeps_knobs(
         "PRECIS_OAUTH_SECRET": "s",
     }.items():
         monkeypatch.setenv(name, value)
+    # round 7 (rule ii): a NAMED knob passes; a name outside
+    # LAND_ENV_KNOBS never does, whatever its prefix (``PRECIS_*``,
+    # ``UV_*``, ``COMPOSE_*`` were prefix families before)
+    monkeypatch.setenv("PRECIS_SHIP_VERBOSE", "1")
+    monkeypatch.setenv("PRECIS_TEST_NPROC", "3")
     monkeypatch.setenv("PRECIS_SHIP_LOCKED_NET_TIMEOUT", "90")
-    # the checked selector's measured map must keep reaching the branch
-    # tree's impacted-tests (tests/test_deploy_coverage_map.py)
     monkeypatch.setenv("PRECIS_COVERAGE_DB_DIR", "/cov")
+    monkeypatch.setenv("UV_CONFIG_FILE", "/planted/uv.toml")
+    monkeypatch.setenv("COMPOSE_ENV_FILES", "/planted/env")
     monkeypatch.setenv("PRECIS_TEST_PASSENV", "FOO,BAR")
     monkeypatch.setenv("LC_ALL", "C")
     env = land_slice.land_env()
@@ -1187,9 +1289,22 @@ def test_land_env_scrubs_credentials_keeps_knobs(
         "PRECIS_OAUTH_SECRET",
     ):
         assert dropped not in env, dropped
-    assert env["PRECIS_SHIP_LOCKED_NET_TIMEOUT"] == "90"
-    assert env["PRECIS_COVERAGE_DB_DIR"] == "/cov"
-    assert env["PRECIS_TEST_PASSENV"] == "FOO,BAR"
+    assert "PRECIS_SHIP_VERBOSE" in land_slice.LAND_ENV_KNOBS
+    assert env["PRECIS_SHIP_VERBOSE"] == "1"
+    assert env["PRECIS_TEST_NPROC"] == "3"
+    for unnamed in (
+        "PRECIS_SHIP_LOCKED_NET_TIMEOUT",
+        "PRECIS_COVERAGE_DB_DIR",
+        "UV_CONFIG_FILE",
+        "COMPOSE_ENV_FILES",
+    ):
+        assert unnamed not in land_slice.LAND_ENV_KNOBS
+        assert unnamed not in env, unnamed
+    # uv reads no config file at all, the tree's or the operator's
+    assert env["UV_NO_CONFIG"] == "1"
+    # review should-fix 9 (gr8888659): the container env forwarder is the
+    # lander's to set per launch, never an inherited unit value
+    assert "PRECIS_TEST_PASSENV" not in env
     assert env["LC_ALL"] == "C"
     # set, not inherited: a planted refs/replace must not substitute the
     # object a child's trusted read resolves (pre-land review pass)
@@ -1250,7 +1365,12 @@ def test_submit_ship_env_is_allowlist_not_whole_worker_env(
     # with no token resolvable in the test env no wiring is added
     assert land_slice._factory_git.SECRET_NAME not in kw["env"]
     assert "GH_TOKEN" not in kw["env"]
-    assert "GIT_CONFIG_COUNT" not in kw["env"]
+    # round 7a-2: the env carries the land's git hardening (and identity)
+    # as GIT_CONFIG pairs, and nothing else — no url rewrite, no credential
+    env = kw["env"]
+    keys = [env[f"GIT_CONFIG_KEY_{i}"] for i in range(int(env["GIT_CONFIG_COUNT"]))]
+    assert _HARDENING_KEYS <= set(keys) <= _HARDENING_KEYS | {"user.name", "user.email"}
+    assert env["GIT_CONFIG_GLOBAL"] == os.devnull
 
 
 def test_ship_env_is_token_free_with_mirrored_git_credentials(
@@ -1372,7 +1492,12 @@ def test_ship_env_is_token_free_with_mirrored_git_credentials(
     count = int(ship_env["GIT_CONFIG_COUNT"])
     keys = [ship_env[f"GIT_CONFIG_KEY_{i}"] for i in range(count)]
     values = [ship_env[f"GIT_CONFIG_VALUE_{i}"] for i in range(count)]
-    assert keys == [f"url.{mirror}.insteadOf"] * count
+    # round 7a-2: the land's own hardening pairs (and identity) come first,
+    # then only the rewrites
+    plain = _HARDENING_KEYS | {"user.name", "user.email"}
+    rewrites = [k for k in keys if k not in plain]
+    assert rewrites and rewrites == [f"url.{mirror}.insteadOf"] * len(rewrites)
+    assert set(keys[: count - len(rewrites)]) >= _HARDENING_KEYS
     assert "https://github.com/example/precis.git" in values
     assert not any(k.startswith("credential.") for k in keys)
     assert not any("credential" in v for v in values)
@@ -1389,7 +1514,11 @@ def test_ship_env_is_token_free_with_mirrored_git_credentials(
     assert shim.exists() and shim.stat().st_mode & 0o111
     # the verify gate's env is the bare allowlist — no token, no wiring
     v = land_slice._launch_verify(
-        tree, ["tests/test_x.py::test_t"], phase="tree", run_tree=tree
+        tree,
+        ["tests/test_x.py::test_t"],
+        phase="tree",
+        run_tree=tree,
+        admitted=FULL_SHA,
     )
     assert v is not None
     _, verify_kw = seams["launch"][-1]
@@ -1398,10 +1527,14 @@ def test_ship_env_is_token_free_with_mirrored_git_credentials(
         "PRECIS_FACTORY_GIT_TOKEN",
         "GH_TOKEN",
         "PRECIS_DATABASE_URL",
-        "GIT_CONFIG_COUNT",
     ):
         assert leaked not in verify_env, leaked
     assert "tok-factory" not in verify_env.values()
+    # round 7a-2: only the land's hardening pairs (and identity) ride the
+    # GIT_CONFIG_COUNT — no url rewrite, no credential
+    n = int(verify_env["GIT_CONFIG_COUNT"])
+    vkeys = {verify_env[f"GIT_CONFIG_KEY_{i}"] for i in range(n)}
+    assert _HARDENING_KEYS <= vkeys <= _HARDENING_KEYS | {"user.name", "user.email"}
     assert verify_env["UV_PYTHON"] == land_slice.ship_python()
     assert verify_env["PRECIS_GATE_SLOTS"] == land_slice.land_gate_slots()
 
@@ -1712,7 +1845,7 @@ def test_a_moved_release_head_is_merged_in_before_ship_launches(
     ctx, handle = _submit(_release_store(), seams)
     assert ctx.failure is None, ctx.failure
     calls = _git_calls(seams)
-    merge = ["merge", "--no-edit", "origin/release/r7"]
+    merge = ["merge", "--no-edit", FULL_SHA]
     assert merge in calls
     assert calls.index(merge) < calls.index(SHIP_LAUNCH)
     [(argv, _kw)] = seams["launch"]
@@ -1721,6 +1854,59 @@ def test_a_moved_release_head_is_merged_in_before_ship_launches(
     assert handle is not None
     # the merge commit's identity does not depend on host git config
     assert {c.split("=")[0] for c in seams["merge_cfg"]} == {"user.name", "user.email"}
+
+
+@pytest.mark.parametrize("wrong", ["parent", "octopus", "tree"])
+def test_a_release_merge_that_is_not_admitted_plus_tip_is_not_admitted(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, wrong: str
+) -> None:
+    """Rule (iii), round 7a-2: the lander's own release-sync merge moves the
+    admission only when ONE read shows its complete parent list is EXACTLY
+    [admitted commit, merged tip] over the tree ``merge-tree`` computes; any
+    other merge (a wrong parent, a third parent, another tree) leaves the old
+    admission (the bind then refuses the moved HEAD) and the sync counts as
+    not merged."""
+    _release_sync_seams(seams, monkeypatch)
+    if wrong == "parent":
+        seams["merge_parents"] = f"{'9' * 40} {FULL_SHA}"
+    elif wrong == "octopus":
+        seams["merge_parents"] = f"{FULL_SHA} {FULL_SHA} {'9' * 40}"
+    else:
+        seams["merge_tree"] = "d" * 40
+    ctx = _Ctx(_release_store(), {"todo_id": 42})
+    ctx.meta[land_slice.LAND_START_KEY] = {"head": FULL_SHA, "ref": "test"}
+    out = land_slice._sync_release(ctx, seams["tree"], "release/r7", 42, "claude-sub")
+    assert out == land_slice.SYNC_LEFT
+    assert "not the admitted commit + that tip" in ctx.meta_set["release_sync"]
+    assert ctx.meta[land_slice.LAND_START_KEY]["head"] == FULL_SHA
+
+
+def test_a_release_tip_the_oracle_does_not_serve_is_not_merged(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 7a-2 (a): the fetched tip must equal what GitHub's ls-remote
+    oracle serves for the release; a tip the oracle does not confirm is
+    skipped, never merged."""
+    _release_sync_seams(seams, monkeypatch)
+    seams["oracle_tip"] = "9" * 40
+    ctx, handle = _submit(_release_store(), seams)
+    assert ctx.failure is None, ctx.failure
+    assert not any(args[:1] == ["merge"] for args in _git_calls(seams))
+    assert ctx.meta_set["release_sync"].endswith("is not verified")
+    assert handle is not None
+
+
+def test_a_release_sync_into_a_moved_head_is_not_merged(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 7a-2 (a): HEAD must equal the admission before the merge."""
+    _release_sync_seams(seams, monkeypatch)
+    ctx = _Ctx(_release_store(), {"todo_id": 42})
+    ctx.meta[land_slice.LAND_START_KEY] = {"head": "7" * 40, "ref": "test"}
+    out = land_slice._sync_release(ctx, seams["tree"], "release/r7", 42, "claude-sub")
+    assert out == land_slice.SYNC_LEFT
+    assert ctx.meta_set["release_sync"] == "skipped: HEAD is not the admitted commit"
+    assert not any(args[:1] == ["merge"] for args in _git_calls(seams))
 
 
 def test_a_release_head_already_in_the_branch_is_not_merged_again(
@@ -1750,7 +1936,7 @@ def test_a_release_head_that_conflicts_fails_the_land_before_ship(
     ctx, handle = _submit(store, seams)
     assert handle is None and seams["launch"] == []
     calls = _git_calls(seams)
-    merge = ["merge", "--no-edit", "origin/release/r7"]
+    merge = ["merge", "--no-edit", FULL_SHA]
     assert calls.index(merge) < calls.index(["merge", "--abort"])
     assert SHIP_LAUNCH not in calls
     assert ctx.failure is not None
@@ -1919,9 +2105,16 @@ def test_real_git_a_clean_release_merge_brings_the_sibling_fix_in(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tree = _real_release_tree(tmp_path, monkeypatch, sibling_file="a.txt")
+    _real_oracle(monkeypatch, tree)
     ctx = _Ctx(_release_store(), {"todo_id": 42})
+    admitted = _tree_git(tree, "rev-parse", "HEAD").stdout.strip()
+    ctx.meta[land_slice.LAND_START_KEY] = {"head": admitted, "ref": "test"}
     synced = land_slice._sync_release(ctx, tree, "release/r7", 42, "claude-sub")
     assert synced == land_slice.SYNC_MERGED
+    # rule (iii): the lander's merge is the new admission, as admitted + tip
+    merged = _tree_git(tree, "rev-parse", "HEAD").stdout.strip()
+    assert ctx.meta[land_slice.LAND_START_KEY]["head"] == merged
+    assert _tree_git(tree, "rev-parse", "HEAD^1").stdout.strip() == admitted
     assert ctx.failure is None
     assert (tree / "a.txt").read_text(encoding="utf-8") == "sibling\n"
     assert (tree / "b.txt").read_text(encoding="utf-8") == "fix\n"
@@ -1935,11 +2128,22 @@ def test_real_git_a_clean_release_merge_brings_the_sibling_fix_in(
     assert ctx.meta_set["release_sync"] == f"synced onto {tip[:12]}"
 
 
+def _real_oracle(monkeypatch: pytest.MonkeyPatch, tree: Path) -> None:
+    """Round 7a-2: the ls-remote oracle answers what the tree's own origin
+    holds for the target (read lazily, after the sync's fetch)."""
+    monkeypatch.setattr(
+        land_slice,
+        "_oracle_tip",
+        lambda onto: _tree_git(tree, "rev-parse", f"origin/{onto}").stdout.strip(),
+    )
+
+
 @pytest.mark.parametrize("main_conflicts", [False, True])
 def test_resolver_launch_merges_main_into_the_recorded_resolution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, main_conflicts: bool
 ) -> None:
     tree = _real_release_tree(tmp_path, monkeypatch, sibling_file="b.txt")
+    _real_oracle(monkeypatch, tree)
     seed = tmp_path / "seed"
 
     def git(cwd: Path, *args: str) -> str:
@@ -1971,6 +2175,13 @@ def test_resolver_launch_merges_main_into_the_recorded_resolution(
     monkeypatch.setattr(land_slice, "_drop_land_folder", lambda *a, **kw: None)
     monkeypatch.setattr(land_slice, "_drift_preflight", lambda *a, **kw: {"ran": False})
     monkeypatch.setattr(land_slice, "_sweep_stacks", lambda **kw: [])
+    # round 7: a failed sync is never bound; this tree has no project, so
+    # the environment sync is stood as successful
+    monkeypatch.setattr(
+        land_slice._slice_ws,
+        "sync_build_env",
+        lambda *a, **kw: "synced the .venv of tree with paper/web extras",
+    )
     launched: list[list[str]] = []
 
     def launch(argv: list[str], **kw: Any) -> int:
@@ -1988,6 +2199,8 @@ def test_resolver_launch_merges_main_into_the_recorded_resolution(
     store = _release_store()
     store.add_todo(42, meta={"merge_back_resolver": "r7"})
     ctx = _Ctx(store, {"todo_id": 42, "branch": "slice/42"})
+    # rule (iii): this real tree is admitted at the resolution's head
+    ctx.meta[land_slice.LAND_START_KEY] = {"head": resolved, "ref": "test"}
     handle = land_slice._launch_ship(ctx, tree, "--quick", SUBJECT)
     if main_conflicts:
         assert handle is None and not launched
@@ -1999,8 +2212,8 @@ def test_resolver_launch_merges_main_into_the_recorded_resolution(
         assert git(tree, "rev-parse", "HEAD") == resolved
         assert git(tree, "status", "--porcelain") == ""
     else:
-        assert handle is not None and launched
         assert ctx.failure is None
+        assert handle is not None and launched
 
 
 @pytest.mark.parametrize("skip", ["fetch", "dirty", "merge-fail", "timeout"])
@@ -2079,9 +2292,11 @@ def test_real_git_a_conflicting_release_merge_is_aborted_and_fails_the_land(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tree = _real_release_tree(tmp_path, monkeypatch, sibling_file="b.txt")
+    _real_oracle(monkeypatch, tree)
     head = _tree_git(tree, "rev-parse", "HEAD").stdout.strip()
     store = _release_store()
     ctx = _Ctx(store, {"todo_id": 42})
+    ctx.meta[land_slice.LAND_START_KEY] = {"head": head, "ref": "test"}
     synced = land_slice._sync_release(ctx, tree, "release/r7", 42, "claude-sub")
     assert synced == land_slice.SYNC_FAILED
     assert _tree_git(tree, "rev-parse", "HEAD").stdout.strip() == head
@@ -2103,6 +2318,7 @@ def test_real_git_the_release_merge_needs_no_host_identity(
     tree = _real_release_tree(
         tmp_path, monkeypatch, sibling_file="a.txt", host_identity=False
     )
+    _real_oracle(monkeypatch, tree)
     probe = subprocess.run(
         ["git", "commit", "--allow-empty", "-q", "-m", "x"],
         cwd=str(tree),
@@ -2113,6 +2329,11 @@ def test_real_git_the_release_merge_needs_no_host_identity(
     )
     assert probe.returncode != 0, "the fixture must refuse a bare commit"
     ctx = _Ctx(_release_store(), {"todo_id": 42})
+    # rule (iii): this real tree is admitted at its own head
+    ctx.meta[land_slice.LAND_START_KEY] = {
+        "head": _tree_git(tree, "rev-parse", "HEAD").stdout.strip(),
+        "ref": "test",
+    }
     synced = land_slice._sync_release(ctx, tree, "release/r7", 42, "claude-sub")
     assert synced == land_slice.SYNC_MERGED, ctx.meta_set
     assert (tree / "a.txt").read_text(encoding="utf-8") == "sibling\n"
@@ -2134,9 +2355,17 @@ def test_real_git_a_fix_a_sibling_already_landed_finishes_without_ship(
         sibling_text="fix\n",
         sibling_also={"a.txt": "another sibling\n"},
     )
+    _real_oracle(monkeypatch, tree)
     monkeypatch.setenv("PRECIS_SLICE_ROOT", str(tmp_path))
     monkeypatch.setattr(land_slice, "_sweep_stacks", lambda *, keep=None: [])
     monkeypatch.setattr(land_slice, "_evict_stack", lambda project, *, volumes: True)
+    # round 7: a failed sync is never bound; this tree has no project, so
+    # the environment sync is stood as successful
+    monkeypatch.setattr(
+        land_slice._slice_ws,
+        "sync_build_env",
+        lambda *a, **kw: "synced the .venv of tree with paper/web extras",
+    )
     launched: list[list[str]] = []
 
     def _fake_launch(argv: list[str], **kw: Any) -> int:
@@ -2159,6 +2388,11 @@ def test_real_git_a_fix_a_sibling_already_landed_finishes_without_ship(
     # the first read, as ``_launch_ship`` makes it before the sync, says no
     assert land_slice._already_landed(tree, SUBJECT, "release/r7") == (False, None)
     ctx = _Ctx(store, params)
+    # rule (iii): this real tree is admitted at its own head
+    ctx.meta[land_slice.LAND_START_KEY] = {
+        "head": _tree_git(tree, "rev-parse", "HEAD").stdout.strip(),
+        "ref": "test",
+    }
     handle = land_slice._launch_ship(ctx, tree, "--quick", SUBJECT)
     assert handle is None and launched == []
     assert ctx.failure is None, ctx.failure
@@ -2366,8 +2600,9 @@ def test_submit_nothing_to_land_closes_done(
     assert store.comments(42)[-1] == land_slice.NO_DIFF_NOTE
     tags = store.tag_strings(42)
     assert "STATUS:done" in tags and "claimed-by:lane-claude-sub" not in tags
-    # the useless clone and the todo's attempt refs are still cleaned up
-    assert _ws_names(seams) == ["sync_build_env", "drop", "delete_builds"]
+    # the useless clone and the attempt ref it cut from are still cleaned up
+    assert _ws_names(seams) == ["sync_build_env", "drop"]
+    assert _ref_deletes(seams) == [["update-ref", "-d", BUILD_REF, FULL_SHA]]
 
 
 def _oracle(monkeypatch: pytest.MonkeyPatch, remote: dict[str, str] | None) -> None:
@@ -2591,7 +2826,8 @@ def test_submit_cuts_its_own_clone_at_the_commit_to_land(
     assert cut["tree"] == seams["tree"] and handle["worktree"] == str(seams["tree"])
     assert cut["base"] == "main"
     assert str(cut["tree"]).endswith("/slice-td42-land-j901")
-    assert cut["branch"] == "slice/42" and cut["seed_from"] == tmp_path
+    # round 5: no .venv is seeded into the tree (the land's env is outside)
+    assert cut["branch"] == "slice/42" and cut["seed_from"] is None
     assert cut["start"].sha == HEAD and cut["start"].ref == REF
     assert cut["hub"] == tmp_path / ".git" / "precis-hub.git"
     # origin is GitHub's url in the clone, set after the cut and before ship
@@ -2624,7 +2860,11 @@ def test_ship_env_carries_the_host_checkouts_state_roots(
     assert env["PRECIS_ROUND_STATE_ROOT"] == host_common
     # a verify probe in the clone queues on the same slots
     verify = land_slice._launch_verify(
-        seams["tree"], ["t.py::x"], phase="alone", run_tree=seams["tree"]
+        seams["tree"],
+        ["t.py::x"],
+        phase="alone",
+        run_tree=seams["tree"],
+        admitted=FULL_SHA,
     )
     assert verify is not None
     assert seams["launch"][-1][1]["env"]["PRECIS_GATE_SLOT_ROOT"] == host_common
@@ -2786,11 +3026,12 @@ def test_a_legacy_land_imports_the_work_github_holds(seams: dict[str, Any]) -> N
     assert cut["start"].sha == HEAD
 
 
-def test_a_legacy_land_takes_head_from_the_pending_land_then_the_tip(
+def test_a_legacy_land_takes_head_from_the_pending_land_never_the_tip(
     seams: dict[str, Any],
 ) -> None:
-    """``head``: ``params.head``, else ``meta.pending_land.head``, else the
-    imported ref's tip."""
+    """``head``: ``params.head``, else ``meta.pending_land.head``. Round
+    7a-2 (a): with neither, the land is refused — never the imported ref's
+    tip."""
     _no_folder(seams)
     seams["legacy_tip"] = SNAPSHOT
     seams["hub_commits"] = {HEAD: HEAD, SNAPSHOT: SNAPSHOT}
@@ -2812,9 +3053,10 @@ def test_a_legacy_land_takes_head_from_the_pending_land_then_the_tip(
     seams["ws"].clear()
     store.refs[42].meta.pop("pending_land")
     ctx = _Ctx(store, _params(seams))
-    assert land_slice.submit(ctx, None) is not None
-    [cut] = _ws_args(seams, "cut")
-    assert cut["start"].sha == SNAPSHOT
+    assert land_slice.submit(ctx, None) is None
+    assert "names no full reviewed sha (none)" in (ctx.failure or "")
+    assert ctx.meta_set["attempt_free"] == "infra-land"
+    assert _ws_args(seams, "cut") == []
 
 
 def test_a_legacy_land_whose_work_is_nowhere_fails_attempt_free(
@@ -2905,32 +3147,43 @@ def test_a_resumed_land_finds_its_own_folder_and_cuts_nothing(
     assert _ws_names(seams) == ["sync_build_env"]
 
 
-def test_a_folder_with_no_launch_on_record_is_dropped_and_cut_again(
+def test_a_folder_with_no_launch_on_record_is_refused_attempt_free(
     seams: dict[str, Any],
 ) -> None:
     """The worker died between the cut's rename and its last step: the
     resubmitted job finds a folder nothing was ever launched in and no ship
-    is behind. A land folder holds nothing of its own — it is dropped and
-    cut again."""
+    is behind. Round 7 (rules i, iv): a land never reuses a folder and
+    deletes nothing — the unfinished folder is refused attempt-free, left
+    intact (the host sweep settles it), and nothing is dropped or cut."""
     _cut_seams(seams)
     (seams["tree"]).mkdir(parents=True)  # the unfinished folder
+    (seams["tree"] / "marker").write_text("keep\n", encoding="utf-8")
+    seams["on_record"] = False
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
 
     ctx, handle = _cut_submit(store, seams)
 
-    assert ctx.failure is None and handle is not None
+    assert handle is None and ctx.status == "failed"
+    assert "is never reused or removed by a land" in (ctx.failure or "")
+    assert ctx.meta_set["attempt_free"] == "infra-land"
     names = _ws_names(seams)
-    assert names.index("drop") < names.index("cut")
-    assert _ws_args(seams, "drop") == [seams["tree"]]
-    assert any("left unfinished" in t for _k, t in ctx.chunks)
+    assert "drop" not in names and "cut" not in names
+    assert seams["launch"] == []
+    assert (seams["tree"] / "marker").read_text(encoding="utf-8") == "keep\n"
 
 
-@pytest.mark.parametrize("evidence", ["compute_handle", "exit_file"])
+_REAL_LAUNCH_ON_RECORD = land_slice._launch_on_record
+
+
+@pytest.mark.parametrize("evidence", ["compute_handle", "recovered_launch"])
 def test_a_folder_with_a_launch_on_record_is_kept(
-    seams: dict[str, Any], evidence: str
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, evidence: str
 ) -> None:
-    (seams["tree"] / "scratch" / "land_slice.log").unlink()
+    """Round 7 (rule i): the evidence is the lander's own record — the job's
+    ``compute_handle`` or a proven launch of this attempt — never a file in
+    the tree."""
+    monkeypatch.setattr(land_slice, "_launch_on_record", _REAL_LAUNCH_ON_RECORD)
     seams["hub_tips"][REF] = HEAD
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
@@ -2938,26 +3191,54 @@ def test_a_folder_with_a_launch_on_record_is_kept(
     if evidence == "compute_handle":
         ctx.meta["compute_handle"] = {"pid": 5150}
     else:
-        (seams["tree"] / "scratch" / "land_slice.exit").write_text(
-            "0\n", encoding="utf-8"
+        monkeypatch.setattr(
+            land_slice._rs, "_recover_launch", lambda c: {"handle": {"pid": 5150}}
         )
 
     assert land_slice.submit(ctx, None) is not None
     assert _ws_names(seams) == ["sync_build_env"]
 
 
-def test_an_unfinished_folder_that_cannot_be_dropped_fails_attempt_free(
-    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("name", ["land_slice.log", "land_slice.exit"])
+def test_a_launch_file_in_the_tree_is_no_launch_evidence(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    (seams["tree"] / "scratch" / "land_slice.log").unlink()
-    monkeypatch.setattr(land_slice._slice_ws, "drop", lambda tree, *, notes=None: False)
+    """Round 7 (rule i): a branch can commit ``scratch/land_slice.exit``;
+    the files at the old in-tree paths prove nothing, so the folder is an
+    unfinished cut and is refused attempt-free, kept as it is."""
+    monkeypatch.setattr(land_slice, "_launch_on_record", _REAL_LAUNCH_ON_RECORD)
+    monkeypatch.setattr(land_slice._rs, "_recover_launch", lambda c: None)
+    (seams["tree"] / "scratch" / name).write_text("0\n", encoding="utf-8")
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
 
     ctx, handle = _cut_submit(store, seams)
 
-    assert handle is None and "could not be removed" in (ctx.failure or "")
+    assert handle is None and "is never reused or removed" in (ctx.failure or "")
     assert ctx.meta_set["attempt_free"] == "infra-land"
+    assert "cut" not in _ws_names(seams) and "drop" not in _ws_names(seams)
+    assert (seams["tree"] / "scratch" / name).exists() and seams["launch"] == []
+
+
+def test_an_unfinished_folder_is_never_dropped_even_when_it_could_be(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 7 (rule iv): the workspace layer's ``drop`` is never called by
+    a land — an unfinished folder fails attempt-free as refused, whether or
+    not a drop would have worked."""
+    dropped: list[Path] = []
+    monkeypatch.setattr(
+        land_slice._slice_ws, "drop", lambda tree, *, notes=None: dropped.append(tree)
+    )
+    seams["on_record"] = False
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+
+    ctx, handle = _cut_submit(store, seams)
+
+    assert handle is None and "is never reused or removed" in (ctx.failure or "")
+    assert ctx.meta_set["attempt_free"] == "infra-land"
+    assert dropped == [] and seams["tree"].exists()
     assert "cut" not in _ws_names(seams) and seams["launch"] == []
 
 
@@ -3010,6 +3291,11 @@ def test_submit_refuses_when_factory_off(
 
 
 # ── poll ───────────────────────────────────────────────────────────
+
+
+def _ref_deletes(seams: dict[str, Any]) -> list[list[str]]:
+    """The exact-sha attempt-ref deletes the land's cleanup ran."""
+    return [a for a, _cwd in seams["git"] if a[:2] == ["update-ref", "-d"]]
 
 
 def _cleanup_cmds(seams: dict[str, Any]) -> list[list[str]]:
@@ -3088,8 +3374,10 @@ def test_poll_green_after_land_notify(
     # worktree remove / branch -D in a host checkout, and the task's
     # ``meta.build_ref`` is cleared
     assert _ws_args(seams, "drop") == [seams["tree"]]
-    assert _ws_names(seams) == ["sync_build_env", "drop", "delete_builds"]
-    assert _ws_args(seams, "delete_builds") == [42]
+    # round 7a-2 (e): only the journaled attempt ref goes, at its sha —
+    # never the workspace layer's delete of every ref of the todo
+    assert _ws_names(seams) == ["sync_build_env", "drop"]
+    assert _ref_deletes(seams) == [["update-ref", "-d", BUILD_REF, FULL_SHA]]
     assert _cleanup_cmds(seams) == []
     assert store.refs[42].meta["build_ref"] is None
     # and so is the conflict an earlier land stamped: it is resolved
@@ -3099,25 +3387,11 @@ def test_poll_green_after_land_notify(
     # the land's per-todo lock file does not pile up in the host's git dir
     lock_dir, lock_name = _land_lock(seams)
     assert not (lock_dir / lock_name).exists()
-    # the origin branch delete is an authenticated transport: it ran as
-    # a `push --delete` to the trusted url from a fresh ops gitdir under
-    # the mirror root — never `push origin` in the shared, branch-
-    # writable gitdir where a planted pre-push or url.insteadOf would
-    # meet the token (review td660513)
-    deletes = [(a, c, e) for a, c, e in mirror_calls if "--delete" in a]
-    [(dargs, dcwd, denv)] = deletes
-    assert dargs[:3] == ["git", "-c", "core.hooksPath=/dev/null"]
-    assert dargs[-5:] == [
-        "push",
-        url,
-        "--delete",
-        "refs/factory/slice/42",
-        "refs/heads/slice/42",
-    ]
-    # ``root`` here is slice_root() == tmp_path (PRECIS_SLICE_ROOT)
-    assert dcwd.parent == land_slice._factory_git_mirror.mirror_root(tmp_path)
-    assert dcwd != seams["tree"] and seams["tree"] not in dcwd.parents
-    assert denv["GIT_CONFIG_NOSYSTEM"] == "1"
+    # round 7a-2 (e): the origin branch is the builder's, never a land's
+    # creation: it is NOT deleted, though GitHub holds it (the oracle above
+    # says so) — no `push --delete` ran anywhere
+    assert [a for a, _c, _e in mirror_calls if "--delete" in a] == []
+    assert "origin branch: left (not created by this land)" in pctx.meta_set["cleanup"]
     [summary] = [t for k, t in pctx.chunks if k == "job_summary"]
     assert "landed abc123400" in summary
     assert "land_notify did it" in summary
@@ -3756,13 +4030,14 @@ def test_poll_green_unmirrored_ship_ignores_a_planted_tips_file(
     assert "STATUS:done" in store.tag_strings(42)
 
 
-def test_poll_green_adopted_pre_review_launch_syncs_from_the_tree_copy(
+def test_poll_green_adopted_pre_review_launch_never_syncs_from_the_tree_copy(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Upgrade path: a launch still running from before the record moved
-    beside the mirror keeps its tips in the tree's scratch — with the
-    mirror standing (mirror mode already proven), the legacy copy
-    recovers the adopted sync."""
+    """Round 7 (rule i): a launch still running from before the record moved
+    beside the mirror used to keep its tips in the tree's scratch, and a
+    readable copy recovered the adopted sync. Lander state is never read
+    back from a tree: the copy is ignored, the adopted land fails closed
+    and nothing is synced or recorded."""
     seen = _patch_sync_seams(monkeypatch)
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
@@ -3776,9 +4051,10 @@ def test_poll_green_adopted_pre_review_launch_syncs_from_the_tree_copy(
     _finish(handle, 0, GREEN_LOG)
     pctx = _Ctx(store, _params(seams))
     assert land_slice.poll(pctx, handle) is True
-    assert pctx.status == "succeeded"
-    [(_mirror, _cache, _url, got_tips, _expect)] = seen["sync"]
-    assert got_tips == tips
+    assert pctx.status == "failed"
+    assert "mirror launch record" in (pctx.failure or "")
+    assert seen["sync"] == []
+    assert not any(c.startswith("landed:") for c in store.comments(42))
 
 
 def test_poll_green_adopted_mirrored_ship_fails_closed_when_launch_files_are_gone(
@@ -4103,8 +4379,9 @@ def test_poll_nothing_new_lands_no_sha(
     [summary] = [t for k, t in pctx.chunks if k == "job_summary"]
     assert "e249413a7" not in summary
     assert "no net diff" in summary and "gate td44: left pending" in summary
-    # the clone and the todo's attempt refs are still cleaned up
-    assert _ws_names(seams) == ["sync_build_env", "drop", "delete_builds"]
+    # the clone and the attempt ref it cut from are still cleaned up
+    assert _ws_names(seams) == ["sync_build_env", "drop"]
+    assert _ref_deletes(seams) == [["update-ref", "-d", BUILD_REF, FULL_SHA]]
 
 
 def test_poll_no_diff_reland_fills_the_gate_from_the_landed_comment(
@@ -4248,7 +4525,8 @@ def test_poll_green_writes_the_land_when_land_notify_did_not(
     # no plan tag → no gate; never pushed → no remote delete
     assert pctx.meta_set["gate_id"] is None
     assert ["push", "origin", "--delete", "slice/42"] not in _cleanup_cmds(seams)
-    assert "origin branch: not pushed" in pctx.meta_set["cleanup"]
+    # round 7a-2 (e): the origin branch is never touched by a land's cleanup
+    assert "origin branch: left (not created by this land)" in pctx.meta_set["cleanup"]
 
 
 # ── stack eviction (gr570133) ──────────────────────────────────────
@@ -4317,20 +4595,77 @@ def test_a_failed_folder_drop_is_a_note_never_a_failure(
     assert land_slice.poll(pctx, handle) is True
     assert pctx.status == "succeeded" and pctx.failure is None
     assert any(n.startswith("folder drop: FAILED") for n in pctx.meta_set["cleanup"])
-    assert _ws_args(seams, "delete_builds") == [42]
+    assert _ref_deletes(seams) == [["update-ref", "-d", BUILD_REF, FULL_SHA]]
     assert store.refs[42].meta["build_ref"] is None
 
 
-def test_the_build_floor_is_stamped_whatever_delete_builds_answered(
+def test_cleanup_removes_nothing_its_journal_does_not_name(
+    seams: dict[str, Any],
+) -> None:
+    """Round 7a-2 (e), rule (iv) narrowed: with no journal entry for the
+    folder, its compose project or the attempt ref, the land's cleanup drops
+    nothing and deletes no ref — the folder stays, the notes say why — while
+    the task's bookkeeping (``build_ref`` cleared, the floor) still lands."""
+    journal = land_slice._journal_path(42, 901)
+    assert journal is not None
+    journal.unlink()
+    store = _Store()
+    store.add_todo(
+        42, tags=("claimed-by:lane-claude-sub",), meta={"build_ref": {"a": 1}}
+    )
+    _ctx, handle = _submit(store, seams)
+    _finish(handle, 0, GREEN_LOG)
+    pctx = _Ctx(store, _params(seams))
+    assert land_slice.poll(pctx, handle) is True
+    assert pctx.status == "succeeded" and pctx.failure is None
+    cleanup = pctx.meta_set["cleanup"]
+    assert any(n.startswith("folder drop: skipped") for n in cleanup)
+    assert "attempt refs: none in this land's journal (left)" in cleanup
+    assert "drop" not in _ws_names(seams)
+    assert _ref_deletes(seams) == []
+    assert seams["tree"].exists()
+    assert store.refs[42].meta["build_ref"] is None
+
+
+def test_cleanup_leaves_a_linked_worktree_this_land_did_not_make(
+    seams: dict[str, Any], tmp_path: Path
+) -> None:
+    """Round 7a-2 (e): a linked worktree (a land minted before gr741695 holds
+    the builder's) that the land's journal does not name keeps its worktree,
+    its branch and its compose stack: ``git worktree remove``, ``branch -D``
+    and ``compose down`` all skip."""
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    _ctx, handle = _submit(store, seams)
+    legacy = _legacy_handle(handle, tmp_path, journaled=False)
+    _finish(handle, 0, GREEN_LOG)
+    pctx = _Ctx(store, _params(seams))
+    assert land_slice.poll(pctx, handle) is True
+    assert pctx.status == "succeeded"
+    assert _cleanup_cmds(seams) == []
+    assert seams["evict"] == []
+    cleanup = pctx.meta_set["cleanup"]
+    assert any(n.startswith("compose down: skipped") for n in cleanup)
+    assert any(n.startswith("worktree remove: skipped") for n in cleanup)
+    assert any(n.startswith("branch -D: skipped") for n in cleanup)
+    assert legacy.exists()
+
+
+def test_the_build_floor_is_stamped_whatever_the_ref_delete_answered(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The floor is what makes a ref left behind harmless: a failing delete
-    (or one that raises) changes nothing about it."""
+    """The floor is what makes a ref left behind harmless: a refused
+    ``update-ref -d <ref> <sha>`` (the ref moved or is gone) changes nothing
+    about it."""
+    answer = land_slice._git
 
-    def boom(hub: Path, todo: int) -> str:
-        raise RuntimeError("update-ref failed")
+    def refused(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["update-ref", "-d"]:
+            seams["git"].append((args, Path(cwd)))
+            return _proc(rc=1)
+        return answer(args, cwd)
 
-    monkeypatch.setattr(land_slice._slice_ws, "delete_builds", boom)
+    monkeypatch.setattr(land_slice, "_git", refused)
     store = _Store()
     store.add_todo(
         42, tags=("claimed-by:lane-claude-sub",), meta={"build_ref": {"a": 1}}
@@ -4340,7 +4675,9 @@ def test_the_build_floor_is_stamped_whatever_delete_builds_answered(
     pctx = _Ctx(store, _params(seams))
     assert land_slice.poll(pctx, handle) is True
     assert pctx.status == "succeeded"
-    assert any("delete FAILED" in n for n in pctx.meta_set["cleanup"])
+    assert any(
+        n.startswith(f"attempt ref {BUILD_REF}: kept") for n in pctx.meta_set["cleanup"]
+    )
     assert store.refs[42].meta["build_floor"] == 901
     assert store.refs[42].meta["build_ref"] is None
 
@@ -4368,7 +4705,7 @@ def test_the_attempt_refs_stay_when_the_floor_could_not_be_stamped(
     pctx = _Ctx(store, _params(seams))
     assert land_slice.poll(pctx, handle) is True
     assert pctx.status == "succeeded" and pctx.failure is None
-    assert _ws_args(seams, "delete_builds") == []
+    assert _ref_deletes(seams) == []
     assert any(n.startswith("attempt refs kept") for n in pctx.meta_set["cleanup"])
     assert store.refs[42].meta["build_ref"] == {"a": 1}
     assert "build_floor" not in store.refs[42].meta
@@ -4426,9 +4763,12 @@ def test_a_cut_records_what_it_resolved_on_the_job(seams: dict[str, Any]) -> Non
     assert ctx.meta_set[land_slice.LAND_START_KEY] == {"head": HEAD, "ref": REF}
 
 
-def test_the_land_lock_file_goes_with_a_failed_land_whose_ship_is_gone(
+def test_the_land_lock_file_stays_with_a_failed_land_whose_ship_is_gone(
     seams: dict[str, Any],
 ) -> None:
+    """Round 7 (rule iv): a failed land deletes nothing — the lock file is
+    left where it is (it used to go with the dropped folder). With its ship
+    gone nothing holds it: the next land takes the same file."""
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
     _ctx, handle = _submit(store, seams)
@@ -4436,7 +4776,10 @@ def test_the_land_lock_file_goes_with_a_failed_land_whose_ship_is_gone(
     assert (lock_dir / lock_name).exists()  # the launch took it
     _finish(handle, 1, "x\n\x1b[31m✖ ruff: 1 error\x1b[0m\n")
     assert land_slice.poll(_Ctx(store, _params(seams)), handle) is True
-    assert not (lock_dir / lock_name).exists()
+    assert (lock_dir / lock_name).exists()
+    held, fd, _detail = land_slice._try_land_lock(lock_dir, lock_name)
+    assert not held and fd is not None
+    os.close(fd)
 
 
 def test_a_held_land_lock_file_is_left_alone(seams: dict[str, Any]) -> None:
@@ -4538,6 +4881,13 @@ def test_cleanup_skips_a_non_slice_tree_name(
     cleanup note says 'skipped', never 'FAILED'."""
     tree = tmp_path / ".claude" / "worktrees" / "pr-7-relock"
     (tree / "scratch").mkdir(parents=True)
+    # the land made this one (journaled), so its compose project is its to
+    # take down — and the name says it is not a slice project
+    land_slice._journal_add(
+        land_slice._journal_path(42, 901),
+        "compose",
+        land_slice._slice_stacks.project_for_tree(tree),
+    )
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
     _ctx, handle = _submit(store, seams)
@@ -4555,16 +4905,18 @@ def test_cleanup_skips_a_non_slice_tree_name(
     assert not any("compose down: FAILED" in n for n in cleanup)
 
 
-def test_launch_sweeps_other_stacks_and_keeps_own(seams: dict[str, Any]) -> None:
-    """Every ship launch first sweeps the host's finished slice stacks,
-    keeping this tree's project; the evictions are one job event."""
+def test_launch_never_sweeps_other_stacks(seams: dict[str, Any]) -> None:
+    """Round 7a-2 (e), rule (iv) narrowed: a ship launch no longer sweeps the
+    host's slice stacks — another land's project is not this land's to take
+    down, so nothing is enumerated or evicted and no job event says so."""
     seams["evicted_stacks"] = ["precis-test-slice-td99"]
     store = _Store()
     store.add_todo(42)
-    ctx, _handle = _submit(store, seams)
-    assert seams["swept"] == [seams["tree"]]
+    ctx, handle = _submit(store, seams)
+    assert handle is not None and ctx.failure is None
+    assert seams["swept"] == [] and seams["evict"] == []
     events = [t for k, t in ctx.chunks if k == "job_event"]
-    assert "land_slice: evicted idle slice stacks: precis-test-slice-td99" in events
+    assert not any("evicted idle slice stacks" in e for e in events)
 
 
 def test_poll_red_lint_fails_with_the_cross_line(seams: dict[str, Any]) -> None:
@@ -4604,12 +4956,13 @@ def test_poll_red_lint_fails_with_the_cross_line(seams: dict[str, Any]) -> None:
     )
     assert "test_se_flow_tab.py:193: error:" in handoff
     assert "Found 2 errors" not in handoff and "All checks passed" not in handoff
-    # gr741695: nothing is kept for the fix round — the hub holds the
-    # commit — so the land's clone is dropped (and no branch is pushed);
-    # the attempt refs stay: the rebuild continues from them
+    # gr741695: nothing is pushed for the fix round — the hub holds the
+    # commit — and the attempt refs stay: the rebuild continues from them.
+    # Round 7 (rule iv): the land's clone is KEPT, never dropped by the land
+    # (the host sweep settles it)
     assert _cleanup_cmds(seams) == []
-    assert _ws_names(seams) == ["sync_build_env", "drop"]
-    assert not seams["tree"].exists()
+    assert _ws_names(seams) == ["sync_build_env"]
+    assert seams["tree"].is_dir()
     assert "landed_sha" not in pctx.meta_set
 
 
@@ -4634,18 +4987,20 @@ def test_a_red_land_saves_nothing_and_leaves_the_hub_alone(
     pctx = _Ctx(store, _params(seams))
     assert land_slice.poll(pctx, handle) is True
     assert pctx.status == "failed" and pushed == []
-    # no delete_builds: the work is unlanded
-    assert _ws_names(seams) == ["sync_build_env", "drop"]
+    # no delete_builds: the work is unlanded; no drop either (rule iv)
+    assert _ws_names(seams) == ["sync_build_env"]
     assert store.refs[42].meta["build_ref"] == {"a": 1}
-    assert any("dropped" in t for k, t in pctx.chunks if k == "job_event")
+    assert seams["tree"].is_dir()
+    assert any("kept" in t for k, t in pctx.chunks if k == "job_event")
 
 
 def test_a_red_with_a_ship_still_behind_the_folder_keeps_it(
     seams: dict[str, Any],
 ) -> None:
-    """The folder is dropped only once the ship is gone: a descendant of the
-    exited ship still holds the land lock, so the clone is left for the
-    host sweep (which settles a terminal land's folder as holding nothing)."""
+    """Round 7 (rule iv): a failed land never drops its folder — least of all
+    with a descendant of the exited ship still holding the land lock; the
+    clone is kept for the host sweep (which settles a terminal land's folder
+    as holding nothing) and the job says so."""
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
     _ctx, handle = _submit(store, seams)
@@ -4662,15 +5017,16 @@ def test_a_red_with_a_ship_still_behind_the_folder_keeps_it(
     assert pctx.status == "failed"
     assert _ws_names(seams) == ["sync_build_env"] and seams["tree"].is_dir()
     assert any(
-        "kept for the host sweep" in t for k, t in pctx.chunks if k == "job_event"
+        "kept (a land deletes nothing" in t for k, t in pctx.chunks if k == "job_event"
     )
 
 
-def test_a_failure_before_launch_drops_the_folder_it_cut(
+def test_a_failure_before_launch_keeps_the_folder_it_cut(
     seams: dict[str, Any],
 ) -> None:
     """A deferral before any ship (here a blind drift probe past its cap)
-    holds the land lock itself; that is not a ship, so the clone goes."""
+    holds the land lock itself; that is not a ship. Round 7 (rule iv): the
+    land still deletes nothing — the clone stays, noted as kept."""
     seams["preflight"] = _preflight(0, "", BLIND_DIAG)
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
@@ -4682,7 +5038,8 @@ def test_a_failure_before_launch_drops_the_folder_it_cut(
         carry={"main_refusals": land_slice.MAX_MAIN_REFUSALS},
     )
     assert handle is None
-    assert _ws_args(seams, "drop") == [seams["tree"]]
+    assert _ws_args(seams, "drop") == []
+    assert seams["tree"].is_dir()
 
 
 # ── a land red on a conflict stamps the task (gr741695) ────────────
@@ -4719,16 +5076,19 @@ def _conflict_git(seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @pytest.mark.parametrize("log", [REBASE_CONFLICT_LOG, MERGE_CONFLICT_LOG])
-def test_a_rebase_or_merge_conflict_stamps_the_task_before_the_drop(
+def test_a_rebase_or_merge_conflict_stamps_the_task_and_keeps_the_folder(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, log: str
 ) -> None:
     _conflict_git(seams, monkeypatch)
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
     ctx = _Ctx(store, {**_params(seams), "head": HEAD, "ref": REF})
+    ctx.meta[land_slice.LAND_START_KEY] = {"head": HEAD, "ref": REF}
+    seams["cut_head"] = HEAD  # the resumed folder stands at the admitted commit
     handle = land_slice.submit(ctx, None)
     _finish(handle, 1, log)
     pctx = _Ctx(store, {**_params(seams), "head": HEAD, "ref": REF})
+    pctx.meta[land_slice.LAND_START_KEY] = {"head": HEAD, "ref": REF}
 
     assert land_slice.poll(pctx, handle) is True
 
@@ -4743,10 +5103,10 @@ def test_a_rebase_or_merge_conflict_stamps_the_task_before_the_drop(
     # the dispatcher compares job ids, not this host's clock with the database's
     assert conflict["job"] == 901 and isinstance(conflict["job"], int)
     assert set(conflict) == {"head", "ref", "base_tip", "files", "at", "job"}
-    # read from the clone while it was still there, then the folder went
+    # read from the clone, which round 7 (rule iv) then keeps
     assert seams["conflict_reads"] == [True]
-    assert _ws_names(seams) == ["sync_build_env", "drop"]
-    assert not seams["tree"].exists()
+    assert _ws_names(seams) == ["sync_build_env"]
+    assert seams["tree"].is_dir()
 
 
 def test_a_conflict_stamp_falls_back_to_the_pending_land_then_the_branch(
@@ -4761,7 +5121,9 @@ def test_a_conflict_stamp_falls_back_to_the_pending_land_then_the_branch(
     )
     _ctx, handle = _submit(store, seams)
     _finish(handle, 1, REBASE_CONFLICT_LOG)
-    assert land_slice.poll(_Ctx(store, _params(seams)), handle) is True
+    pctx = _Ctx(store, _params(seams))
+    pctx.meta.pop(land_slice.LAND_START_KEY)  # no admission on this job's meta
+    assert land_slice.poll(pctx, handle) is True
     assert store.refs[42].meta["conflict"]["head"] == HEAD
 
 
@@ -5658,12 +6020,15 @@ def test_submit_records_the_preflight_when_the_land_goes_on(
     ctx, handle = _submit(store, seams)
     assert handle["pid"] == 5151 and len(seams["launch"]) == 1
     kinds = [k for k, _ in ctx.chunks]
-    assert kinds == ["job_event", "job_event", "job_event"]
+    # round 7: a quick land whose base yields no main harness checkout (the
+    # fixture's tree is no git repo) says so — it is no longer silent
+    assert kinds == ["job_event"] * 4
     assert ctx.chunks[0][1].startswith("land_slice: td42 synced the .venv")
     assert ctx.chunks[1][1] == (
         f"land_slice: drift preflight (lander identity): age=3.2; {found}"
     )
-    assert ctx.chunks[2][1].startswith("land_slice: scripts/ship --quick")
+    assert ctx.chunks[2][1].startswith("land_slice: no main harness checkout")
+    assert ctx.chunks[3][1].startswith("land_slice: scripts/ship --quick")
     # the helper's own none-green: ship makes the refusal, the job still says so
     seams["preflight"] = _preflight(2, "", NONE_GREEN_DIAG)
     seams["launch"].clear()
@@ -5677,8 +6042,9 @@ def test_submit_records_the_preflight_when_the_land_goes_on(
     store3 = _Store()
     store3.add_todo(42, tags=("claimed-by:lane-claude-sub",))
     ctx3, _handle3 = _submit(store3, seams)
-    assert [k for k, _ in ctx3.chunks] == ["job_event", "job_event"]
-    assert ctx3.chunks[1][1].startswith("land_slice: scripts/ship")
+    assert [k for k, _ in ctx3.chunks] == ["job_event"] * 3
+    assert ctx3.chunks[1][1].startswith("land_slice: no main harness checkout")
+    assert ctx3.chunks[2][1].startswith("land_slice: scripts/ship")
 
 
 def test_gate_unknown_rules() -> None:
@@ -5785,16 +6151,19 @@ def test_preflight_past_the_cap_fails_blocked_without_a_launch(
     assert any("land BLOCKED on slice/42" in c for c in store.comments(42))
     [(kind, text)] = [c for c in pctx.chunks if c[0] == "job_summary"]
     assert kind == "job_summary" and BLIND_DIAG in text
-    # nothing was launched, so the clone is dropped with the failure
-    assert _ws_args(seams, "drop") == [seams["tree"]]
+    # nothing was launched; round 7 (rule iv): the land still deletes
+    # nothing, so the clone is kept with the failure
+    assert _ws_args(seams, "drop") == []
+    assert seams["tree"].is_dir()
 
 
 def test_drift_preflight_prefers_mains_helper_over_the_branchs(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """jo550940 event 6: the slice branch's helper predated --diag. The
-    preflight runs origin/main's copy, materialised under scratch/ so the
-    helper's ROOT is still the tree."""
+    preflight runs origin/main's copy, materialised in a home of the
+    lander's own (round 7, rule i: never in the tree), which is the
+    helper's ROOT and cwd; it reads the tree's git through ``GIT_DIR``."""
     tree = seams["tree"]
     own = tree / "scripts" / "last-gated-main-sha"
     own.parent.mkdir(parents=True)
@@ -5821,25 +6190,41 @@ def test_drift_preflight_prefers_mains_helper_over_the_branchs(
     assert pre["ran"] and pre["age"] == "3.2"
     # The lib module is tried first (gr550044's shim would resolve lib/
     # beside itself and find nothing materialised alone), under `python
-    # -I` so nothing in the tree decides its imports.
-    target = tree / land_slice.PREFLIGHT_LIB_REL
-    assert seen[0][:3] == [sys.executable, "-I", str(target)]
+    # -I` so nothing in the tree decides its imports. Round 7 (rule i): the
+    # copy lives under the lander's ops root, never in the tree.
+    ops = Path(os.environ["PRECIS_SLICE_OPS_DIR"])
+    target = Path(seen[0][2])
+    assert seen[0][:2] == [sys.executable, "-I"]
+    assert target.parents[3] == ops / "drift-helper"
+    assert target.relative_to(target.parents[2]) == land_slice.PREFLIGHT_LIB_REL
+    assert not str(target).startswith(str(tree))
+    assert not (tree / land_slice.PREFLIGHT_LIB_REL).exists()
     assert target.read_text(encoding="utf-8") == main_copy
     assert target.stat().st_mode & 0o111
-    # neither copy: nothing ran
-    own.unlink()
+    # main's copy unreadable: nothing ran — the branch's own copy never
+    # runs (gr8888659, review blocker 8: it would be branch code before
+    # the harness rule)
     monkeypatch.setattr(land_slice, "_git", real_git)
-    target.unlink()
+    seen.clear()
     assert _REAL_DRIFT_PREFLIGHT(tree)["ran"] is False
+    assert seen == [] and own.is_file()
 
 
 def test_drift_preflight_runs_the_helper_under_the_factory_identity(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tree = seams["tree"]
-    helper = tree / "scripts" / "last-gated-main-sha"
-    helper.parent.mkdir(parents=True)
-    helper.write_text("#!/bin/sh\n", encoding="utf-8")
+    # main's copy, shown from origin/main (the tree's own never runs,
+    # gr8888659)
+    real_git = land_slice._git
+
+    def git_with_main(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        if args[:1] == ["show"]:
+            return _proc("#!/bin/sh\n")
+        return real_git(args, cwd)
+
+    monkeypatch.setattr(land_slice, "_git", git_with_main)
+    monkeypatch.setattr(land_slice, "_github_url", lambda root: GITHUB_URL)
     seen: list[dict[str, Any]] = []
     answer: dict[str, Any] = {
         "rc": 0,
@@ -5864,6 +6249,12 @@ def test_drift_preflight_runs_the_helper_under_the_factory_identity(
     pre = _REAL_DRIFT_PREFLIGHT(tree)
     assert pre == {"ran": True, "rc": 0, "age": "", "diag": BLIND_DIAG}
     [call] = seen
+    # round 7 (rule i): main's copy sits in a lander-owned home (never the
+    # tree); that home is the helper's cwd
+    helper = Path(call["argv"][2])
+    home = helper.parents[2]
+    assert home.parent == Path(os.environ["PRECIS_SLICE_OPS_DIR"]) / "drift-helper"
+    assert helper.relative_to(home) == land_slice.PREFLIGHT_LIB_REL
     assert call["argv"] == [
         sys.executable,  # never the helper's `uv run` shebang (gr551238)
         "-I",  # isolated: no cwd/script dir on sys.path, no user site
@@ -5875,8 +6266,14 @@ def test_drift_preflight_runs_the_helper_under_the_factory_identity(
         "48",
         "--diag",
     ]
-    assert call["cwd"] == tree
-    assert call["env"] == {"GH_TOKEN": "x"}
+    assert call["cwd"] == home
+    # the helper reads the land clone's git through GIT_DIR (the fixture's
+    # ``rev-parse --absolute-git-dir``) and gh is told the repository
+    assert call["env"] == {
+        "GH_TOKEN": "x",
+        "GIT_DIR": seams["gitdir"],
+        "GH_REPO": "example/precis",
+    }
     assert call["timeout"] == land_slice.DRIFT_PROBE_TIMEOUT_S
     # a verdict: the age comes back, exit 0
     answer.update(out="3.2\n", err="last-gated-main-sha: status=found local=1 x\n")
@@ -5890,8 +6287,8 @@ def test_drift_preflight_runs_the_helper_under_the_factory_identity(
         "(no diag line; stderr: warning: x | error: failed to open cache) (exit 2)"
     )
     assert land_slice._gate_unknown(pre) is True  # not the helper's exit 2
-    # no helper in the tree: nothing ran
-    helper.unlink()
+    # no copy of main's: nothing ran
+    monkeypatch.setattr(land_slice, "_git", real_git)
     assert _REAL_DRIFT_PREFLIGHT(tree) == {
         "ran": False,
         "rc": None,
@@ -5903,7 +6300,7 @@ def test_drift_preflight_runs_the_helper_under_the_factory_identity(
     def boom(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
         raise subprocess.TimeoutExpired(argv, 1)
 
-    helper.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(land_slice, "_git", git_with_main)
     monkeypatch.setattr(land_slice.subprocess, "run", boom)
     pre = _REAL_DRIFT_PREFLIGHT(tree)
     assert pre["ran"] is True and pre["rc"] is None and pre["age"] == ""
@@ -5917,9 +6314,16 @@ def test_drift_preflight_names_a_missing_gh(
     circuits with a diag that names the lack instead of the helper's
     blind "page 1 unanswered", and still fails closed."""
     tree = seams["tree"]
-    helper = tree / "scripts" / "last-gated-main-sha"
-    helper.parent.mkdir(parents=True)
-    helper.write_text("#!/bin/sh\n", encoding="utf-8")
+    # main's copy, shown from origin/main (the tree's own never runs,
+    # gr8888659)
+    real_git = land_slice._git
+
+    def git_with_main(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        if args[:1] == ["show"]:
+            return _proc("#!/bin/sh\n")
+        return real_git(args, cwd)
+
+    monkeypatch.setattr(land_slice, "_git", git_with_main)
     monkeypatch.setattr(land_slice._factory_git, "factory_git_token", lambda: None)
     monkeypatch.setattr(
         land_slice._factory_git,
@@ -6015,9 +6419,11 @@ def test_drift_preflight_sources_the_helper_from_the_verified_mirror(
     [show] = git_calls
     assert "show" in show and f"{tip}:scripts/lib/last_gated_main_sha.py" in show
     assert "--no-replace-objects" in show
-    target = tree / land_slice.PREFLIGHT_LIB_REL
+    target = Path(seen[0][2])
     assert target.read_text(encoding="utf-8") == main_copy
-    assert seen[0][:3] == [sys.executable, "-I", str(target)]
+    assert seen[0][:2] == [sys.executable, "-I"]
+    assert not str(target).startswith(str(tree))  # round 7 (rule i)
+    assert branch_copy.read_text(encoding="utf-8") == "# branch copy — must NOT run\n"
     # a bad tip: no helper at all, refusal — not the branch copy
     pre = _REAL_DRIFT_PREFLIGHT(tree, mirror=mirror, main_tip="notasha")
     assert pre["ran"] and "refusing" in pre["diag"]
@@ -6604,16 +7010,48 @@ def test_spot_selection_verdicts(
         # collect cannot answer (error, missing extra, timeout): wide
         ("testmon=0\ntests/test_a.py\ntests/test_b.py\n", None, False),
     ]
+    admitted_seen: list[str | None] = []
+
+    def fake_selector(
+        tree: Path, timeout_s: float, *, admitted: str | None, out: str | None
+    ) -> str | None:
+        admitted_seen.append(admitted)
+        return out
+
     for out, n, want in cases:
         count["n"] = n
         collected.clear()
         monkeypatch.setattr(
-            land_slice, "_selector_stdout", lambda tree, timeout_s, out=out: out
+            land_slice,
+            "_selector_stdout",
+            lambda tree, timeout_s, *, admitted=None, out=out: fake_selector(
+                tree, timeout_s, admitted=admitted, out=out
+            ),
         )
-        assert land_slice.spot_selection(tmp_path) is want, out
+        assert land_slice.spot_selection(tmp_path, FULL_SHA) is want, out
+    # rule (iii): the admitted commit rides to the selector
+    assert admitted_seen and set(admitted_seen) == {FULL_SHA}
     # the collect probe receives the selector's targets verbatim
     assert collected
     assert collected[-1] == ["tests/test_a.py", "tests/test_b.py"]
+
+
+def _bind_harness(monkeypatch: pytest.MonkeyPatch, tree: Path) -> Path:
+    """Round 7a-2 (f): the selector and the collect count run only from a
+    bound, trusted main harness — ``<ops>/land-harness/<sha>`` whose ready
+    marker names its own commit. Stand one and bind it to ``tree`` (in a
+    private binding table, so nothing leaks between tests)."""
+    harness = land_slice._rs.ops_root() / land_slice.LAND_HARNESS_DIR / FULL_SHA
+    (harness / "scripts").mkdir(parents=True)
+    (harness / "scripts" / "test").write_text(
+        "#!/bin/sh\n# --select-stdin PRECIS_TEST_TREE\n", encoding="utf-8"
+    )
+    (harness / land_slice.LAND_HARNESS_READY).write_text(
+        FULL_SHA + "\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(land_slice, "_LAND_HARNESS", {})
+    land_slice._bind("harness", tree, harness)
+    return harness
 
 
 def test_collected_count_parses_the_selected_items(
@@ -6625,10 +7063,22 @@ def test_collected_count_parses_the_selected_items(
     # land_env resolves the host root for the git ceiling: pin it, so the
     # patched subprocess.run below sees only the collect probe
     monkeypatch.setenv("PRECIS_SLICE_ROOT", str(tmp_path))
+    monkeypatch.setenv("PRECIS_SLICE_OPS_DIR", str(tmp_path / "ops"))
+    monkeypatch.setitem(
+        land_slice._LAND_ENVS,
+        str(tmp_path),
+        land_slice.land_envs_root() / f"probe-test-{tmp_path.name}",
+    )
     argv_seen: list[list[str]] = []
+    envs_seen: list[dict[str, str]] = []
+    # unbound, nothing is counted (round 7a-2 f): never the tree's own script
+    monkeypatch.setattr(land_slice, "_LAND_HARNESS", {})
+    assert land_slice._collected_count(tmp_path, ["tests/test_a.py"], 30) is None
+    harness = _bind_harness(monkeypatch, tmp_path)
 
     def fake_run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
         argv_seen.append(list(argv))
+        envs_seen.append(dict(kw["env"]))
         return subprocess.CompletedProcess(
             argv, 0, stdout="7/40 tests collected (33 deselected) in 0.42s\n"
         )
@@ -6636,8 +7086,19 @@ def test_collected_count_parses_the_selected_items(
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert land_slice._collected_count(tmp_path, ["tests/test_a.py"], 30) == 7
     [argv] = argv_seen
-    assert argv[:5] == ["uv", "run", "pytest", "--collect-only", "-q"]
-    assert argv[-3:] == ["-m", "not slow", "tests/test_a.py"]
+    # round 7 (rule vi): the harness's scripts/test counts it in the gate
+    # container — never ``uv run pytest`` on the host
+    assert argv == [
+        str(harness / "scripts" / "test"),
+        "--collect-only",
+        "-q",
+        "-m",
+        "not slow",
+        "tests/test_a.py",
+    ]
+    assert envs_seen[0]["PRECIS_TREE_RO"] == "1"
+    assert "PRECIS_COMPOSE" in envs_seen[0]
+    assert envs_seen[0]["PRECIS_TEST_TREE"] == str(tmp_path)
 
     def fail_run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(argv, 5, stdout="no tests collected\n")
@@ -7021,7 +7482,7 @@ def test_poll_exit_137_defers_without_attempt(
 ) -> None:
     """gr570133: a gate the VM's OOM killer took is infrastructure, not
     the branch — defer under `gate_kills` at the short backoff, no
-    attempt, no handoff, then relaunch (which sweeps the stacks first)."""
+    attempt, no handoff, then relaunch (it no longer sweeps the stacks)."""
     store, handle = _kill_setup(seams, KILL_LOG)
     pctx = _Ctx(store, _params(seams))
     assert land_slice.poll(pctx, handle) is False
@@ -7043,12 +7504,12 @@ def test_poll_exit_137_defers_without_attempt(
     assert "claimed-by:lane-claude-sub" in tags
     assert not any(t.startswith("attempt:") for t in tags)
     assert store.comments(42) == []
-    # at the backoff the land relaunches — the launch swept the stacks
-    # again — and the counter rides the carry.
+    # at the backoff the land relaunches — sweeping no stacks (round 7a-2
+    # e) — and the counter rides the carry.
     clock["t"] = T0 + timedelta(seconds=120)
     assert land_slice.poll(pctx, handle) is False
     assert len(seams["launch"]) == 2
-    assert seams["swept"] == [seams["tree"], seams["tree"]]
+    assert seams["swept"] == []
     assert handle["pid"] == 5152 and "not_before" not in handle
     assert handle["gate_kills"] == 1
 
@@ -7571,8 +8032,8 @@ def _verify_finish(
 
 
 def _main_tree(seams: dict[str, Any]) -> Path:
-    # Beside the slice tree: <root>/.claude/worktrees/slice-main-td42.
-    return seams["tree"].parent / "slice-main-td42"
+    # Beside the slice tree: <root>/.claude/worktrees/slice-main-td42-j901.
+    return seams["tree"].parent / "slice-main-td42-j901"
 
 
 def test_poll_checked_red_all_ids_in_diff_is_ordinary(
@@ -7790,7 +8251,7 @@ def test_poll_checked_red_outside_alone_red_main_red_deselects_then_quick(
     main_tree = _main_tree(seams)
     assert verify["phase"] == "main" and verify["run_tree"] == str(main_tree)
     adds = [a for a, _ in seams["git"] if a[:2] == ["worktree", "add"]]
-    assert adds == [["worktree", "add", "--detach", str(main_tree), "origin/main"]]
+    assert adds == [["worktree", "add", "--detach", str(main_tree), FULL_SHA]]
     # the host checkout's origin/main comes from the hub first: no land
     # fetches in that checkout any more
     calls = [a for a, _ in seams["git"]]
@@ -7831,7 +8292,7 @@ def test_poll_checked_red_outside_alone_red_main_red_deselects_then_quick(
     assert handle["flag"] == "--quick" and "verify" not in handle
     removes = [a for a, _ in seams["git"] if a[:2] == ["worktree", "remove"]]
     assert removes == [["worktree", "remove", "--force", str(main_tree)]]
-    assert ("precis-test-slice-main-td42", True) in seams["evict"]
+    assert ("precis-test-slice-main-td42-j901", True) in seams["evict"]
     tags = store.tag_strings(42)
     assert "claimed-by:lane-claude-sub" in tags
     assert not any(t.startswith("attempt:") for t in tags)
@@ -8074,7 +8535,7 @@ def test_poll_checked_red_main_red_full_selection_lands_quick(
     excluded on the todo BEFORE the land relaunches ``--quick`` inside
     the 1 h wall, engine land or not."""
     monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
-    monkeypatch.setattr(land_slice, "_selector_stdout", lambda *_: "FULL\n")
+    monkeypatch.setattr(land_slice, "_selector_stdout", lambda *_, **__: "FULL\n")
     _relaxed_deny(monkeypatch)
     seams["diff_names"] = "src/precis/x.py\n"
     seams["changed_paths"] = [_ENGINE_PATH]
@@ -8132,7 +8593,7 @@ def test_poll_checked_red_main_red_full_selection_note_failure_is_ordinary(
     (the land log dies with the worktree) — a failed write does not
     relaunch; the ordinary red takes it, attempt burned."""
     monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
-    monkeypatch.setattr(land_slice, "_selector_stdout", lambda *_: "FULL\n")
+    monkeypatch.setattr(land_slice, "_selector_stdout", lambda *_, **__: "FULL\n")
     _refuse_exclusion_note(monkeypatch)
     seams["diff_names"] = "src/precis/x.py\n"
     store = _Store()
@@ -8398,7 +8859,7 @@ def test_poll_checked_red_outside_main_zero_requires_pass_evidence(
     assert ["worktree", "remove", "--force", str(main_tree)] in [
         a for a, _ in seams["git"]
     ]
-    assert ("precis-test-slice-main-td42", True) in seams["evict"]
+    assert ("precis-test-slice-main-td42-j901", True) in seams["evict"]
     handoff = store.comments(42)[-1]
     assert _red_handoff_actions(handoff) == {action: OUTSIDE_ID}
 
@@ -8470,7 +8931,7 @@ def test_main_verify_launch_refused_is_attempt_free(
     real_launch = land_slice._launch
 
     def refuse_main(argv: list[str], **kw: Any) -> int:
-        if Path(str(kw.get("cwd") or "")).name == "slice-main-td42":
+        if Path(str(kw.get("cwd") or "")).name == "slice-main-td42-j901":
             raise run_slice.admission.Refused("host cannot fit the verify footprint")
         return real_launch(argv, **kw)
 
@@ -8764,15 +9225,29 @@ def test_poll_checked_red_outside_error_verifies(seams: dict[str, Any]) -> None:
     ]
 
 
-def test_main_verify_removes_a_registered_stale_probe_tree(
+def _journal_probe(seams: dict[str, Any]) -> Path:
+    """Stand this job's journal as a crashed earlier run of the SAME job
+    left it: the main probe tree and its compose project recorded as
+    created (round 7a-2 e). Returns the probe path."""
+    main_tree = _main_tree(seams)
+    journal = land_slice._journal_path(42, 901)
+    land_slice._journal_add(journal, "main_probe", str(main_tree))
+    land_slice._journal_add(
+        journal, "compose", land_slice._slice_stacks.project_for_tree(main_tree)
+    )
+    return main_tree
+
+
+def test_main_verify_removes_a_registered_leftover_of_its_own_job(
     seams: dict[str, Any],
 ) -> None:
-    """A crashed run's ``slice-main-td<id>`` still registered as a
-    worktree comes down through git — stack evicted, forced remove —
-    before the add runs. The probe is on the job meta BEFORE the add, so
-    a kill can drop it."""
+    """A crashed run's ``slice-main-td<id>-j<job>`` — this job's own, in its
+    journal — still registered as a worktree comes down through git: stack
+    evicted, forced remove of that exact path, before the add runs (no
+    ``worktree prune``). The probe is on the job meta BEFORE the add, so a
+    kill can drop it."""
     seams["diff_names"] = "src/precis/x.py\n"
-    main_tree = _main_tree(seams)
+    main_tree = _journal_probe(seams)
     main_tree.mkdir(parents=True)
     seams["worktree_list"] = (
         f"worktree {seams['tree'].parent.parent}\n"
@@ -8792,26 +9267,26 @@ def test_main_verify_removes_a_registered_stale_probe_tree(
     _verify_finish(handle, 1)
     assert land_slice.poll(pctx, handle) is False
     git = [a for a, _ in seams["git"]]
-    assert ["worktree", "prune"] in git
+    assert ["worktree", "prune"] not in git
     rm = git.index(["worktree", "remove", "--force", str(main_tree)])
-    add = git.index(["worktree", "add", "--detach", str(main_tree), "origin/main"])
+    add = git.index(["worktree", "add", "--detach", str(main_tree), FULL_SHA])
     assert rm < add
-    assert ("precis-test-slice-main-td42", True) in seams["evict"]
+    assert ("precis-test-slice-main-td42-j901", True) in seams["evict"]
     assert pctx.meta_set["main_probe"] == {
         "tree": str(main_tree),
-        "stack": "precis-test-slice-main-td42",
+        "stack": "precis-test-slice-main-td42-j901",
     }
     assert handle["verify"]["phase"] == "main"
 
 
-def test_main_verify_deletes_an_unregistered_stale_probe_dir(
+def test_main_verify_deletes_its_own_unregistered_leftover_dir(
     seams: dict[str, Any],
 ) -> None:
-    """A leftover ``slice-main-td<id>`` directory git does NOT register
-    is deleted directly — only that exact validated path — before the
-    add runs."""
+    """A leftover ``slice-main-td<id>-j<job>`` directory git does NOT
+    register, which this job's journal recorded creating, is deleted
+    directly — only that exact path — before the add runs."""
     seams["diff_names"] = "src/precis/x.py\n"
-    main_tree = _main_tree(seams)
+    main_tree = _journal_probe(seams)
     (main_tree / "debris").mkdir(parents=True)
     store = _Store()
     store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
@@ -8822,14 +9297,42 @@ def test_main_verify_deletes_an_unregistered_stale_probe_dir(
     _verify_finish(handle, 1)
     assert land_slice.poll(pctx, handle) is False
     git = [a for a, _ in seams["git"]]
-    assert ["worktree", "prune"] in git
+    assert ["worktree", "prune"] not in git
     assert ["worktree", "list", "--porcelain"] in git
     # not a registered worktree: no git remove — the directory is deleted
     assert ["worktree", "remove", "--force", str(main_tree)] not in git
     assert not main_tree.exists()
-    assert ("precis-test-slice-main-td42", True) in seams["evict"]
-    assert ["worktree", "add", "--detach", str(main_tree), "origin/main"] in git
+    assert ("precis-test-slice-main-td42-j901", True) in seams["evict"]
+    assert ["worktree", "add", "--detach", str(main_tree), FULL_SHA] in git
     assert handle["verify"]["phase"] == "main"
+
+
+def test_main_verify_leaves_a_probe_dir_not_in_its_journal_alone(
+    seams: dict[str, Any],
+) -> None:
+    """Round 7a-2 (e), rule (iv) narrowed: a same-named directory this land
+    did not record creating is not its to delete — it is left as it is, no
+    stack is evicted, no worktree is added and the probe does not run (the
+    ordinary red)."""
+    seams["diff_names"] = "src/precis/x.py\n"
+    main_tree = _main_tree(seams)
+    (main_tree / "debris").mkdir(parents=True)
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    handle = _checked_submit(store, seams)
+    _finish(handle, 1, CHECKED_RED_LOG)
+    pctx = _Ctx(store, _params(seams))
+    assert land_slice.poll(pctx, handle) is False
+    _verify_finish(handle, 1)
+    assert land_slice.poll(pctx, handle) is True
+    assert pctx.status == "failed"
+    git = [a for a, _ in seams["git"]]
+    assert ["worktree", "prune"] not in git
+    assert not any(a[:2] in (["worktree", "add"], ["worktree", "remove"]) for a in git)
+    assert (main_tree / "debris").is_dir()
+    assert not any(p == "precis-test-slice-main-td42-j901" for p, _v in seams["evict"])
+    events = [t for k, t in pctx.chunks if k == "job_event"]
+    assert any("not in this land's journal" in e for e in events)
 
 
 def test_main_verify_dead_probe_is_ordinary_and_dropped(
@@ -8854,7 +9357,7 @@ def test_main_verify_dead_probe_is_ordinary_and_dropped(
     assert ["worktree", "remove", "--force", str(main_tree)] in [
         a for a, _ in seams["git"]
     ]
-    assert ("precis-test-slice-main-td42", True) in seams["evict"]
+    assert ("precis-test-slice-main-td42-j901", True) in seams["evict"]
     # the meta forgets the probe, so a later kill removes nothing
     assert pctx.meta_set["main_probe"] is None
 
@@ -8929,16 +9432,37 @@ def test_kill_during_main_verify_signals_probe_and_drops_it(
     # seed it directly.
     pctx.meta["main_probe"] = {
         "tree": str(main_tree),
-        "stack": "precis-test-slice-main-td42",
+        "stack": "precis-test-slice-main-td42-j901",
     }
     handle["pgid"] = handle["pid"] = 9999  # the dead ship
     handle["verify"]["pgid"] = 7777
     land_slice.kill(pctx, handle)
     assert sent == [(7777, signal.SIGTERM)]
-    assert ("precis-test-slice-main-td42", True) in seams["evict"]
+    assert ("precis-test-slice-main-td42-j901", True) in seams["evict"]
     assert ["worktree", "remove", "--force", str(main_tree)] in [
         a for a, _ in seams["git"]
     ]
+
+
+def test_kill_leaves_a_probe_not_in_its_journal_alone(
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 7a-2 (e): the kill signals the live phase but removes only a
+    probe tree and stack this land's journal recorded creating; a meta that
+    names another path (or a stack the journal lacks) removes nothing."""
+    sent = _signals(monkeypatch)
+    store = _Store()
+    store.add_todo(42)
+    ctx, handle = _submit(store, seams)
+    foreign = seams["tree"].parent / "slice-main-td42-j999"
+    ctx.meta["main_probe"] = {
+        "tree": str(foreign),
+        "stack": "precis-test-slice-main-td42-j999",
+    }
+    land_slice.kill(ctx, handle)
+    assert len(sent) == 1
+    assert seams["evict"] == []
+    assert not any(a[:2] == ["worktree", "remove"] for a, _ in seams["git"])
 
 
 def _fake_proc_fs(
@@ -9055,12 +9579,20 @@ def test_executor_cancel_signals_the_main_probe_and_drops_it(
         handle,
         main_probe={
             "tree": str(main_tree),
-            "stack": "precis-test-slice-main-td42",
+            "stack": "precis-test-slice-main-td42-j901",
         },
+    )
+    # round 7a-2 (e): the cancel removes only what THIS job's journal names —
+    # the probe the poll above journaled under the fixture's job id, stood
+    # under the real job the executor's context carries
+    journal = land_slice._journal_path(42, int(ctx.ref_id))
+    land_slice._journal_add(journal, "main_probe", str(main_tree))
+    land_slice._journal_add(
+        journal, "compose", land_slice._slice_stacks.project_for_tree(main_tree)
     )
     assert ssh_node._cancel_one(ctx) is False
     assert sent == [(int(handle["pgid"]), signal.SIGTERM)]
-    assert ("precis-test-slice-main-td42", True) in seams["evict"]
+    assert ("precis-test-slice-main-td42-j901", True) in seams["evict"]
     assert ["worktree", "remove", "--force", str(main_tree)] in [
         a for a, _ in seams["git"]
     ]
@@ -9241,20 +9773,46 @@ def test_pr_land_refuses_a_moved_head(pr_seams: dict[str, Any]) -> None:
     assert pr_seams["launch"] == []
 
 
-def test_pr_land_needs_the_pinned_worktree(
-    pr_seams: dict[str, Any], tmp_path: Path
+@pytest.mark.parametrize("exists", [False, True])
+def test_pr_land_refuses_a_pinned_worktree(
+    pr_seams: dict[str, Any], tmp_path: Path, exists: bool
 ) -> None:
+    """Round 6 (addendum 6, item 7): a land never reuses a worktree — a
+    pinned ``params.worktree`` is somebody else's tree, refused before any
+    fetch, pin or child, and left as it was."""
     store = _pr_store()
-    gone = str(tmp_path / "gone")
-    ctx = _Ctx(store, {"todo_id": 42, "pr": 73, "worktree": gone})
+    pinned = tmp_path / "pinned"
+    if exists:
+        pinned.mkdir()
+        (pinned / "keep.txt").write_text("x\n", encoding="utf-8")
+    ctx = _Ctx(store, {"todo_id": 42, "pr": 73, "worktree": str(pinned)})
     assert land_slice.submit(ctx, None) is None
-    assert ctx.failure is not None and "dep_check" in ctx.failure
+    assert ctx.failure is not None and "never reuses a worktree" in ctx.failure
     assert not any(a[:1] == ["fetch"] for a, _cwd in pr_seams["git"])
+    assert pr_seams["launch"] == []
+    if exists:
+        assert (pinned / "keep.txt").read_text(encoding="utf-8") == "x\n"
+
+
+def test_pr_land_refuses_a_pr_tree_it_did_not_create(
+    pr_seams: dict[str, Any],
+) -> None:
+    """Item 7: an existing ``slice-pr-<n>`` left by another job is a reuse;
+    only the job that created it may use it again (a resumed submit)."""
+    tree = pr_seams["pr_tree"]
+    tree.mkdir(parents=True, exist_ok=True)
+    store = _pr_store()
+    ctx = _Ctx(store, {"todo_id": 42, "pr": 73})
+    assert land_slice.submit(ctx, None) is None
+    assert ctx.failure is not None and "never reuses a worktree" in ctx.failure
+    assert pr_seams["launch"] == []
+    assert tree.is_dir()
 
 
 def test_fix_slice_land_closes_its_pr(pr_seams: dict[str, Any]) -> None:
     store = _pr_store()
     store.refs[42].meta["pr_close"] = 73
+    pr_seams["head"] = FULL_SHA  # the tree stands at the admitted commit
     ctx, handle = _submit(store, pr_seams)
     _finish(handle, 0, GREEN_LOG)
     pctx = _Ctx(store, _params(pr_seams))
@@ -9267,6 +9825,7 @@ def test_fix_slice_land_closes_its_pr(pr_seams: dict[str, Any]) -> None:
 def test_plain_slice_land_touches_no_pr(pr_seams: dict[str, Any]) -> None:
     store = _Store()
     store.add_todo(42)
+    pr_seams["head"] = FULL_SHA  # the tree stands at the admitted commit
     ctx, handle = _submit(store, pr_seams)
     _finish(handle, 0, GREEN_LOG)
     pctx = _Ctx(store, _params(pr_seams))
@@ -10004,7 +10563,8 @@ def test_already_on_main_identical_tree_finishes_green_without_ship(
     assert ctx.meta_set["ship_status"] == "already-landed"
     assert ctx.meta_set.get("landed_sha") is None
     assert any("landed: nothing" in c for c in store.comments(42))
-    assert _ws_names(seams) == ["sync_build_env", "drop", "delete_builds"]
+    assert _ws_names(seams) == ["sync_build_env", "drop"]
+    assert _ref_deletes(seams) == [["update-ref", "-d", BUILD_REF, FULL_SHA]]
 
 
 def test_already_on_main_subject_match_finishes_with_sha(
@@ -10343,7 +10903,8 @@ def test_head_below_a_wip_tip_still_lands_head(seams: dict[str, Any]) -> None:
 def test_no_head_and_a_wip_tip_is_refused_attempt_free(seams: dict[str, Any]) -> None:
     """Nothing names the commit to land and the ref's newest commit is an
     unfinished snapshot (it can carry stashes and other branches as extra
-    parents — content no reviewer saw): refused, nothing cut or landed."""
+    parents — content no reviewer saw): refused, nothing cut or landed.
+    Round 7a-2 (a): the refusal is the missing full sha itself."""
     _no_folder(seams)
     seams["hub_tips"][REF] = SNAPSHOT
     seams["wip"].add(SNAPSHOT)
@@ -10354,15 +10915,19 @@ def test_no_head_and_a_wip_tip_is_refused_attempt_free(seams: dict[str, Any]) ->
     assert land_slice.submit(ctx, None) is None
 
     assert ctx.failure is not None
-    assert "newest work of td42" in ctx.failure
-    assert "unfinished snapshot; next: let a build finish it" in ctx.failure
+    assert "names no full reviewed sha (none)" in ctx.failure
+    assert "next: re-mint the land with the reviewed head" in ctx.failure
     assert ctx.meta_set["attempt_free"] == "infra-land"
     assert "attempt:1" not in store.tag_strings(42)
     assert "cut" not in _ws_names(seams) and seams["launch"] == []
     assert not seams["tree"].exists()
 
 
-def test_no_head_and_a_finished_tip_lands_the_tip(seams: dict[str, Any]) -> None:
+def test_no_head_and_a_finished_tip_is_refused_not_landed(
+    seams: dict[str, Any],
+) -> None:
+    """Round 7a-2 (a): a finished (non-wip) tip is no longer a fallback for a
+    missing head — the land is refused attempt-free, nothing cut."""
     _no_folder(seams)
     seams["hub_tips"][REF] = SNAPSHOT  # not a wip commit here
     store = _Store()
@@ -10371,10 +10936,26 @@ def test_no_head_and_a_finished_tip_lands_the_tip(seams: dict[str, Any]) -> None
 
     handle = land_slice.submit(ctx, None)
 
-    assert ctx.failure is None and handle is not None
-    [cut] = _ws_args(seams, "cut")
-    assert cut["start"].sha == SNAPSHOT
-    assert ctx.meta_set[land_slice.LAND_START_KEY]["head"] == SNAPSHOT
+    assert handle is None and ctx.failure is not None
+    assert "names no full reviewed sha (none)" in ctx.failure
+    assert ctx.meta_set["attempt_free"] == "infra-land"
+    assert _ws_args(seams, "cut") == [] and seams["launch"] == []
+
+
+@pytest.mark.parametrize("head", [HEAD[:12], HEAD.upper()[:7]])
+def test_an_abbreviated_head_is_refused_not_expanded(
+    seams: dict[str, Any], head: str
+) -> None:
+    """Round 7a-2 (a): ``head`` must be a full 40-hex sha; an abbreviation
+    git would expand to whatever the hub holds is refused attempt-free."""
+    _cut_seams(seams)
+    store = _Store()
+    store.add_todo(42, tags=("claimed-by:lane-claude-sub",))
+    ctx, handle = _cut_submit(store, seams, head=head)
+    assert handle is None and ctx.failure is not None
+    assert "names no full reviewed sha" in ctx.failure
+    assert ctx.meta_set["attempt_free"] == "infra-land"
+    assert _ws_args(seams, "cut") == []
 
 
 # -- todo-build plan: the source todo (td-dispatch U4) ----------------------
@@ -10799,6 +11380,13 @@ def test_submit_tops_the_land_tree_up_from_the_host_lockfile(
     [sync] = _ws_args(seams, "sync_build_env")
     assert sync["src_root"] == run_slice.slice_root()
     assert sync["tree"] == seams["tree"]
+    # rounds 5-6: built OUTSIDE the tree, in the lander's own ops dir, for
+    # the admitted commit, and marked ready only after the sync
+    venv = sync["venv"]
+    assert venv == land_slice.land_envs_root() / seams["cut_head"]
+    assert not venv.is_relative_to(seams["tree"])
+    assert venv.is_relative_to(run_slice.ops_root())
+    assert (venv / land_slice.LAND_ENV_READY).is_file()
 
 
 def test_submit_refuses_a_land_tree_that_cannot_import_the_gate_extras(
@@ -10815,7 +11403,9 @@ def test_submit_refuses_a_land_tree_that_cannot_import_the_gate_extras(
         land_slice._capability_probe, "gate_host_lack", lambda *, land: None
     )
     tree = seams["tree"]
-    venv_python = str(tree / ".venv" / "bin" / "python")
+    # rounds 5-6: the probe runs the lander's bound environment, outside
+    # the tree
+    venv_python = str(land_slice.land_envs_root() / HEAD / "bin" / "python")
     real_run = subprocess.run
     probed: list[str] = []
 
@@ -10824,11 +11414,10 @@ def test_submit_refuses_a_land_tree_that_cannot_import_the_gate_extras(
             return subprocess.CompletedProcess(argv, 0)
         if argv[0] == venv_python:
             probed.append(argv[0])
-            assert argv[1:] == [
-                "-I",
-                "-c",
-                "import fastapi, marker, openai, anthropic",
-            ]
+            # -S (gr8888659, review blocker 1): no .pth or sitecustomize
+            # from the tree runs; site-packages go on the path by hand
+            assert argv[1:3] == ["-I", "-S"] and argv[3] == "-c"
+            assert argv[4].endswith("import fastapi, marker, openai, anthropic")
             assert Path(kw["cwd"]) == tree
             return subprocess.CompletedProcess(argv, 1)
         return real_run(argv, **kw)
@@ -10917,7 +11506,9 @@ def test_quick_land_id_red_on_launch_tip_is_named_not_charged(
 def test_quick_land_skips_deleted_and_helper_files(seams: dict[str, Any]) -> None:
     store = _Store()
     store.add_todo(42)
-    _stand_tests(seams, "tests/test_a.py", "tests/conftest.py", "tests/helpers.py")
+    # (a conftest.py is landing harness since gr8888659 — refused before the
+    # step, tests/test_land_boundary.py — so the helper here is plain)
+    _stand_tests(seams, "tests/test_a.py", "tests/fixtures_x.py", "tests/helpers.py")
     seams["changed_paths"].append("tests/test_gone.py")  # deleted: no file
     ctx, handle = _submit(store, seams)
     assert ctx.failure is None and handle is not None
@@ -11261,14 +11852,25 @@ def test_poll_deselect_unreadable_selector_defers_full_gate(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
-    selector = seams["tree"] / "scripts" / "impacted-tests"
-    selector.parent.mkdir(parents=True, exist_ok=True)
-    selector.write_text("#!/bin/sh\n", encoding="utf-8")
+    # round 7 (rule vi): the selector runs in the gate container through the
+    # harness's ``scripts/test --select-stdin``, never the tree's own
+    # impacted-tests on the host
+    # (round 7a-2 f: only a bound, trusted main harness runs it)
+    harness = _bind_harness(monkeypatch, seams["tree"])
+    selector = harness / "scripts" / "test"
+
+    # the submit re-materializes (and so unbinds first) the harness: stand
+    # that step as the one that binds this one
+    def rebind(tree: Path, base: str) -> Path:
+        land_slice._bind("harness", tree, harness)
+        return harness
+
+    monkeypatch.setattr(land_slice, "_materialize_main_harness", rebind)
     seen: list[float] = []
     real_run = subprocess.run
 
     def run(argv: Any, *args: Any, **kwargs: Any) -> Any:
-        if argv == [str(selector), "--stdin"]:
+        if argv == [str(selector), "--select-stdin"]:
             seen.append(kwargs["timeout"])
             if failure == "timeout":
                 raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
@@ -11308,7 +11910,9 @@ def test_poll_deselect_missing_receipt_with_subset_stays_red(
 ) -> None:
     monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
     monkeypatch.setattr(
-        land_slice, "_selector_stdout", lambda *_: "testmon=0\ntests/test_x.py\n"
+        land_slice,
+        "_selector_stdout",
+        lambda *_, **__: "testmon=0\ntests/test_x.py\n",
     )
     seams["diff_names"] = "src/precis/x.py\n"
     store = _Store()
@@ -11358,7 +11962,7 @@ def test_poll_deselect_gate_testmon_selection_runs_both_halves(
 
     calls: list[Path] = []
 
-    def selector(tree: Path, timeout_s: float) -> str:
+    def selector(tree: Path, timeout_s: float, *, admitted: str | None = None) -> str:
         # The main probe has already run, so ship has finished and rebased.
         assert any("slice-main" in str(kw["cwd"]) for _, kw in seams["launch"])
         calls.append(tree)
@@ -11410,7 +12014,9 @@ def test_poll_deselect_gate_second_leg_red_is_the_gate_red(
     finished leg's green does not shield it."""
     monkeypatch.delenv("PRECIS_LAND_FULL_FALLBACK", raising=False)
     monkeypatch.setattr(
-        land_slice, "_selector_stdout", lambda *_: "testmon=1\ntests/test_x.py\n"
+        land_slice,
+        "_selector_stdout",
+        lambda *_, **__: "testmon=1\ntests/test_x.py\n",
     )
     seams["diff_names"] = "src/precis/x.py\n"
     store = _Store()

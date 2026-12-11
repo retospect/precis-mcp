@@ -12,5 +12,5 @@ git_network() {
 
 git_network_bounded() {
     local timeout="$1"; shift
-    python3 "$_GIT_NETWORK_HELPER" --timeout "$timeout" -- "$@"
+    python3 -I "$_GIT_NETWORK_HELPER" --timeout "$timeout" -- "$@"
 }

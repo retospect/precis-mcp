@@ -107,3 +107,44 @@ def test_non_ascii_spaced_ruff_path_is_amended(rig: Rig) -> None:
     assert "amended ruff auto-fixes into the branch (1 file(s))" in out, out
     shown = rig.g(rig.origin, "ls-tree", "-z", "refs/heads/main")
     assert "é mod.py" in shown
+
+
+def test_a_factory_land_refuses_instead_of_amending(rig: Rig) -> None:
+    """gr8888664: under PRECIS_SHIP_NO_AUTOFIX=1 (what the lander sets) the
+    landed commit is the reviewed tree byte for byte: a gate that changes
+    the tree refuses the land, nothing is amended or pushed."""
+    wt = rig.worktree("na", {"mod.py": "X=1\n"})
+    main_before = rig.origin_ref("main")
+    p, log = rig.ship(
+        wt,
+        "--quick",
+        PRECIS_SHIP_TEST_GATE_CMD="printf 'X = 1\\n' > mod.py",
+        PRECIS_SHIP_NO_AUTOFIX="1",
+        sleep=1,
+    )
+    rc = p.wait(timeout=120)
+    out = log.read_text(encoding="utf-8")
+    assert rc != 0, out
+    assert "never amends (gr8888664)" in out, out
+    assert rig.origin_ref("main") == main_before
+
+
+def test_a_session_amend_never_takes_a_file_outside_the_branch_diff(
+    rig: Rig,
+) -> None:
+    """gr8888659: branch code runs while src/ and tests/ are writable, so a
+    rewrite of a tracked file this branch does not change is not ruff's —
+    refused, not folded into the commit."""
+    wt = rig.worktree("od", {"mod.py": "X = 1\n"})
+    main_before = rig.origin_ref("main")
+    p, log = rig.ship(
+        wt,
+        "--quick",
+        PRECIS_SHIP_TEST_GATE_CMD="printf 'X = 2\\n' > src/precis/utils/safe_fetch.py",
+        sleep=1,
+    )
+    rc = p.wait(timeout=120)
+    out = log.read_text(encoding="utf-8")
+    assert rc != 0, out
+    assert "src/precis/utils/safe_fetch.py" in out, out
+    assert rig.origin_ref("main") == main_before

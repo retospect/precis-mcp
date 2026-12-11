@@ -11629,14 +11629,15 @@ def _route_started_work(
     return True
 
 
-def _ignored_restorations(tree: Path, base: str) -> list[str] | None:
+def _ignored_restorations(tree: Path, base: str, git: Any = None) -> list[str] | None:
     """Find ignored, untracked worktree files that the target base tracks.
 
     A file deleted on the slice branch and restored by the builder can
     still be ignored by ``git add -A``. Share the exception with the deny
     check so every path the worker can force-add is checked (gr823553).
     """
-    deleted = _git(
+    git = git or _git
+    deleted = git(
         [
             "diff",
             "--cached",
@@ -11653,7 +11654,7 @@ def _ignored_restorations(tree: Path, base: str) -> list[str] | None:
         return None
     if not deleted.stdout:
         return []
-    ignored = _git(
+    ignored = git(
         ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], tree
     )
     if ignored.returncode != 0:
@@ -11663,21 +11664,26 @@ def _ignored_restorations(tree: Path, base: str) -> list[str] | None:
     )
 
 
-def changed_paths(tree: Path, base: str = "origin/main") -> list[str] | None:
+def changed_paths(
+    tree: Path, base: str = "origin/main", *, git: Any = None
+) -> list[str] | None:
     """Repo-relative paths the slice touched: the branch diff from its
     merge base with ``base`` — ``origin/main``, or a release fix's
     ``origin/release/r<N>`` (:func:`_land_base`) so the release's earlier
     fixes are not this slice's (renames split into delete + add) plus
     every working-tree change, including untracked files and ignored
     restorations the worker can commit. ``None`` when git cannot answer
-    (the deny check then fails closed)."""
+    (the deny check then fails closed). ``git`` replaces this module's git
+    runner — a lander passes its own (gr8888659 rule ii: the land's fixed
+    env, git's system and global config off)."""
+    git = git or _git
     # -z on both: without it git C-quotes a path holding a non-ASCII byte, a
     # tab or a quote, and the quoted form matches no deny glob.
-    diff = _git(["diff", "--name-only", "-z", "--no-renames", f"{base}...HEAD"], tree)
-    status = _git(["status", "--porcelain", "-z", "--untracked-files=all"], tree)
+    diff = git(["diff", "--name-only", "-z", "--no-renames", f"{base}...HEAD"], tree)
+    status = git(["status", "--porcelain", "-z", "--untracked-files=all"], tree)
     if diff.returncode != 0 or status.returncode != 0:
         return None
-    restored = _ignored_restorations(tree, base)
+    restored = _ignored_restorations(tree, base, git)
     if restored is None:
         return None
     paths = {p for p in diff.stdout.split("\0") if p}

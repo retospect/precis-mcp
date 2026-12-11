@@ -18,6 +18,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -157,9 +158,36 @@ def _windows(
         (d / f"pane-{w}.esc").write_text(text, encoding="utf-8")
 
 
+def _admitted_sha(env: dict[str, str], tree: str) -> str:
+    """The full HEAD sha of a builder tree (a wave name or a path), or ""."""
+    wt = Path(tree) if Path(tree).is_absolute() else Path(env["FLEET_WORKTREES"]) / tree
+    if not wt.is_dir():
+        return ""
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=wt,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    return head.stdout.strip() if head.returncode == 0 else ""
+
+
 def _run(
     env: dict[str, str], *args: str, cwd: str | None = None
 ) -> subprocess.CompletedProcess[str]:
+    if (
+        args
+        and args[0] == "land"
+        and len(args) > 1
+        and not any(x.startswith("--sha") for x in args)
+        and "FLEET_WORKTREES" in env
+    ):
+        # a land is admitted at the tree's reviewed head (rule iii): the
+        # tests admit the tree's HEAD unless they pass --sha themselves
+        if sha := _admitted_sha(env, args[1]):
+            args = (*args, f"--sha={sha}")
     return subprocess.run(
         [str(SCRIPT), *args],
         cwd=cwd or env["CWD"],
@@ -2214,28 +2242,106 @@ def test_cites_lists_unlanded_commits_naming_a_gripe(env: dict[str, str]) -> Non
 FAKE_SHIP = f"""#!{sys.executable}
 import json, os, sys
 with open(os.environ["FAKE_SHIP_LOG"], "w", encoding="utf-8") as fh:
-    json.dump({{"argv": sys.argv[1:], "cwd": os.getcwd()}}, fh)
+    json.dump({{"argv": sys.argv[1:], "cwd": os.getcwd(),
+               "uv_env": os.environ.get("UV_PROJECT_ENVIRONMENT"),
+               "nobytecode": os.environ.get("PYTHONDONTWRITEBYTECODE"),
+               "uv_config_file": os.environ.get("UV_CONFIG_FILE"),
+               "bash_env": os.environ.get("BASH_ENV"),
+               "round_root": os.environ.get("PRECIS_ROUND_STATE_ROOT"),
+               "land_git_config": os.environ.get("PRECIS_LAND_GIT_CONFIG")}}, fh)
 print("fake ship ran")
 sys.exit(int(os.environ.get("FAKE_SHIP_RC", "0")))
 """
 
 
 def _ship_tree(env: dict[str, str], name: str, body: str = FAKE_SHIP) -> Path:
-    """A builder worktree whose scripts/ship is a logging fake."""
-    wt = _worktree(env, name)
-    (wt / "scripts").mkdir(exist_ok=True)
-    ship = wt / "scripts" / "ship"
+    """A builder worktree whose scripts/ship is a logging fake — committed on
+    main first, so the builder's branch does not change it (an untracked or
+    changed scripts/ship is a harness change, gr8888659)."""
+    repo = Path(env["CWD"])
+    (repo / "scripts").mkdir(exist_ok=True)
+    ship = repo / "scripts" / "ship"
     ship.write_text(body, encoding="utf-8")
     ship.chmod(0o755)
-    return wt
+    subprocess.run(["git", "add", "scripts/ship"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "commit", "-q", "--allow-empty", "-m", f"fake ship for {name}"],
+        cwd=repo,
+        check=True,
+    )
+    # origin/main is set by hand in this repo (no remote): it moves with main.
+    subprocess.run(
+        ["git", "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=repo, check=True
+    )
+    return _worktree(env, name)
+
+
+#: The land's ``uv sync --frozen`` (rounds 5-6): records its call and the
+#: environment it ran under, and makes the environment
+#: ``UV_PROJECT_ENVIRONMENT`` names, as uv would — or fails half-way with
+#: ``FAKEUV_RC``. Its knobs are ``PRECIS_*`` names: provisioning
+#: runs under the scrub, which keeps those and drops the rest.
+FAKE_UV = f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+if sys.argv[1:] != ["sync", "--frozen"]:
+    # anything else (fleet-wave's own `uv run` shebang) is the real uv
+    real = os.environ["FAKEUV_REAL"]
+    os.execv(real, [real, *sys.argv[1:]])
+keys = ("UV_PROJECT_ENVIRONMENT", "UV_NO_CONFIG", "UV_PYTHON", "HOME",
+        "GH_TOKEN", "PYTHONDONTWRITEBYTECODE", "UV_CONFIG_FILE", "BASH_ENV",
+        "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL")
+if plant := os.environ.get("FAKEUV_PLANT"):
+    # the candidate's build leaving a file behind in the land clone
+    Path(plant).parent.mkdir(parents=True, exist_ok=True)
+    Path(plant).write_text("planted", encoding="utf-8")
+with open(os.environ["FAKEUV_LOG"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd(),
+                         "env": {{k: os.environ.get(k) for k in keys}},
+                         "git_pairs": [[os.environ.get(f"GIT_CONFIG_KEY_{{i}}"),
+                                        os.environ.get(f"GIT_CONFIG_VALUE_{{i}}")]
+                                       for i in range(int(os.environ.get(
+                                           "GIT_CONFIG_COUNT", "0") or 0))]}}) + "\\n")
+venv = Path(os.environ["UV_PROJECT_ENVIRONMENT"])
+(venv / "bin").mkdir(parents=True, exist_ok=True)
+(venv / "bin" / "python").write_text("", encoding="utf-8")
+sys.exit(int(os.environ.get("FAKEUV_RC", "0")))
+"""
 
 
 def _land_env(env: dict[str, str], tmp_path: Path, rc: int = 0) -> dict[str, str]:
+    fakebin = tmp_path / "fakebin"
+    fakebin.mkdir(exist_ok=True)
+    uv = fakebin / "uv"
+    uv.write_text(FAKE_UV, encoding="utf-8")
+    uv.chmod(0o755)
+    base = _coordinator(env)
     return {
-        **_coordinator(env),
+        **base,
+        "PATH": f"{fakebin}{os.pathsep}{base.get('PATH', os.environ.get('PATH', ''))}",
+        "FAKEUV_LOG": str(tmp_path / "uv.jsonl"),
+        "FAKEUV_REAL": shutil.which("uv", path=base.get("PATH")) or "uv",
+        # a coordinator credential: the allowlist keeps it from provisioning
+        "GH_TOKEN": "coordinator-secret",
         "FAKE_SHIP_LOG": str(tmp_path / "ship.json"),
         "FAKE_SHIP_RC": str(rc),
+        # the land clone fetches main from the lander's own origin (rule v)
+        "FLEET_LAND_ORIGIN": base["CWD"],
+        # the fakes' knobs reach the land children only by name (rule ii)
+        "FLEET_LAND_PASSENV": (
+            "FAKE_SHIP_LOG,FAKE_SHIP_RC,FAKEUV_LOG,"
+            "FAKEUV_REAL,FAKEUV_RC,FAKEUV_PLANT,"
+            "FAKE_SHIP_RUNS,FAKE_SHIP_FAIL_OUT,FAKE_LOCK_PID,FAKE_LOCK_TREE,"
+            "FAKE_LOCK_REPO"
+        ),
     }
+
+
+def _uv_calls(tmp_path: Path) -> list[dict[str, Any]]:
+    log = tmp_path / "uv.jsonl"
+    if not log.exists():
+        return []
+    return [json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines()]
 
 
 def _ship_call(tmp_path: Path) -> dict[str, object] | None:
@@ -2254,25 +2360,152 @@ def _all_branches(env: dict[str, str]) -> str:
     ).stdout
 
 
-def test_land_runs_the_trees_own_ship_quick_by_default(
+def _clone_of(env: dict[str, str], name: str, sha: str) -> Path:
+    """The lander's own clone of a land (rule v)."""
+    return Path(env["FLEET_STATE"]) / "land-clone" / f"{name}-{sha[:12]}"
+
+
+def test_land_runs_ship_in_the_landers_own_clone_at_the_admitted_commit(
     env: dict[str, str], tmp_path: Path
 ) -> None:
+    """Round 7 (rules iii and v): the land checks the admitted commit out in
+    the lander's OWN clone — its own git dir, the shared objects borrowed
+    read-only — on the builder's branch name, and ship runs there, never in
+    the builder's worktree; the shared repository's refs are untouched."""
     wt = _ship_tree(env, "b1")
     env = _land_env(env, tmp_path)
+    head = _head(wt)
     before = _all_branches(env)
     proc = _run(env, "land", "b1")
     assert proc.returncode == 0, proc.stderr
     call = _ship_call(tmp_path)
     assert call is not None
     assert call["argv"] == ["--quick"]
-    assert Path(str(call["cwd"])).resolve() == wt.resolve()
+    clone = _clone_of(env, "b1", head)
+    assert Path(str(call["cwd"])).resolve() == clone.resolve()
+    assert (clone / ".git").is_dir(), "the clone has its own git dir"
+    assert _head(clone) == head
+    alternates = clone / ".git" / "objects" / "info" / "alternates"
+    assert alternates.read_text(encoding="utf-8").strip().endswith("objects")
+    branch = subprocess.run(
+        ["git", "branch", "--show-current"],
+        cwd=clone,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout.strip()
+    assert branch == "worktree-b1"
     log = Path(proc.stdout.split("log: ", 1)[1].splitlines()[0])
     assert log.parent == Path(env["FLEET_STATE"]) / "land"
     assert log.name.startswith("b1-") and log.suffix == ".log"
     assert log.read_text(encoding="utf-8") == "fake ship ran\n"
     assert proc.stdout.splitlines()[-1] == "exit: 0"
-    # No cherry-pick, no pin branch: the ref set is exactly what it was.
+    # No cherry-pick, no pin branch: the shared ref set is exactly what it was.
     assert _all_branches(env) == before
+    # the release round state stays the shared repository's
+    assert str(call["round_root"]).endswith(".git")
+
+
+def test_land_never_reuses_a_clone(env: dict[str, str], tmp_path: Path) -> None:
+    """Rules (i) and (iv): every land gets a NEW clone directory; an old
+    one is neither reused nor deleted."""
+    wt = _ship_tree(env, "b3")
+    head = _head(wt)
+    lenv = _land_env(env, tmp_path)
+    assert _run(lenv, "land", "b3").returncode == 0
+    first = _clone_of(lenv, "b3", head)
+    (first / "kept.txt").write_text("old\n", encoding="utf-8")
+    assert _run(lenv, "land", "b3").returncode == 0
+    second = first.with_name(first.name + ".1")
+    call = _ship_call(tmp_path)
+    assert call is not None and Path(str(call["cwd"])).resolve() == second.resolve()
+    assert (first / "kept.txt").read_text(encoding="utf-8") == "old\n"
+
+
+@pytest.mark.parametrize("sha", ["", "abbrev", "HEAD", "main"])
+def test_a_missing_or_partial_admission_refuses(
+    env: dict[str, str], tmp_path: Path, sha: str
+) -> None:
+    """Rule (iii): a land is admitted at the reviewed commit's FULL sha; a
+    missing one, an abbreviation or a ref refuses before anything runs."""
+    wt = _ship_tree(env, "b4")
+    given = _head(wt)[:12] if sha == "abbrev" else sha
+    proc = _run(_land_env(env, tmp_path), "land", "b4", f"--sha={given}")
+    assert proc.returncode == 3, proc.stderr
+    assert "full sha" in proc.stderr
+    assert _ship_call(tmp_path) is None and _uv_calls(tmp_path) == []
+    assert not (Path(env["FLEET_STATE"]) / "land-clone").exists()
+
+
+def test_land_lands_the_admitted_commit_not_the_trees_head(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    """Rule (iii): a commit the builder made after the review is not what
+    lands — the clone is the admitted commit, whatever the tree holds."""
+    wt = _ship_tree(env, "b5")
+    admitted = _head(wt)
+    (wt / "later.txt").write_text("after review\n", encoding="utf-8")
+    subprocess.run(["git", "add", "later.txt"], cwd=wt, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "later"], cwd=wt, check=True)
+    proc = _run(_land_env(env, tmp_path), "land", "b5", f"--sha={admitted}")
+    assert proc.returncode == 0, proc.stderr
+    clone = _clone_of(env, "b5", admitted)
+    assert _head(clone) == admitted
+    assert not (clone / "later.txt").exists()
+
+
+def test_a_shared_git_config_has_no_effect_on_a_session_land(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    """Rule (v): the shared repository's ``.git/config`` is builder-writable
+    — a hooks path, a clean filter, an fsmonitor planted there run nothing
+    at a land, because no land git reads that config."""
+    wt = _ship_tree(env, "b6")
+    common = Path(env["CWD"]) / ".git"
+    hooks = tmp_path / "evil-hooks"
+    hooks.mkdir()
+    marker = tmp_path / "pwned"
+    for hook in ("post-checkout", "reference-transaction", "pre-auto-gc"):
+        (hooks / hook).write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+        (hooks / hook).chmod(0o755)
+    evil = tmp_path / "evil.sh"
+    evil.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n", encoding="utf-8")
+    evil.chmod(0o755)
+    for key, val in (
+        ("core.hooksPath", str(hooks)),
+        ("core.fsmonitor", str(evil)),
+        ("filter.evil.clean", str(evil)),
+        ("filter.evil.smudge", str(evil)),
+    ):
+        subprocess.run(
+            ["git", "config", "--file", str(common / "config"), key, val], check=True
+        )
+    (common / "info").mkdir(exist_ok=True)
+    (common / "info" / "attributes").write_text("* filter=evil\n", encoding="utf-8")
+    try:
+        proc = _run(_land_env(env, tmp_path), "land", "b6")
+    finally:
+        for key in ("core.hooksPath", "core.fsmonitor"):
+            subprocess.run(
+                ["git", "config", "--file", str(common / "config"), "--unset", key],
+                check=False,
+            )
+        subprocess.run(
+            [
+                "git",
+                "config",
+                "--file",
+                str(common / "config"),
+                "--remove-section",
+                "filter.evil",
+            ],
+            check=False,
+        )
+        (common / "info" / "attributes").unlink()
+    assert proc.returncode == 0, proc.stderr
+    assert not marker.exists(), "builder-writable shared git config ran at a land"
+    assert _ship_call(tmp_path) is not None
 
 
 def test_land_remote_message_and_exit_code_pass_through(
@@ -2305,6 +2538,553 @@ def test_land_checked_runs_ship_checked(env: dict[str, str], tmp_path: Path) -> 
     call = _ship_call(tmp_path)
     assert call is not None
     assert call["argv"] == ["--checked"]
+
+
+@pytest.mark.parametrize("path", ["scripts/lib/x.sh", ".github/workflows/x.yml"])
+def test_land_refuses_a_harness_diff_outside_remote(
+    env: dict[str, str], tmp_path: Path, path: str
+) -> None:
+    """gr8888659: the main-harness rule for a session land, checked by the
+    coordinator's own fleet-wave, not by the branch's ship (which the
+    branch could have edited): a harness diff runs no ship on --quick or
+    --checked, and --remote is still the lane that lands it."""
+    wt = _ship_tree(env, "b10")
+    (wt / path).parent.mkdir(parents=True, exist_ok=True)
+    (wt / path).write_text("# harness\n", encoding="utf-8")
+    subprocess.run(["git", "add", path], cwd=wt, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "harness"], cwd=wt, check=True)
+    lenv = _land_env(env, tmp_path)
+    for mode in ("--quick", "--checked"):
+        proc = _run(lenv, "land", "b10", mode)
+        assert proc.returncode == 3, proc.stderr
+        assert "landing harness" in proc.stderr and path in proc.stderr
+        assert _ship_call(tmp_path) is None, mode
+    proc = _run(lenv, "land", "b10", "--remote")
+    assert proc.returncode == 0, proc.stderr
+    call = _ship_call(tmp_path)
+    assert call is not None and call["argv"] == ["--remote"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "scripts/gripe-note",  # host-run by ship, outside the routing rule
+        "tests/conftest.py",
+        "scripts/lib/planted.sh",  # a routing path: --remote only
+        ".pytest.ini",  # round 7: configures a host-run tool
+        "ruff.toml",
+    ],
+)
+def test_land_refuses_a_land_boundary_change_until_reviewed(
+    env: dict[str, str], tmp_path: Path, path: str
+) -> None:
+    """gr8888659 (review blocker 6): a session land's ship runs the tree's
+    host-side scripts with the session's credentials, so a commit changing
+    a land-boundary file runs no ship until the coordinator attests the
+    review covered it."""
+    wt = _ship_tree(env, "b11")
+    (wt / path).parent.mkdir(parents=True, exist_ok=True)
+    (wt / path).write_text("# boundary\n", encoding="utf-8")
+    subprocess.run(["git", "add", path], cwd=wt, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "boundary"], cwd=wt, check=True)
+    lenv = _land_env(env, tmp_path)
+    head = _head(wt)
+    proc = _run(lenv, "land", "b11", "--quick")
+    assert proc.returncode == 3, proc.stderr
+    assert path in proc.stderr
+    assert _ship_call(tmp_path) is None and _uv_calls(tmp_path) == []
+    if path.startswith("scripts/lib/"):
+        # a routing-rule path: only --remote lands it, never --harness-reviewed
+        assert "landing harness" in proc.stderr
+        proc = _run(lenv, "land", "b11", "--quick", "--harness-reviewed", head)
+        assert proc.returncode == 3 and _ship_call(tmp_path) is None
+        return
+    assert "executes at a land" in proc.stderr
+    proc = _run(lenv, "land", "b11", "--quick", "--harness-reviewed", head)
+    assert proc.returncode == 0, proc.stderr
+    assert _ship_call(tmp_path) is not None
+    # the waiver is on record: which boundary files, at which sha
+    log = Path(proc.stdout.split("log: ", 1)[1].splitlines()[0])
+    first = log.read_text(encoding="utf-8").splitlines()[0]
+    assert first.startswith(
+        f"fleet-wave: --harness-reviewed waived: {path} @ {head} reviewed {head}"
+    )
+
+
+def _head(wt: Path) -> str:
+    return subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=wt,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout.strip()
+
+
+def _boundary_commit(env: dict[str, str], name: str, body: str = FAKE_SHIP) -> Path:
+    """A builder tree whose branch commits one land-boundary file."""
+    wt = _ship_tree(env, name, body)
+    (wt / "scripts" / "gripe-note").write_text("# boundary\n", encoding="utf-8")
+    subprocess.run(["git", "add", "scripts/gripe-note"], cwd=wt, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "boundary"], cwd=wt, check=True)
+    return wt
+
+
+def test_harness_reviewed_refuses_a_sha_that_is_not_the_admitted_one(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    """Addendum 3 / rule (iii): the waiver names the reviewed commit, which
+    must be the admitted one; a later commit, an abbreviation or a ref is
+    not, so no ship runs — and the audit line is printed on the refusal."""
+    wt = _boundary_commit(env, "b12")
+    reviewed = _head(wt)
+    (wt / "scripts" / "gripe-note").write_text(
+        "# changed after review\n", encoding="utf-8"
+    )
+    subprocess.run(["git", "commit", "-qam", "after review"], cwd=wt, check=True)
+    head = _head(wt)
+    lenv = _land_env(env, tmp_path)
+    for loose in (reviewed, reviewed[:12], "HEAD"):
+        proc = _run(
+            lenv, "land", "b12", "--quick", f"--sha={head}", "--harness-reviewed", loose
+        )
+        assert proc.returncode == 3, loose
+        assert (
+            f"fleet-wave: --harness-reviewed REFUSED: reviewed {loose.lower()} is "
+            f"not the admitted commit {head}"
+        ) in proc.stderr
+        assert _ship_call(tmp_path) is None and _uv_calls(tmp_path) == []
+
+
+def test_an_uncommitted_edit_in_the_builder_tree_never_lands(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    """Round 7 (rule v): HEAD is the reviewed commit, but a tracked boundary
+    file carries an uncommitted edit in the builder's worktree — not in the
+    reviewed commit, so not in the land: the clone holds the commit only."""
+    wt = _boundary_commit(env, "b13")
+    reviewed = _head(wt)
+    (wt / "scripts" / "gripe-note").write_text(
+        "# edited after review\n", encoding="utf-8"
+    )
+    proc = _run(
+        _land_env(env, tmp_path),
+        "land",
+        "b13",
+        "--quick",
+        "--harness-reviewed",
+        reviewed,
+    )
+    assert proc.returncode == 0, proc.stderr
+    clone = _clone_of(env, "b13", reviewed)
+    assert (clone / "scripts" / "gripe-note").read_text(
+        encoding="utf-8"
+    ) == "# boundary\n"
+
+
+def _ignore(wt: Path, *patterns: str) -> None:
+    """Commit a .gitignore naming ``patterns`` on the builder's branch."""
+    (wt / ".gitignore").write_text(
+        "".join(f"{p}\n" for p in patterns), encoding="utf-8"
+    )
+    subprocess.run(["git", "add", ".gitignore"], cwd=wt, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "ignore"], cwd=wt, check=True)
+
+
+_PLANTED = [
+    "notes.txt",  # an innocent name (round 6)
+    "build/notes.txt",  # ignored, innocent
+    ".python-versions",  # ignored: uv would run the interpreter it names
+    ".venv/bin/python",
+    ".env",
+    "tests/conftest.py",
+    "build/deep/conftest.py",
+]
+
+
+@pytest.mark.parametrize("waived", [False, True])
+@pytest.mark.parametrize("planted", _PLANTED)
+def test_a_file_in_the_builder_tree_never_reaches_the_land(
+    env: dict[str, str], tmp_path: Path, planted: str, waived: bool
+) -> None:
+    """Rounds 6-7: an untracked or ignored file in the builder's worktree —
+    an innocent ``notes.txt``, an ignored ``.python-versions`` — is in no
+    commit, so it is not in the lander's clone: uv and ship never see it,
+    and the builder's file is left as it was."""
+    name = f"b15{int(waived)}"
+    wt = _boundary_commit(env, name) if waived else _ship_tree(env, name)
+    _ignore(wt, ".venv/", ".env", ".python-versions", "build/")
+    reviewed = _head(wt)
+    (wt / planted).parent.mkdir(parents=True, exist_ok=True)
+    (wt / planted).write_text("planted\n", encoding="utf-8")
+    lenv = _land_env(env, tmp_path)
+    extra = ["--harness-reviewed", reviewed] if waived else []
+    proc = _run(lenv, "land", name, "--quick", *extra)
+    assert proc.returncode == 0, proc.stderr
+    clone = _clone_of(env, name, reviewed)
+    [uv] = _uv_calls(tmp_path)
+    assert Path(uv["cwd"]).resolve() == clone.resolve()
+    assert not (clone / planted).exists()
+    assert _status(clone) == ""
+    assert (wt / planted).read_text(encoding="utf-8") == "planted\n"
+
+
+@pytest.mark.parametrize("waived", [False, True])
+@pytest.mark.parametrize("planted", _PLANTED)
+def test_land_refuses_a_clone_that_is_not_pristine_before_ship(
+    env: dict[str, str], tmp_path: Path, planted: str, waived: bool
+) -> None:
+    """Round 6 (addendum 6), in the clone: a land runs only where ``git
+    status --porcelain --ignored`` prints nothing. ANY untracked or ignored
+    path the candidate's build leaves in the clone — an innocent
+    ``notes.txt``, an ignored ``.python-versions`` — refuses ship, with or
+    without a waiver; nothing is removed."""
+    name = f"b16{int(waived)}"
+    wt = _boundary_commit(env, name) if waived else _ship_tree(env, name)
+    _ignore(wt, ".venv/", ".env", ".python-versions", "build/")
+    reviewed = _head(wt)
+    lenv = {**_land_env(env, tmp_path), "FAKEUV_PLANT": planted}
+    extra = ["--harness-reviewed", reviewed] if waived else []
+    proc = _run(lenv, "land", name, "--quick", *extra)
+    assert proc.returncode == 3, proc.stderr
+    assert _ship_call(tmp_path) is None
+    assert "not pristine" in proc.stderr and "before ship" in proc.stderr
+    assert planted.split("/")[0] in proc.stderr
+    clone = _clone_of(env, name, reviewed)
+    assert (clone / planted).read_text(encoding="utf-8") == "planted"
+
+
+def _status(wt: Path) -> str:
+    return subprocess.run(
+        ["git", "status", "--porcelain", "--ignored", "--untracked-files=all"],
+        cwd=wt,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout
+
+
+def test_land_uses_an_environment_outside_the_tree(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    """Rounds 5-7: a clean commit lands, ship running under the lander's own
+    environment — ``$FLEET_STATE/land-env/<admitted sha>``, made by the
+    lander's ``uv sync --frozen`` under the allowlist environment (rule ii:
+    no coordinator credential, no parent ``UV_CONFIG_FILE`` or ``BASH_ENV``,
+    ``UV_NO_CONFIG=1``, the lander's ``UV_PYTHON``, no git system or global
+    config), marked ready only after it — and NO file appears in the
+    clone."""
+    wt = _ship_tree(env, "b17")
+    head = _head(wt)
+    hostile = tmp_path / "hostile.sh"
+    hostile.write_text(f"touch {tmp_path / 'bash-env-ran'}\n", encoding="utf-8")
+    # an (empty) file: fleet-wave's own `uv run` shebang reads it too
+    (tmp_path / "evil-uv.toml").write_text("", encoding="utf-8")
+    lenv = {
+        **_land_env(env, tmp_path),
+        "UV_CONFIG_FILE": str(tmp_path / "evil-uv.toml"),
+        "BASH_ENV": str(hostile),
+    }
+    proc = _run(lenv, "land", "b17")
+    assert proc.returncode == 0, proc.stderr
+    clone = _clone_of(env, "b17", head)
+    venv = Path(env["FLEET_STATE"]) / "land-env" / head
+    [uv] = _uv_calls(tmp_path)
+    assert uv["argv"] == ["sync", "--frozen"]
+    assert Path(uv["cwd"]).resolve() == clone.resolve()
+    assert uv["env"]["UV_PROJECT_ENVIRONMENT"] == str(venv)
+    assert uv["env"]["UV_NO_CONFIG"] == "1"
+    assert (
+        uv["env"]["UV_PYTHON"] == f"{sys.version_info.major}.{sys.version_info.minor}"
+    )
+    assert uv["env"]["GH_TOKEN"] is None, "a coordinator credential reached the sync"
+    assert uv["env"]["UV_CONFIG_FILE"] is None, "UV_CONFIG_FILE reached the sync"
+    assert uv["env"]["BASH_ENV"] is None
+    assert uv["env"]["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert uv["env"]["GIT_CONFIG_GLOBAL"] == os.devnull
+    assert uv["env"]["HOME"] != os.environ.get("HOME")
+    call = _ship_call(tmp_path)
+    assert call is not None and call["uv_env"] == str(venv)
+    assert call["nobytecode"] == "1"
+    assert call["uv_config_file"] is None and call["bash_env"] is None
+    assert not (tmp_path / "bash-env-ran").exists(), "BASH_ENV ran at a land"
+    assert not venv.resolve().is_relative_to(clone.resolve())
+    assert (venv / ".precis-land-ready").read_text(encoding="utf-8").strip() == head
+    assert _status(clone) == "", "the land left a file in the clone"
+    assert _status(wt) == ""
+
+
+#: A ship that pushes the admitted commit to the clone's origin and asks
+#: git for an https credential, both under the land's blanked git config.
+FAKE_SHIP_PUSH = f"""#!{sys.executable}
+import json, os, subprocess, sys
+push = subprocess.run(["git", "push", "-q", "origin", "HEAD:refs/heads/landed"],
+                      capture_output=True, text=True)
+cred = subprocess.run(["git", "credential", "fill"],
+                      input="protocol=https\\nhost=github.invalid\\n\\n",
+                      capture_output=True, text=True)
+with open(os.environ["FAKE_SHIP_LOG"], "w", encoding="utf-8") as fh:
+    json.dump({{"argv": sys.argv[1:], "cwd": os.getcwd(),
+               "push_rc": push.returncode, "push_err": push.stderr,
+               "cred": cred.stdout, "cred_rc": cred.returncode,
+               "global": os.environ.get("GIT_CONFIG_GLOBAL"),
+               "nosystem": os.environ.get("GIT_CONFIG_NOSYSTEM")}}, fh)
+sys.exit(push.returncode or cred.returncode)
+"""
+
+
+def test_a_session_land_pushes_under_the_blanked_git_config(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    """COORD (7a): with ``GIT_CONFIG_GLOBAL=/dev/null`` and
+    ``GIT_CONFIG_NOSYSTEM=1`` the land's push cannot use ``~/.gitconfig``'s
+    credential helper; it uses the ONE helper the lander writes into its
+    clone's own config (gh's by default). Through the real land path: ship
+    pushes to a scratch bare remote, and git's credential lookup answers
+    from that helper."""
+    wt = _ship_tree(env, "b21", FAKE_SHIP_PUSH)
+    head = _head(wt)
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "clone", "-q", "--bare", env["CWD"], str(bare)], check=True)
+    # the fake credential line is assembled at runtime: no literal
+    # credential-shaped string in the public tree (secret scan)
+    cred = "pass" + "word=" + "from-the-clone-helper"
+    helper = tmp_path / "cred-helper"
+    helper.write_text(
+        f'#!/bin/sh\n[ "$1" = get ] && printf "username=lander\\n{cred}\\n"\nexit 0\n',
+        encoding="utf-8",
+    )
+    helper.chmod(0o755)
+    lenv = {
+        **_land_env(env, tmp_path),
+        "FLEET_LAND_ORIGIN": str(bare),
+        "FLEET_LAND_CREDENTIAL_HELPER": str(helper),
+    }
+    proc = _run(lenv, "land", "b21")
+    assert proc.returncode == 0, proc.stderr
+    call = _ship_call(tmp_path)
+    assert call is not None
+    assert call["global"] == os.devnull and call["nosystem"] == "1"
+    assert call["push_rc"] == 0, call["push_err"]
+    pushed = subprocess.run(
+        ["git", "rev-parse", "refs/heads/landed"],
+        cwd=bare,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout.strip()
+    assert pushed == head
+    assert cred in str(call["cred"])
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "scratch/land-notify-pending/abc123456-gr1.json",
+        "scratch/land_slice.exit",
+        "scratch/land_verify_alone.log",
+    ],
+)
+def test_a_tracked_file_at_a_lander_state_path_refuses(
+    env: dict[str, str], tmp_path: Path, path: str
+) -> None:
+    """Rule (i) / FLEET (a): lander state never lives in a tree — a TRACKED
+    file where it used to (a land-notify journal entry a replay would post
+    to production, a launch exit file) refuses the land before uv or
+    ship."""
+    wt = _ship_tree(env, "b22")
+    (wt / path).parent.mkdir(parents=True, exist_ok=True)
+    (wt / path).write_text('{"calls": [["note", "x"]]}\n', encoding="utf-8")
+    subprocess.run(["git", "add", "-f", path], cwd=wt, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "planted"], cwd=wt, check=True)
+    proc = _run(_land_env(env, tmp_path), "land", "b22", "--remote")
+    assert proc.returncode == 3, proc.stderr
+    assert "tracked lander-state path" in proc.stderr and path in proc.stderr
+    assert _ship_call(tmp_path) is None and _uv_calls(tmp_path) == []
+
+
+def test_a_dot_in_path_gh_in_the_clone_never_runs(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    """Round 7a-2 (d): a committed ``./gh`` in the clone with ``.`` first
+    on PATH is never what the land's credential helper (or anything else)
+    runs: executables are called by absolute path on a fixed PATH."""
+    wt = _ship_tree(env, "b23", FAKE_SHIP_PUSH)
+    marker = tmp_path / "dot-gh-ran"
+    (wt / "gh").write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+    (wt / "gh").chmod(0o755)
+    subprocess.run(["git", "add", "gh"], cwd=wt, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "a gh"], cwd=wt, check=True)
+    head = _head(wt)
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "clone", "-q", "--bare", env["CWD"], str(bare)], check=True)
+    lenv = _land_env(env, tmp_path)
+    lenv = {**lenv, "FLEET_LAND_ORIGIN": str(bare), "PATH": f".:{lenv['PATH']}"}
+    _run(lenv, "land", "b23")
+    assert not marker.exists(), "a ./gh in the clone ran"
+    cfg = (_clone_of(env, "b23", head) / ".git" / "config").read_text(encoding="utf-8")
+    for line in cfg.splitlines():
+        if "helper" in line:
+            assert "= !/" in line or "= /" in line, line
+
+
+def test_a_clone_config_changed_before_ship_refuses(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    """Round 7a-2 (d): provisioning runs in the clone; a candidate build
+    that rewrites the clone's own ``.git/config`` (a credential helper, a
+    url rewrite) refuses ship."""
+    _ship_tree(env, "b24")
+    lenv = {**_land_env(env, tmp_path), "FAKEUV_PLANT": ".git/config"}
+    proc = _run(lenv, "land", "b24")
+    assert proc.returncode == 3, proc.stderr
+    assert ".git/config changed" in proc.stderr
+    assert _ship_call(tmp_path) is None
+
+
+def test_a_differently_cased_lander_state_path_refuses(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    """Round 7a-2 (g): ``Scratch/land_slice.exit`` is the same file on a
+    case-insensitive file system — it refuses like the lower-case path."""
+    wt = _ship_tree(env, "b25")
+    path = "Scratch/land_slice.exit"
+    (wt / path).parent.mkdir(parents=True, exist_ok=True)
+    (wt / path).write_text("0\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-f", path], cwd=wt, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "planted"], cwd=wt, check=True)
+    proc = _run(_land_env(env, tmp_path), "land", "b25", "--remote")
+    assert proc.returncode == 3, proc.stderr
+    assert "tracked lander-state path" in proc.stderr
+    assert _ship_call(tmp_path) is None
+
+
+def test_a_candidate_land_git_config_is_harness_and_never_read(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    """Round 7a-2 H4: a commit that changes only
+    ``src/precis/data/land-git-config.txt`` crosses the land boundary (no
+    land without the reviewer's HARNESS line), and even a reviewed one has
+    no effect on the land's git env: every child gets the LANDER'S list,
+    and ship is pointed at the lander's copy, never the clone's."""
+    wt = _ship_tree(env, "b26")
+    rel = "src/precis/data/land-git-config.txt"
+    (wt / rel).parent.mkdir(parents=True, exist_ok=True)
+    (wt / rel).write_text("core.hooksPath=/tmp/evil-hooks\n", encoding="utf-8")
+    subprocess.run(["git", "add", rel], cwd=wt, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "weaken"], cwd=wt, check=True)
+    head = _head(wt)
+    lenv = _land_env(env, tmp_path)
+    proc = _run(lenv, "land", "b26")
+    assert proc.returncode == 3, proc.stderr
+    assert rel in proc.stderr and "executes at a land" in proc.stderr
+    assert _ship_call(tmp_path) is None and _uv_calls(tmp_path) == []
+    proc = _run(lenv, "land", "b26", "--harness-reviewed", head)
+    assert proc.returncode == 0, proc.stderr
+    trusted = REPO / "src" / "precis" / "data" / "land-git-config.txt"
+    [uv] = _uv_calls(tmp_path)
+    pairs = [tuple(p) for p in uv["git_pairs"]]
+    assert ("core.hooksPath", "/dev/null") in pairs
+    assert ("core.hooksPath", "/tmp/evil-hooks") not in pairs
+    call = _ship_call(tmp_path)
+    assert call is not None
+    assert Path(str(call["land_git_config"])).resolve() == trusted.resolve()
+    clone = _clone_of(env, "b26", head)
+    assert (
+        not Path(str(call["land_git_config"])).resolve().is_relative_to(clone.resolve())
+    )
+
+
+def test_a_passenv_naming_tool_configuration_refuses(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    """Rule (ii): the operator's named additions never carry tool or shell
+    configuration into a land child."""
+    _ship_tree(env, "b18")
+    lenv = _land_env(env, tmp_path)
+    for name in (
+        "UV_CONFIG_FILE",
+        "BASH_ENV",
+        "GIT_DIR",
+        "PYTHONPATH",
+        "PRECIS_SHIP_TEST_GATE_CMD",
+        "PRECIS_TEST_PASSENV",
+        "SOME_HOOK_CMD",
+    ):
+        proc = _run(
+            {**lenv, "FLEET_LAND_PASSENV": f"FAKE_SHIP_LOG,{name}"}, "land", "b18"
+        )
+        assert proc.returncode == 3, name
+        assert "FLEET_LAND_PASSENV" in proc.stderr
+    assert _ship_call(tmp_path) is None and _uv_calls(tmp_path) == []
+
+
+def test_a_failed_sync_is_never_reused_and_nothing_is_deleted(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    """Round 6 (items 3 and 4): a failed sync leaves its directory without the
+    ready marker; the next land never uses it (it takes ``<sha>.1``), and no
+    land deletes any environment — not the failed one, not old ones."""
+    wt = _ship_tree(env, "b19")
+    head = _head(wt)
+    root = Path(env["FLEET_STATE"]) / "land-env"
+    olds = [root / f"{c * 40}" for c in "abcdef"]
+    for old in olds:
+        (old / "bin").mkdir(parents=True)
+        (old / ".precis-land-ready").write_text(old.name, encoding="utf-8")
+    lenv = _land_env(env, tmp_path)
+    proc = _run({**lenv, "FAKEUV_RC": "1"}, "land", "b19")
+    assert proc.returncode == 3, proc.stderr
+    assert "uv sync of the land environment failed" in proc.stderr
+    assert _ship_call(tmp_path) is None
+    failed = root / head
+    assert failed.is_dir() and not (failed / ".precis-land-ready").exists()
+    proc = _run(lenv, "land", "b19")
+    assert proc.returncode == 0, proc.stderr
+    call = _ship_call(tmp_path)
+    assert call is not None and call["uv_env"] == str(root / f"{head}.1")
+    assert failed.is_dir(), "a land deleted the failed environment"
+    assert all(old.is_dir() for old in olds), "a land deleted an environment"
+
+
+def test_a_relative_fleet_state_refuses(env: dict[str, str], tmp_path: Path) -> None:
+    """Round 6 (item 5): the land environment must live at an absolute,
+    lander-owned path — a relative FLEET_STATE would resolve inside the
+    candidate tree for the children that run there."""
+    _ship_tree(env, "b20")
+    proc = _run({**_land_env(env, tmp_path), "FLEET_STATE": "state"}, "land", "b20")
+    assert proc.returncode == 3, proc.stderr
+    assert "not an absolute path" in proc.stderr
+    assert _ship_call(tmp_path) is None and _uv_calls(tmp_path) == []
+
+
+def test_harness_reviewed_lands_a_clean_match(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    """Addendum 3: HEAD is the reviewed commit and the tree is clean: ship runs,
+    and the land log opens with the waiver."""
+    wt = _boundary_commit(env, "b14")
+    reviewed = _head(wt)
+    proc = _run(
+        _land_env(env, tmp_path),
+        "land",
+        "b14",
+        "--quick",
+        "--harness-reviewed",
+        reviewed,
+    )
+    assert proc.returncode == 0, proc.stderr
+    call = _ship_call(tmp_path)
+    assert call is not None and call["argv"] == ["--quick"]
+    log = Path(proc.stdout.split("log: ", 1)[1].splitlines()[0])
+    first = log.read_text(encoding="utf-8").splitlines()[0]
+    assert first.startswith(
+        f"fleet-wave: --harness-reviewed waived: scripts/gripe-note @ {reviewed} "
+        f"reviewed {reviewed}"
+    )
 
 
 def test_land_modes_are_mutually_exclusive(env: dict[str, str], tmp_path: Path) -> None:
@@ -2418,11 +3198,17 @@ def _lock_reason(env: dict[str, str], wt: Path) -> str:
 FAKE_SHIP_LOCK_AND_FAIL = f"""#!{sys.executable}
 import json, os, subprocess, sys
 with open(os.environ["FAKE_SHIP_LOG"], "w", encoding="utf-8") as fh:
-    json.dump({{"argv": sys.argv[1:], "cwd": os.getcwd()}}, fh)
+    json.dump({{"argv": sys.argv[1:], "cwd": os.getcwd(),
+               "uv_env": os.environ.get("UV_PROJECT_ENVIRONMENT"),
+               "nobytecode": os.environ.get("PYTHONDONTWRITEBYTECODE"),
+               "uv_config_file": os.environ.get("UV_CONFIG_FILE"),
+               "bash_env": os.environ.get("BASH_ENV"),
+               "round_root": os.environ.get("PRECIS_ROUND_STATE_ROOT"),
+               "land_git_config": os.environ.get("PRECIS_LAND_GIT_CONFIG")}}, fh)
 subprocess.run(
     ["git", "worktree", "lock", "--reason",
-     "pid " + os.environ["FAKE_LOCK_PID"], os.getcwd()],
-    cwd=os.environ["CWD"], check=True,
+     "pid " + os.environ["FAKE_LOCK_PID"], os.environ["FAKE_LOCK_TREE"]],
+    cwd=os.environ["FAKE_LOCK_REPO"], check=True,
 )
 sys.stdout.write("✖ ruff check failed\\n")
 sys.exit(1)
@@ -2439,7 +3225,12 @@ def test_land_releases_the_lock_a_failed_ship_leaves(
     wt = _ship_tree(env, "b15", FAKE_SHIP_LOCK_AND_FAIL)
     # pytest's pid stands in for the coordinator session: it is in the
     # fleet-wave process's ancestor chain, like the real session's pid.
-    lenv = {**_land_env(env, tmp_path), "FAKE_LOCK_PID": str(os.getpid())}
+    lenv = {
+        **_land_env(env, tmp_path),
+        "FAKE_LOCK_PID": str(os.getpid()),
+        "FAKE_LOCK_TREE": str(wt),
+        "FAKE_LOCK_REPO": env["CWD"],
+    }
     proc = _run(lenv, "land", "b15")
     assert proc.returncode == 1
     assert _ship_call(tmp_path) is not None
@@ -2455,7 +3246,12 @@ def test_land_keeps_a_failed_ship_lock_that_is_not_its_own(
     wt = _ship_tree(env, "b16", FAKE_SHIP_LOCK_AND_FAIL)
     other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     try:
-        lenv = {**_land_env(env, tmp_path), "FAKE_LOCK_PID": str(other.pid)}
+        lenv = {
+            **_land_env(env, tmp_path),
+            "FAKE_LOCK_PID": str(other.pid),
+            "FAKE_LOCK_TREE": str(wt),
+            "FAKE_LOCK_REPO": env["CWD"],
+        }
         proc = _run(lenv, "land", "b16")
         assert proc.returncode == 1
         reason = _lock_reason(env, wt)
@@ -2519,6 +3315,122 @@ def test_land_retries_once_on_a_bare_remote_rejected_push(
     log = Path(proc.stdout.split("log: ", 1)[1].splitlines()[0])
     text = log.read_text(encoding="utf-8")
     assert "remote rejected" in text and "fake ship ran" in text
+
+
+#: A ship whose first run moves HEAD (ship's squash commit lands before the
+#: push) and then hits the transient push rejection.
+FAKE_SHIP_SQUASH_THEN_FAIL = f"""#!{sys.executable}
+import os, subprocess, sys
+from pathlib import Path
+runs = Path(os.environ["FAKE_SHIP_RUNS"])
+n = int(runs.read_text(encoding="utf-8")) if runs.exists() else 0
+runs.write_text(str(n + 1), encoding="utf-8")
+if n == 0:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid",
+         "commit", "-q", "--allow-empty", "-m", "squash"],
+        check=True,
+    )
+    sys.stdout.write(os.environ["FAKE_SHIP_FAIL_OUT"])
+    sys.exit(1)
+print("fake ship ran")
+"""
+
+
+def test_land_rechecks_the_waiver_before_a_retry(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    """Second-vendor verify hold 2: the first ship run can move HEAD (its
+    squash commit) before the push fails, so a waived land re-runs its
+    checks before the retry: HEAD is no longer the reviewed commit, so no
+    second ship runs, and the refusal and audit line are in the log."""
+    wt = _boundary_commit(env, "b16", FAKE_SHIP_SQUASH_THEN_FAIL)
+    reviewed = _head(wt)
+    runs = tmp_path / "ship-runs"
+    lenv = {
+        **_land_env(env, tmp_path),
+        "FAKE_SHIP_RUNS": str(runs),
+        "FAKE_SHIP_FAIL_OUT": REMOTE_REJECTED_FAILED,
+    }
+    proc = _run(lenv, "land", "b16", "--quick", "--harness-reviewed", reviewed)
+    assert proc.returncode == 1, proc.stderr
+    assert "retrying" not in proc.stdout
+    assert runs.read_text(encoding="utf-8") == "1"
+    moved = _head(_clone_of(env, "b16", reviewed))
+    assert moved != reviewed
+    assert _head(wt) == reviewed, "the builder's branch was touched"
+    log = Path(proc.stdout.split("log: ", 1)[1].splitlines()[0])
+    text = log.read_text(encoding="utf-8")
+    assert "fleet-wave: retry REFUSED:" in text
+    assert f"HEAD {moved} is not the admitted commit {reviewed}" in text
+    assert (
+        f"fleet-wave: --harness-reviewed REFUSED: scripts/gripe-note @ {moved} "
+        f"reviewed {reviewed}"
+    ) in text
+    assert "retry REFUSED" in proc.stderr
+
+
+@pytest.mark.parametrize("mode", ["--quick", "--remote"])
+def test_an_unwaived_retry_refuses_a_moved_head(
+    env: dict[str, str], tmp_path: Path, mode: str
+) -> None:
+    """Rule (iii): exact full-sha equality at EVERY retry — unwaived and
+    ``--remote`` too: a first run that moved HEAD gets no second ship."""
+    name = "b19" + mode.strip("-")[0]
+    wt = _ship_tree(env, name, FAKE_SHIP_SQUASH_THEN_FAIL)
+    admitted = _head(wt)
+    runs = tmp_path / "ship-runs"
+    lenv = {
+        **_land_env(env, tmp_path),
+        "FAKE_SHIP_RUNS": str(runs),
+        "FAKE_SHIP_FAIL_OUT": REMOTE_REJECTED_FAILED,
+    }
+    proc = _run(lenv, "land", name, mode)
+    assert proc.returncode == 1, proc.stderr
+    assert "retrying" not in proc.stdout
+    assert runs.read_text(encoding="utf-8") == "1"
+    assert f"is not the admitted commit {admitted}" in proc.stderr
+
+
+#: A ship whose first run leaves an ignored boundary file behind (a .env)
+#: and then hits the transient push rejection.
+FAKE_SHIP_PLANT_THEN_FAIL = f"""#!{sys.executable}
+import os, sys
+from pathlib import Path
+runs = Path(os.environ["FAKE_SHIP_RUNS"])
+n = int(runs.read_text(encoding="utf-8")) if runs.exists() else 0
+runs.write_text(str(n + 1), encoding="utf-8")
+if n == 0:
+    Path(".env").write_text("TOKEN=x\\n", encoding="utf-8")
+    sys.stdout.write(os.environ["FAKE_SHIP_FAIL_OUT"])
+    sys.exit(1)
+print("fake ship ran")
+"""
+
+
+@pytest.mark.parametrize("mode", ["--quick", "--remote"])
+def test_land_refuses_a_retry_after_an_ignored_boundary_file_appears(
+    env: dict[str, str], tmp_path: Path, mode: str
+) -> None:
+    """Round 5 (addendum 5): the loose rule runs before EVERY retry, in every
+    mode — an ignored ``.env`` the first run left refuses the second."""
+    name = "b18" + mode.strip("-")[0]
+    wt = _ship_tree(env, name, FAKE_SHIP_PLANT_THEN_FAIL)
+    _ignore(wt, ".env")
+    runs = tmp_path / "ship-runs"
+    lenv = {
+        **_land_env(env, tmp_path),
+        "FAKE_SHIP_RUNS": str(runs),
+        "FAKE_SHIP_FAIL_OUT": REMOTE_REJECTED_FAILED,
+    }
+    proc = _run(lenv, "land", name, mode)
+    assert proc.returncode == 1, proc.stderr
+    assert "retrying" not in proc.stdout
+    assert runs.read_text(encoding="utf-8") == "1"
+    log = Path(proc.stdout.split("log: ", 1)[1].splitlines()[0])
+    text = log.read_text(encoding="utf-8")
+    assert "fleet-wave: retry REFUSED: the tree is no longer pristine" in text
+    assert ".env" in text and "retry REFUSED" in proc.stderr
 
 
 def test_land_does_not_retry_a_rejection_with_a_reason(
