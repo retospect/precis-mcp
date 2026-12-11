@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from mcp.types import CallToolResult, ImageContent, TextContent
+from mcp_dispatch import GET, action
 from precis_static.calc import Calc
 
 from precis.mcpd.calls import render
+from precis.mcpd.host import get_host
 from precis.runtime import PrecisRuntime
 from precis.tools import core
 from tests._mcpd import Example, Outcome, calls_in, outcome_class, run_example
@@ -106,17 +110,41 @@ def test_negative_examples_keep_the_actual_refusal(text: str, code: str) -> None
 def test_dry_help_and_static_actions_need_no_runtime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def forbidden(*args: object, **kwargs: object) -> str:
+    def forbidden_runtime(*args: object, **kwargs: object) -> str:
         pytest.fail("the resolve pass started a runtime or a static action")
 
-    monkeypatch.setattr(core, "_get_runtime", forbidden)
-    monkeypatch.setattr(Calc, "eval", forbidden)
-    for path in ("?", "search?", "memory/search?", "memory/get?"):
-        result = run_example(_one(render("get", path)))
-        assert result.text and not result.is_error
-    assert run_example(_one(render("get", "calc/eval", q="1+1"))) == Outcome(
-        "ok", False
-    )
+    # A stand-in that stays a registered action (same tag, same signature and
+    # docstring), so a registry built after the patch still FINDS calc/eval and
+    # the test proves the dry path does not RUN it.
+    @action(GET)
+    def forbidden_eval(self: Calc, call: Any, *, q: str) -> str:
+        """Evaluate one expression.
+
+        Args:
+            q: The expression.
+
+        Returns:
+            Never.
+
+        Example:
+            get {"path": "calc/eval", "q": "1+1"}
+        """
+        pytest.fail("the resolve pass started a runtime or a static action")
+
+    monkeypatch.setattr(core, "_get_runtime", forbidden_runtime)
+    monkeypatch.setattr(Calc, "eval", forbidden_eval)
+    # Build the registry fresh under the patch; drop it again afterwards so no
+    # other test sees the forbidden stand-in.
+    get_host.cache_clear()
+    try:
+        for path in ("?", "search?", "memory/search?", "memory/get?"):
+            result = run_example(_one(render("get", path)))
+            assert result.text and not result.is_error
+        assert run_example(_one(render("get", "calc/eval", q="1+1"))) == Outcome(
+            "ok", False
+        )
+    finally:
+        get_host.cache_clear()
 
 
 def test_a_bad_batch_member_fails_resolution_and_batch_is_one_example() -> None:
