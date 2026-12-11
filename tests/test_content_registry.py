@@ -76,7 +76,14 @@ class ExampleHandler(ContentHandler):
 
 
 #: Plugin modules the entry-point tests create; none may outlive its test.
-PLUGIN_MODULES = ("example_plugin", "clash_plugin", "code_plugin", "nested_plugin")
+PLUGIN_MODULES = (
+    "example_plugin",
+    "clash_plugin",
+    "code_plugin",
+    "nested_plugin",
+    "remark_plugin",
+    "remark_plugin_again",
+)
 
 
 class OldExample(Handler):
@@ -520,6 +527,108 @@ def test_entry_point_discovery_that_fails_is_logged_with_its_traceback(
     assert record.exc_info is not None and record.exc_info[0] is RuntimeError
 
 
+def _commenting(source: str, kind: str, code: str, comment_type: str) -> str:
+    """The throwaway kind as ``kind`` with ``code``, declaring ``comment_type``."""
+    return source.replace('type = "example"', f'type = "{kind}"').replace(
+        'code = "zx"', f'code = "{code}"\n    comment_type = "{comment_type}"'
+    )
+
+
+def test_a_second_plugin_cannot_register_a_comment_type_already_claimed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The gate judges a comment by its root through its type, so one type
+    names one kind: the second plugin to declare it is refused, and the
+    warning names both kinds (gr8888940)."""
+    for module, kind, code in (
+        ("remark_plugin", "remark", "zr"),
+        ("remark_plugin_again", "remark-again", "zs"),
+    ):
+        (tmp_path / f"{module}.py").write_text(
+            _commenting(EXAMPLE, kind, code, "remark_comment"), encoding="utf-8"
+        )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    caplog.set_level(logging.WARNING, logger=registry.__name__)
+    builtin = dict(registry.entries())
+    _offer(
+        monkeypatch,
+        EntryPoint("remark", "remark_plugin:ExampleHandler", registry.GROUP),
+        EntryPoint(
+            "remark-again", "remark_plugin_again:ExampleHandler", registry.GROUP
+        ),
+    )
+    found = registry.entries()
+    assert found["remark"].comment_type == "remark_comment"
+    assert "remark-again" not in found
+    assert set(found) == {*builtin, "remark"}
+    assert (
+        "'remark-again' skipped: comment type 'remark_comment' is already claimed "
+        "by core kind 'remark'"
+    ) in caplog.text
+
+
+def test_a_plugin_cannot_register_a_built_in_kind_s_comment_type(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    owner, taken = next(
+        (kind, entry.comment_type)
+        for kind, entry in registry.entries().items()
+        if entry.comment_type is not None
+    )
+    (tmp_path / "remark_plugin.py").write_text(
+        _commenting(EXAMPLE, "remark", "zr", taken), encoding="utf-8"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    caplog.set_level(logging.WARNING, logger=registry.__name__)
+    _offer(
+        monkeypatch,
+        EntryPoint("remark", "remark_plugin:ExampleHandler", registry.GROUP),
+    )
+    assert "remark" not in registry.entries()
+    assert registry.entries()[owner].comment_type == taken
+    assert (
+        f"'remark' skipped: comment type {taken!r} is already claimed by core kind "
+        f"{owner!r}"
+    ) in caplog.text
+
+
+def test_two_kind_modules_cannot_claim_one_comment_type(tmp_path: Path) -> None:
+    """Both are left out, and the type is still known as a comment type, so
+    the gate judges its rows by their root (gr8888940)."""
+    modules = {
+        "remark": _commenting(EXAMPLE, "remark", "zr", "remark_comment"),
+        "remark_again": _commenting(EXAMPLE, "remark_again", "zs", "remark_comment"),
+    }
+    _refused(
+        tmp_path / "kinds",
+        modules,
+        "comment type 'remark_comment' is claimed by both core kinds "
+        "'remark' and 'remark_again'",
+    )
+    assert "remark_comment" not in registry.comment_types()
+    with modules_on_path(kinds_package, tmp_path / "again", modules):
+        assert "remark_comment" in registry.comment_types()
+        assert all(
+            e.comment_type != "remark_comment" for e in registry.entries().values()
+        )
+
+
+def test_every_kind_s_registered_comment_type_is_its_class_s() -> None:
+    """The registry's comment type is the class's, and no two kinds share one."""
+    declared = [
+        entry.comment_type
+        for entry in registry.entries().values()
+        if entry.comment_type is not None
+    ]
+    assert declared and len(declared) == len(set(declared))
+    for kind, entry in registry.entries().items():
+        assert entry.comment_type == registry.handler_class(kind).comment_type
+
+
 def _nested(source: str) -> str:
     """The throwaway handler as ``Outer.ExampleHandler``, exported as ``Exported``."""
     head, body = source.split("class ExampleHandler", 1)
@@ -621,6 +730,29 @@ def test_ancestry_through_a_shared_base_is_read_from_source(tmp_path: Path) -> N
         assert f"{registry.PACKAGE}.example" not in sys.modules
         assert f"{registry.PACKAGE}._shared" not in sys.modules
         assert issubclass(registry.handler_class("example"), ContentHandler)
+
+
+def test_a_comment_type_inherited_from_a_shared_base_is_read_from_source(
+    tmp_path: Path,
+) -> None:
+    shared = (
+        '"""A base several kinds share."""\n\n'
+        "from precis.content.handler import ContentHandler\n\n\n"
+        "class Shared(ContentHandler):\n"
+        '    """Declarations kinds have in common."""\n\n'
+        '    comment_type = "example_comment"\n'
+    )
+    kind = EXAMPLE.replace(
+        "from precis.protocol import KindSpec",
+        f"from {registry.PACKAGE}._shared import Shared\n"
+        "from precis.protocol import KindSpec",
+    ).replace("class ExampleHandler(ContentHandler)", "class ExampleHandler(Shared)")
+    modules = {"_shared": shared, "example": kind}
+    with modules_on_path(kinds_package, tmp_path / "kinds", modules):
+        assert registry.entries()["example"].comment_type == "example_comment"
+        assert f"{registry.PACKAGE}.example" not in sys.modules
+        assert f"{registry.PACKAGE}._shared" not in sys.modules
+        assert registry.handler_class("example").comment_type == "example_comment"
 
 
 def test_ancestry_the_source_cannot_prove_is_checked_on_the_class(

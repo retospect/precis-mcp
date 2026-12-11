@@ -187,6 +187,13 @@ def _claims() -> tuple[dict[str, type[ContentHandler]], frozenset[str]]:
     kinds claim, or one claims and another keeps as a piece, is ambiguous and
     names no kind either: its records fail closed instead of following
     whichever kind sorted last.
+
+    With no kind selected, every registered kind is served here. This is the
+    one known place where Python admits what core/0026 refuses: the Scope SQL
+    judges a row against the selected kinds, and an empty selection admits
+    no row, while here a record (a comment's root included) of any
+    registered kind is admitted. It is main's authority default, kept on
+    purpose in gr8888940. Gate step 0 removes it and closes the gap.
     """
     import precis.content as api
     from precis.content import registry
@@ -215,6 +222,25 @@ def _declared() -> dict[str, type[ContentHandler]]:
     deployment that selected none. Piece types are never keys: see _claims.
     """
     return _claims()[0]
+
+
+def _comment_types(door: ContentHandler | None) -> frozenset[str]:
+    """Every registered kind's comment type, whatever this layout selected.
+
+    A comment is judged by its root (core/0026), and the root's kind need not
+    be the kind that declares the comment type, so a comment is recognised
+    even when its declaring kind is not selected here, or was refused by the
+    registry for a clash (a refused kind's comment type is still judged by
+    root, never by its own row). The door's own is added for a door the
+    registry does not list. Read from the registry's scan: no kind module is
+    imported.
+    """
+    from precis.content import registry
+
+    found = set(registry.comment_types())
+    if door is not None and door.comment_type is not None:
+        found.add(door.comment_type)
+    return frozenset(found)
 
 
 def _served(door: ContentHandler | None) -> dict[str, type[ContentHandler]]:
@@ -292,6 +318,47 @@ def _judge_pieces(
     return verdicts
 
 
+def _judge_comments(
+    who: Principal,
+    rows: Sequence[Any],
+    served: Mapping[str, type[ContentHandler]],
+    content: Content | None,
+) -> list[str | None]:
+    """A comment's verdict is its thing's, the record it hangs under, of any kind.
+
+    The design's Scope rule (core/0026: every row judged by COALESCE(root,
+    id)): the root must be a top-level record of a kind served here, and that
+    kind's surface and the credential (for the root) decide. A comment with
+    no root is its own thing, of no served kind: hidden. An owner_private root
+    shows its comments to its named owner only, so an ownerless one fails
+    closed as in the Scope SQL; that owner reads every comment under it,
+    whoever wrote it. Every root is read in one statement (gr8888940).
+    """
+    roots = _roots(content, rows)
+    verdicts: list[str | None] = []
+    for row in rows:
+        root = roots.get(row.root) if getattr(row, "root", None) else None
+        kind = served.get(root.type) if root is not None else None
+        if (
+            root is None
+            or kind is None
+            or kind.type != root.type
+            or root.root is not None
+        ):
+            verdicts.append(HIDDEN)
+        elif kind.type in who.disabled:
+            verdicts.append(f"{kind.type} (not available on this surface)")
+        elif (
+            not who.admits(kind.type, root.id)
+            or (kind.owner_private and not who.system and root.owner is None)
+            or not _mine(who, root, kind.owner_private)
+        ):
+            verdicts.append(HIDDEN)
+        else:
+            verdicts.append(None)
+    return verdicts
+
+
 def check_read(
     who: Principal,
     records: Sequence[Record],
@@ -305,18 +372,31 @@ def check_read(
     call's credential, so only the door's kind, its surface and the owner are
     judged again. Every other record is one the door reached.
 
-    A record of an exclusive type is judged from its own row. Any other
-    record is a piece: it is judged by its root (_judge_pieces), every root
-    read in one statement, and only when the batch holds such a record. When
-    asked, a piece must belong to the door's own kind.
+    A record of an exclusive type is judged from its own row, except a
+    comment (of any registered kind's comment type, whether or not that kind
+    is selected here), reached or named: it is judged in full by its root,
+    its thing, credential included (_judge_comments); when asked it must also
+    be the door's own comment type. Door typing is a host rule the 0026 SQL does
+    not model (the SQL has no doors); it is strictly narrower than the SQL
+    and must stay. Any other record is a piece: it is judged by its root
+    (_judge_pieces). Roots are read in one statement per judge, and only when
+    the batch holds such a record. When asked, a piece must belong to the
+    door's own kind.
     """
     served = _served(door)
+    commented = _comment_types(door)
     verdicts: list[str | None] = [None] * len(records)
     pieces: list[int] = []
+    comments: list[int] = []
     gone = f"{door.type} (not available on this surface)"
     for index, row in enumerate(records):
         kind = served.get(row.type)
-        if kind is None:
+        if row.type in commented:
+            if asked and row.type != door.comment_type:
+                verdicts[index] = HIDDEN
+            else:
+                comments.append(index)
+        elif kind is None:
             pieces.append(index)
         elif asked:
             verdicts[index] = (
@@ -343,6 +423,12 @@ def check_read(
         )
         for index, verdict in zip(pieces, judged, strict=True):
             verdicts[index] = verdict
+    if comments:
+        judged = _judge_comments(
+            who, [records[index] for index in comments], served, door._content()
+        )
+        for index, verdict in zip(comments, judged, strict=True):
+            verdicts[index] = verdict
     return verdicts
 
 
@@ -362,12 +448,17 @@ def nameable(
     credential covers that kind. Anyone else learns nothing about the record.
     A record of a type some served kind (or the probing door) keeps as a
     piece, or of an ambiguous type, is judged by its root, read through the
-    door's open request; it answers nothing when no served kind owns it.
+    door's open request; it answers nothing when no served kind owns it. A
+    comment, of any registered kind's comment type, is judged by its root as
+    check_read judges it, before the fallback to the row's own type.
     """
     # The runtime probes with a bare ContentHandler, which is no kind.
     kept = door if getattr(door, "type", None) is not None else None
     served = _served(kept)
     kind = served.get(record.type)
+    if record.type in _comment_types(kept):
+        content = door._content() if door is not None else None
+        return _judge_comments(who, [record], served, content)[0] is None
     keepers = {*served.values(), *([type(kept)] if kept is not None else [])}
     if kind is None and (
         record.type in _claims()[1]

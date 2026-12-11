@@ -796,15 +796,22 @@ class ContentHandler(Handler):
         return row, notice
 
     def _comments(self, record: Record) -> str:
-        """Show five newest pieces, with an exact-handle full-read call."""
+        """Show five newest pieces, with an exact-handle full-read call.
+
+        Each passes gate.check_read as a reached row, judged by its root; a
+        refused one is dropped, leaving no placeholder and no count.
+        """
         if self.comment_type is None or record.type != self.type:
             return ""
         rows = self._content().find(
             types=self.comment_type, under=record.id, order="created", limit=5
         )
         assert isinstance(rows, list)
+        verdicts = gate.check_read(self._principal(), rows, door=self)
         blocks = []
-        for row in rows:
+        for row, verdict in zip(rows, verdicts, strict=True):
+            if verdict is not None:
+                continue
             at = row.created_at.isoformat().replace("+00:00", "Z")
             setter = f" by {row.created_by}" if row.created_by else ""
             text = row.text or ""

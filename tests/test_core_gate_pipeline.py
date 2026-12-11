@@ -31,9 +31,10 @@ from mcp_dispatch_pg.registry import link_type_put
 
 import precis
 import precis.content as api
+import precis.content.kinds as kinds_package
 from precis import server, user_context
 from precis.config import PrecisConfig
-from precis.content import gate
+from precis.content import gate, registry
 from precis.content.handler import ContentHandler
 from precis.content.kinds.gripe import GripeHandler
 from precis.content.kinds.memory import MemoryHandler
@@ -46,7 +47,12 @@ from precis.protocol import KindSpec
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.store.revision_context import revision_context
-from precis.testing.content import ACTOR, register_type, registry_rows
+from precis.testing.content import (
+    ACTOR,
+    modules_on_path,
+    register_type,
+    registry_rows,
+)
 from precis.tools import core as tools_core
 from precis.utils.inproc_context import TickContext, tick_context
 
@@ -72,6 +78,16 @@ class DiaryHandler(ContentHandler):
     code = "gd"
     owner_private = True
     spec = KindSpec(kind=type, title="Diary", description="A toy owned kind.")
+
+
+class LedgerHandler(ContentHandler):
+    """A toy owned kind with comments, for the comment gate (gr8888940)."""
+
+    type = "gate-ledger"
+    code = "gl"
+    comment_type = "gate-ledger_comment"
+    owner_private = True
+    spec = KindSpec(kind=type, title="Ledger", description="A toy owned kind.")
 
 
 class _Counted:
@@ -1384,3 +1400,333 @@ def test_a_fisheye_read_sends_the_same_statements_for_one_neighbour_as_for_sixty
             f"\nfisheye of a 60-neighbour node: {gated:.2f} ms with the gate, "
             f"{bare:.2f} ms without, {_statements(core, large)} statements"
         )
+
+
+# ── comments: a get shows only the comments the gate admits (gr8888940) ─────
+
+
+def _commented(core: SimpleNamespace, kind: str) -> tuple[Any, list[Any]]:
+    """A record of kind with two comments, the newest carrying HIDDEN."""
+    record = core.content.put(kind, title=f"A {kind}", text=f"{kind} body")
+    comments = [
+        core.content.put(f"{kind}_comment", text=text, under=record.id)
+        for text in ("first remark", f"second {HIDDEN}")
+    ]
+    return record, comments
+
+
+def _ledger(core: SimpleNamespace) -> tuple[LedgerHandler, Any, list[Any]]:
+    """The reader's own ledger, with the reader's comment and someone else's."""
+    for type, code in (
+        (LedgerHandler.type, LedgerHandler.code),
+        (f"{LedgerHandler.type}_comment", "glc"),
+    ):
+        register_type(core.db, type=type, code=code)
+    door = LedgerHandler(core.pool, actor=ACTOR, viewer="reader")
+    book = core.content.put(
+        LedgerHandler.type, title="My ledger", text="ledger body", owner="reader"
+    )
+    comments = [
+        core.content.put(
+            f"{LedgerHandler.type}_comment", text=text, under=book.id, owner=owner
+        )
+        for text, owner in (("first remark", "reader"), (HIDDEN, "someone-else"))
+    ]
+    return door, book, comments
+
+
+@pytest.mark.parametrize("kind", ["gripe", "todo"])
+def test_a_reached_comment_is_judged_by_its_root(
+    core: SimpleNamespace, kind: str
+) -> None:
+    """A reached comment is judged by its thing, the record it hangs under: a
+    by-kind credential and one that names the record alone both admit every
+    comment; off the surface each answers with the kind's placeholder."""
+    door = core.handlers[kind]
+    record, comments = _commented(core, kind)
+
+    def verdicts() -> list[str | None]:
+        with door._request():
+            return gate.check_read(door._principal(), comments, door=door)
+
+    with gate.credential(lambda name, id: name == kind):
+        assert verdicts() == [None, None]
+    with gate.credential(lambda name, id: (name, id) == (kind, record.id)):
+        assert gate.readable(door._principal(), record, door=door)
+        assert verdicts() == [None, None]
+    with gate.credential(lambda name, id: name == kind and id != record.id):
+        assert verdicts() == [gate.HIDDEN, gate.HIDDEN]
+    with tick_context(TickContext(disabled_kinds=((kind, "not on this surface"),))):
+        assert verdicts() == [f"{kind} (not available on this surface)"] * 2
+
+
+COMMENT_VIEWS = [None, "full", "summary", "keywords", "fisheye"]
+
+
+@pytest.mark.parametrize("view", COMMENT_VIEWS)
+@pytest.mark.parametrize("kind", ["gripe", "todo"])
+def test_a_credential_naming_a_record_sees_its_comments(
+    core: SimpleNamespace, kind: str, view: str | None
+) -> None:
+    record, _ = _commented(core, kind)
+    with gate.credential(lambda name, id: (name, id) == (kind, record.id)):
+        body = core.handlers[kind].get(id=record.id, view=view).body
+    assert "first remark" in body and HIDDEN in body, body
+
+
+@pytest.mark.parametrize("view", COMMENT_VIEWS)
+def test_a_kind_off_the_surface_shows_neither_record_nor_comments(
+    core: SimpleNamespace, view: str | None
+) -> None:
+    record, _ = _commented(core, "gripe")
+    with tick_context(TickContext(disabled_kinds=(("gripe", "not on this surface"),))):
+        with pytest.raises(NotFound):
+            core.handlers["gripe"].get(id=record.id, view=view)
+
+
+@pytest.mark.parametrize("view", COMMENT_VIEWS)
+def test_the_owner_of_a_private_record_reads_every_comment_under_it(
+    core: SimpleNamespace, view: str | None
+) -> None:
+    """The thing is the root (core/0026): its owner reads what hangs under
+    it, whoever wrote the comment."""
+    door, book, comments = _ledger(core)
+    body = door.get(id=book.id, view=view).body
+    assert "first remark" in body and HIDDEN in body, body
+    with door._request():
+        assert gate.check_read(door._principal(), comments, door=door) == [None] * 2
+
+
+def test_a_comment_under_another_kind_is_judged_by_that_record(
+    core: SimpleNamespace,
+) -> None:
+    """A gripe comment hung under a memory is that memory's row (core/0026's
+    thing): a credential admitting the memory reads it, reached or named; one
+    admitting gripes, or one gripe, does not."""
+    door = core.handlers["gripe"]
+    issue = core.content.put("gripe", title="A gripe", text="gripe body")
+    note = core.content.put("memory", title="A note", text="note body")
+    stray = core.content.put("gripe_comment", text=HIDDEN, under=note.id)
+    for judge, seen in (
+        (lambda name, id: name == "gripe", gate.HIDDEN),
+        (lambda name, id: (name, id) == ("gripe", issue.id), gate.HIDDEN),
+        (lambda name, id: (name, id) == ("memory", note.id), None),
+    ):
+        with gate.credential(judge), door._request():
+            for asked in (False, True):
+                verdict = gate.check_read(
+                    door._principal(), [stray], door=door, asked=asked
+                )
+                assert verdict == [seen], (seen, asked)
+
+
+def test_a_door_names_no_comment_of_another_kind(core: SimpleNamespace) -> None:
+    """Door typing is a host rule the 0026 SQL does not model; it is
+    narrower than the SQL and stays: the todo door does not name a gripe's
+    comment, even for a caller who may read that gripe."""
+    _, comments = _commented(core, "gripe")
+    door = core.handlers["todo"]
+    with door._request():
+        assert (
+            gate.check_read(door._principal(), comments, door=door, asked=True)
+            == [gate.HIDDEN] * 2
+        )
+    with pytest.raises(NotFound):
+        door.get(id=comments[1].handle)
+
+
+@pytest.mark.parametrize("root_kind", ["memory", "todo"])
+@pytest.mark.parametrize("named", ["handle", "id"])
+def test_a_gripe_capability_cannot_name_a_comment_under_another_kind(
+    core: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    root_kind: str,
+    named: str,
+) -> None:
+    """The typed get of a misplaced comment is judged by its root, not by the
+    gripe door the capability opens."""
+    root = core.content.put(root_kind, title="Root", text="root body")
+    stray = core.content.put("gripe_comment", text=HIDDEN, under=root.id)
+    _capability(core, monkeypatch, "read:gripe")
+    body, failed = _tool("get", {"kind": "gripe", "id": getattr(stray, named)})
+    assert failed and HIDDEN not in body, body
+
+
+def test_a_comment_with_no_root_is_no_one_s_to_read(core: SimpleNamespace) -> None:
+    """A rootless comment is its own thing, of no served kind (core/0026)."""
+    door = core.handlers["gripe"]
+    orphan = core.content.put("gripe_comment", text=HIDDEN)
+    with door._request():
+        for asked in (False, True):
+            verdict = gate.check_read(
+                door._principal(), [orphan], door=door, asked=asked
+            )
+            assert verdict == [gate.HIDDEN], asked
+        assert door.record_type(orphan.id) is None
+    with pytest.raises(NotFound):
+        door.get(id=orphan.handle)
+
+
+def test_a_rootless_comment_of_an_unselected_kind_probes_as_an_absent_id(
+    core: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a copied database serving only memory, a rootless gripe_comment's
+    thing is itself, of no selected kind (core/0026): a bare-id probe of it
+    answers exactly as one of an id that does not exist."""
+    orphan = core.content.put("gripe_comment", text=HIDDEN)
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory")
+    door = core.handlers["memory"]
+    assert door.record_type(orphan.id) is None
+    absent, absent_failed = _call(core, "get", {"id": orphan.id + 10_000})
+    body, failed = _call(core, "get", {"id": orphan.id})
+    assert (body, failed) == (absent, absent_failed), body
+    assert failed and "gripe_comment" not in body and HIDDEN not in body, body
+
+
+def test_a_reached_comment_of_an_unselected_kind_is_judged_by_its_root(
+    core: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a copied database serving only memory, a gripe_comment reached under
+    an admitted memory is that memory's row (core/0026) and is shown; one
+    under a gripe, a kind not selected here, is not."""
+    note = core.content.put("memory", title="A note", text="note body")
+    issue = core.content.put("gripe", title="A gripe", text="gripe body")
+    under_note = core.content.put("gripe_comment", text="x", under=note.id)
+    under_issue = core.content.put("gripe_comment", text="y", under=issue.id)
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory")
+    door = core.handlers["memory"]
+    rows = [under_note, under_issue]
+    with door._request():
+        assert gate.check_read(door._principal(), rows, door=door) == [
+            None,
+            gate.HIDDEN,
+        ]
+    with gate.credential(lambda name, id: (name, id) == ("memory", note.id)):
+        with door._request():
+            assert gate.check_read(door._principal(), rows, door=door) == [
+                None,
+                gate.HIDDEN,
+            ]
+    with gate.credential(lambda name, id: name == "gripe"), door._request():
+        assert gate.check_read(door._principal(), rows, door=door) == [gate.HIDDEN] * 2
+
+
+#: A throwaway built-in kind declaring remark_comment; two of them clash.
+_REMARK = '''"""A throwaway kind whose comment type another kind also declares."""
+
+from precis.content.handler import ContentHandler
+from precis.protocol import KindSpec
+
+
+class RemarkHandler(ContentHandler):
+    """A kind the registry refuses for its shared comment type."""
+
+    type = "{kind}"
+    code = "{code}"
+    comment_type = "remark_comment"
+    spec = KindSpec(kind=type, title="Remark", description="A throwaway kind.")
+'''
+
+
+def test_a_comment_type_of_kinds_the_registry_refused_is_still_judged_by_its_root(
+    core: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two built-in kinds declaring remark_comment are both left out, and the
+    type stays a comment: on a copied database serving only memory, a
+    rootless one probes as an absent id, and one reached under an admitted
+    memory is that memory's row (core/0026)."""
+    register_type(core.db, type="remark_comment", code="rmc")
+    note = core.content.put("memory", title="A note", text="note body")
+    orphan = core.content.put("remark_comment", text=HIDDEN)
+    reached = core.content.put("remark_comment", text="x", under=note.id)
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory")
+    modules = {
+        "remark": _REMARK.format(kind="remark", code="zr"),
+        "remark_again": _REMARK.format(kind="remark_again", code="zs"),
+    }
+    with modules_on_path(kinds_package, tmp_path / "kinds", modules):
+        refused = {f"{registry.PACKAGE}.{name}" for name in modules}
+        assert refused <= set(registry.broken()), dict(registry.broken())
+        door = core.handlers["memory"]
+        assert door.record_type(orphan.id) is None
+        absent = _call(core, "get", {"id": orphan.id + 10_000})
+        probed = _call(core, "get", {"id": orphan.id})
+        assert probed == absent and probed[1], probed
+        assert "remark_comment" not in probed[0] and HIDDEN not in probed[0]
+        with door._request():
+            assert gate.check_read(door._principal(), [reached], door=door) == [None]
+            assert gate.check_read(door._principal(), [orphan], door=door) == [
+                gate.HIDDEN
+            ]
+        assert "remark_comment" in registry.comment_types()
+
+
+def test_an_owned_kind_s_comment_under_someone_else_s_record_cannot_be_named(
+    core: SimpleNamespace,
+) -> None:
+    door, _, _ = _ledger(core)
+    theirs = core.content.put(
+        LedgerHandler.type, title="Theirs", text="theirs", owner="someone-else"
+    )
+    for owner in ("reader", None):
+        planted = core.content.put(
+            f"{LedgerHandler.type}_comment", text=HIDDEN, under=theirs.id, owner=owner
+        )
+        with pytest.raises(NotFound):
+            door.get(id=planted.handle)
+        assert door.record_type(planted.id) is None
+
+
+@pytest.mark.parametrize("view", COMMENT_VIEWS)
+def test_an_ownerless_owned_record_shows_no_comments(
+    core: SimpleNamespace, view: str | None
+) -> None:
+    """An owner_private root with no owner fails closed on the comment path
+    (core/0026); the root itself keeps today's shared reading."""
+    door, _, _ = _ledger(core)
+    shared = core.content.put(LedgerHandler.type, title="Shared", text="shared body")
+    note = core.content.put(
+        f"{LedgerHandler.type}_comment", text=HIDDEN, under=shared.id, owner="reader"
+    )
+    with gate.credential(lambda name, id: (name, id) == (door.type, shared.id)):
+        body = door.get(id=shared.id, view=view).body
+        with door._request():
+            assert not gate.readable(door._principal(), note, door=door)
+    assert HIDDEN not in body, body
+
+
+def test_a_reader_slice_grant_reads_its_gripe_s_comments_and_no_others(
+    core: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from precis import slice_tokens
+
+    mine, _ = _commented(core, "gripe")
+    other = core.content.put("gripe", title="Other", text="other body")
+    foreign = core.content.put("gripe_comment", text="zebra-foreign", under=other.id)
+    stamp = {
+        slice_tokens.SCOPE_SLICE_ID: "td1j9",
+        slice_tokens.SCOPE_GRANT_SCOPE: "reader",
+        slice_tokens.SCOPE_GRANT_REFS: (mine.handle,),
+    }
+    monkeypatch.setattr(tools_core, "_get_runtime", lambda: core.runtime)
+    monkeypatch.setattr(tools_core, "_asgi_scope", lambda ctx: stamp)
+    body, failed = _tool("get", {"kind": "gripe", "id": mine.handle})
+    assert not failed and "first remark" in body and HIDDEN in body, body
+    for named in (foreign.handle, foreign.id):
+        body, failed = _tool("get", {"kind": "gripe", "id": named})
+        assert failed and "zebra-foreign" not in body, (named, body)
+
+
+def test_a_comment_named_by_id_needs_a_credential_for_its_kind(
+    core: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Judging a reached comment by its root opens no named read: the
+    transport still judges a get of the comment's own handle."""
+    _, comments = _commented(core, "gripe")
+    _capability(core, monkeypatch, "read:memory")
+    for payload in (
+        {"kind": "gripe", "id": comments[1].handle},
+        {"id": comments[1].handle},
+    ):
+        body, failed = _tool("get", payload)
+        assert failed and HIDDEN not in body, (payload, body)

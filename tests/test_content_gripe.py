@@ -537,8 +537,10 @@ def test_comment_previews_name_a_readable_full_piece(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     content = Mock(spec=Content)
-    piece = _row(3, "gripe_comment", text="x" * 401)
+    piece = _row(3, "gripe_comment", text="x" * 401, root=1, parent=1)
     content.find.return_value = [piece]
+    # The gate judges a comment by its root, read in one statement.
+    content.get.return_value = [_row(1)]
     handler = GripeHandler(Mock(), actor=ACTOR)
     monkeypatch.setattr(handler, "_content", lambda: content)
     preview = handler._comments(_row(1))

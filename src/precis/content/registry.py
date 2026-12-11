@@ -25,8 +25,11 @@ as the plugin handlers already are at boot.
 
 A built-in wins a clash with a plugin, and a plugin that fails to load is
 logged and skipped. A built-in module that cannot be read, and each of two
-built-ins that claim one kind or one code (no order between them could be
-right), is left out and named by :func:`broken`. The other kinds are not
+built-ins that claim one kind, one code or one comment type (no order
+between them could be right), is left out and named by :func:`broken`. A
+plugin whose comment type a kind already registered is refused, and the
+warning names both kinds: the gate judges a comment by its root through its
+type, so a type two kinds declare would name no one (gr8888940). The other kinds are not
 affected; the kind left out is unknown, so a switch that names it stops the
 boot, and a guard test fails while :func:`broken` is not empty.
 """
@@ -71,6 +74,8 @@ class KindEntry:
     #: ``(module, attribute path)``; :func:`handler_class` imports it on demand.
     #: For an entry point this is the path the entry point itself names.
     handler: tuple[str, str]
+    #: The record type of the kind's comments, or None; no two kinds share one.
+    comment_type: str | None = None
 
 
 def _assignment(statement: ast.stmt) -> tuple[str | None, ast.expr | None]:
@@ -211,12 +216,76 @@ def _imported(module: str) -> tuple[str, str, str]:
     return cls.__name__, cls.spec.kind, cls.code
 
 
+def _declared_comment_type(
+    source: str, name: str, depth: int = _DEPTH
+) -> tuple[bool, str | None]:
+    """``(settled, comment type)`` of class ``name``, read from source text.
+
+    Settled when the class body assigns ``comment_type`` a string or None,
+    or assigns nothing and has one base, followed by name as _descends
+    follows it, that settles it (ContentHandler's is None). Anything else (a
+    computed value, several bases, a base the source cannot name) is left
+    to the imported class.
+    """
+    if depth == 0:
+        return False, None
+    tree = ast.parse(source)
+    imported = {
+        alias.asname or alias.name: (node.module, alias.name)
+        for node in tree.body
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module
+        for alias in node.names
+    }
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef) or node.name != name:
+            continue
+        for statement in node.body:
+            target, value = _assignment(statement)
+            if target != "comment_type":
+                continue
+            if isinstance(value, ast.Constant) and (
+                value.value is None or isinstance(value.value, str)
+            ):
+                return True, value.value
+            return False, None
+        if len(node.bases) != 1 or not isinstance(node.bases[0], ast.Name):
+            return False, None
+        base = node.bases[0].id
+        origin = imported.get(base)
+        if origin == _BASE:
+            return True, None
+        if origin is None:
+            return (
+                _declared_comment_type(source, base, depth - 1)
+                if base != name
+                else (False, None)
+            )
+        text = _source(origin[0])
+        if not text:
+            return False, None
+        return _declared_comment_type(text, origin[1], depth - 1)
+    return False, None
+
+
 def _module_entry(module: str) -> KindEntry:
     """Read one built-in module, from its source when that settles it."""
     source = _source(module)
     declared = _declared(source) if source else None
     name, kind, code = declared if declared is not None else _imported(module)
-    return KindEntry(kind=kind, code=code, storage="core", handler=(module, name))
+    settled, comment_type = (
+        _declared_comment_type(source, name)
+        if source and declared is not None
+        else (False, None)
+    )
+    if not settled:
+        comment_type = getattr(importlib.import_module(module), name).comment_type
+    return KindEntry(
+        kind=kind,
+        code=code,
+        storage="core",
+        handler=(module, name),
+        comment_type=comment_type,
+    )
 
 
 def _plugin_entries() -> list[KindEntry]:
@@ -243,6 +312,7 @@ def _plugin_entries() -> list[KindEntry]:
                 code=cls.code,
                 storage="core",
                 handler=(point.module, point.attr),
+                comment_type=cls.comment_type,
             )
         except Exception as error:
             # Loading an entry point runs third-party code, which can raise
@@ -261,14 +331,17 @@ def _plugin_entries() -> list[KindEntry]:
 
 
 @cache
-def _scan() -> tuple[Mapping[str, KindEntry], Mapping[str, str]]:
-    """Read every kind once per process: the usable entries, and what is broken.
+def _scan() -> tuple[Mapping[str, KindEntry], Mapping[str, str], frozenset[str]]:
+    """Read every kind once per process: the usable entries, what is broken,
+    and every comment type a kind that was read declares.
 
-    One kind module that cannot be read, or two that claim one kind or one
-    code, must not take the other kinds down: nine lanes add modules here in
-    parallel. Such a module is left out and named in the second mapping, by
-    module, with the reason. Its kind is then unknown, so a switch that names
-    it stops the boot, and the guard test fails on the mapping.
+    One kind module that cannot be read, or two that claim one kind, one
+    code or one comment type, must not take the other kinds down: nine lanes
+    add modules here in parallel. Such a module is left out and named in the
+    second mapping, by module, with the reason. Its kind is then unknown, so
+    a switch that names it stops the boot, and the guard test fails on the
+    mapping. A comment type declared by a kind left out is still in the
+    third: rows of it are still judged by their root (gr8888940).
     """
     package = importlib.import_module(PACKAGE)
     read: list[KindEntry] = []
@@ -291,9 +364,15 @@ def _scan() -> tuple[Mapping[str, KindEntry], Mapping[str, str]]:
             )
     found: dict[str, KindEntry] = {}
     codes: dict[str, str] = {}
+    comments: dict[str, str] = {}
     for entry in read:
         same_kind = [e.handler[0] for e in read if e.kind == entry.kind]
         same_code = [e.kind for e in read if e.code == entry.code]
+        same_comment = [
+            e.kind
+            for e in read
+            if entry.comment_type is not None and e.comment_type == entry.comment_type
+        ]
         if len(same_kind) > 1:
             # No order between two claimants could be right: neither is used.
             reason = f"core kind {entry.kind!r} is claimed by both " + " and ".join(
@@ -304,15 +383,27 @@ def _scan() -> tuple[Mapping[str, KindEntry], Mapping[str, str]]:
                 f"code {entry.code!r} is claimed by both core kinds "
                 + " and ".join(repr(kind) for kind in same_code)
             )
+        elif len(same_comment) > 1:
+            # A comment is judged by its root through its type: a type two
+            # kinds declare would name no one (gr8888940).
+            reason = (
+                f"comment type {entry.comment_type!r} is claimed by both core kinds "
+                + " and ".join(repr(kind) for kind in same_comment)
+            )
         else:
             found[entry.kind] = entry
             codes[entry.code] = entry.kind
+            if entry.comment_type is not None:
+                comments[entry.comment_type] = entry.kind
             continue
         broken[entry.handler[0]] = reason
         _logger.error(
             "core kind module %s is not registered: %s", entry.handler[0], reason
         )
+    declared = {entry.comment_type for entry in read if entry.comment_type}
     for entry in _plugin_entries():
+        if entry.comment_type is not None:
+            declared.add(entry.comment_type)
         if entry.kind in found or entry.code in codes:
             _logger.warning(
                 "%s plugin %r skipped: kind or code %r is already taken",
@@ -321,11 +412,24 @@ def _scan() -> tuple[Mapping[str, KindEntry], Mapping[str, str]]:
                 entry.code,
             )
             continue
+        if entry.comment_type is not None and entry.comment_type in comments:
+            _logger.warning(
+                "%s plugin %r skipped: comment type %r is already claimed by "
+                "core kind %r",
+                GROUP,
+                entry.kind,
+                entry.comment_type,
+                comments[entry.comment_type],
+            )
+            continue
         found[entry.kind] = entry
         codes[entry.code] = entry.kind
+        if entry.comment_type is not None:
+            comments[entry.comment_type] = entry.kind
     return (
         MappingProxyType(dict(sorted(found.items()))),
         MappingProxyType(dict(sorted(broken.items()))),
+        frozenset(declared),
     )
 
 
@@ -337,6 +441,15 @@ def entries() -> Mapping[str, KindEntry]:
 def broken() -> Mapping[str, str]:
     """Built-in kind modules that are not registered, each with its reason."""
     return _scan()[1]
+
+
+def comment_types() -> frozenset[str]:
+    """Every comment type a kind declares, including a kind left out.
+
+    A kind refused for a clash still names its comment type here: the gate
+    judges a row of it by its root, never by its own row (gr8888940).
+    """
+    return _scan()[2]
 
 
 def handler_class(kind: str) -> type[ContentHandler]:
