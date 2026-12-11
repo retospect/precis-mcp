@@ -10,10 +10,10 @@ judged by `todo.guards.is_owner`, where unset and unknown names count as owner,
 minus slice principals. It is now `principal.holds_owner_authority()`
 (`src/precis/content/gate.py::principal`, `src/precis/principal.py::holds_owner_authority`):
 
-- A bound principal is the owner only when it is `install` (`src/precis/principal.py (module level)`, `::holds_owner_authority`).
+- A bound principal is the owner only when it is `install` (`src/precis/principal.py::OWNER_PRINCIPALS`, `::holds_owner_authority`).
 - A served MCP request that bound nothing is never the owner, and that includes stdio (`src/precis/principal.py::holds_owner_authority`).
 - A caller with no request is the owner only when every source it declares is `cli` or `user`
-  (`src/precis/principal.py (module level)`, `::holds_owner_authority`). Its sources are the job's `PRECIS_CURRENT_SOURCE` and then the
+  (`src/precis/principal.py::LOCAL_OWNER_SOURCES`, `::holds_owner_authority`). Its sources are the job's `PRECIS_CURRENT_SOURCE` and then the
   process's `PRECIS_SOURCE` (`src/precis/principal.py::local_sources`).
 
 ## Where owner is asked for: two rules, nothing else
@@ -36,7 +36,7 @@ The legacy `todo.guards.is_owner` (`src/precis/todo/guards.py::is_owner`) is unc
 calls it (grep of `src/precis/content`, `todocore`, `runtime`, `tools`).
 
 Workers that claim or lift halts do so on `Content` directly, which bypasses `gate.check_write`:
-- `src/precis/todocore/gripe_claim.py (module level)`
+- `src/precis/todocore/gripe_claim.py::HOLDER`
 - `src/precis/workers/halt_policy.py::_remove_tick_halts`
 - `src/precis/workers/halt_recovery.py::_tags`
 
@@ -45,7 +45,7 @@ Workers that claim or lift halts do so on `Content` directly, which bypasses `ga
 **None of the ledger's write classes since 6 Dec 12:00Z.** The reasons:
 
 1. **The ledger's `source` is not the gate's caller.** `tool_calls.source` is the producing job
-   (`PRECIS_CURRENT_SOURCE`; `src/precis/tool_ledger.py (module level)`, `src/precis/agentlog.py::current_source_from_env`). An empty source means no
+   (`PRECIS_CURRENT_SOURCE`; `src/precis/tool_ledger.py` (module docstring), `src/precis/agentlog.py::current_source_from_env`). An empty source means no
    job, not "no declared identity".
 2. **Profile `dispatch` with an empty source is the HTTP server reached with a bearer.** That covers
    coordinator sessions' connector (`.mcp.json`: `Authorization: Bearer ${PRECIS_MCP_TOKEN}`) and the
@@ -82,7 +82,7 @@ These are deliberate (COORD decision (i)). They are not regressions to fix in th
     (`_subtree_rows`, `src/precis_web/routes/todo.py::_subtree_rows`; `_halt_tags_for`, `::_halt_tags_for`), so a halt set on the new layout
     since the copy is invisible to it.
   - For a todo without a workspace it fails earlier, on a write to the frozen refs table
-    (`store.update_ref`, `src/precis_web/routes/todo.py::start_task`; the frozen tables raise on write, `src/precis/alerts.py (module level)`).
+    (`store.update_ref`, `src/precis_web/routes/todo.py::start_task`; the frozen tables raise on write, `src/precis/alerts.py` (module comment above the legacy writers)).
     (From the code and a comment, not run.)
   - Making the button work is the web lane's part 2 (the todo pages read and write the new layout or are
     refused). After that, the owner flag decides.
@@ -99,7 +99,7 @@ These are deliberate (COORD decision (i)). They are not regressions to fix in th
 ## What the owner does instead
 
 Lift a halt, or take over a claim, through the install bearer (a coordinator session's connector or
-`mcpcall.sh`), or through the host CLI (`precis tools`, which declares `cli`; `src/precis/cli/main.py` (module level, `OPERATOR_COMMANDS`) and `src/precis/cli/main.py::declare_operator_source`).
+`mcpcall.sh`), or through the host CLI (`precis tools`, which declares `cli`; `src/precis/cli/main.py::OPERATOR_COMMANDS` and `src/precis/cli/main.py::declare_operator_source`).
 Do not use prod-precis, because its job source makes it a non-owner.
 
 A web user who is a declared owner is the owner-flag design (a coordinator design note, not in this repository). It is waiting
@@ -123,11 +123,11 @@ Stdio launchers, each pinned to a declared non-owner source (`tests/test_stdio_l
 - `deploy/roles/precis_web/templates/chat_mcp.json.j2` declares `web-chat`.
 - `deploy/roles/asa_bot/templates/claude_mcp.json.j2` declares `claude-turn`.
 - `docker/agent-mcp.json` has no env block; the container env sets `agent-container`
-  (`src/precis/workers/executors/agent_container.py (module level)`, `::container_env`), and an overlay cannot replace it (`::container_env`; test `::_container_bin`).
+  (`src/precis/workers/executors/agent_container.py::AGENT_CONTAINER_SOURCE`, `::container_env`), and an overlay cannot replace it (`::container_env`; test `tests/test_stdio_launch_sources.py::test_the_container_server_takes_a_pinned_non_owner_source`).
 - The asa `precis_client` spawn declares `asa_bot` (`src/asa_bot/precis_client.py::PrecisClient._spawn`).
 - The asa read-only bridge declares its `call_source` (`src/asa_bot/bridge_policy.py::write_read_config`).
 
-The census test (`::write_read_config`) fails on any new `serve` launch file that it does not cover.
+The census test (`tests/test_stdio_launch_sources.py::test_every_launch_file_that_runs_precis_serve_is_covered`) fails on any new `serve` launch file that it does not cover.
 
 ## Agent containers (`PRECIS_SOURCE=agent-container`)
 
@@ -153,10 +153,10 @@ twin never containerizes (`src/precis/utils/claude_agent.py::call_claude_agent_a
 - The baked `precis serve` (`docker/agent-mcp.json`) serves the four tools under the process's
   `PRECIS_MCP_PROFILE`.
 - A `write:none` envelope denies every write verb (`src/precis/workers/envelope.py::denied_verbs`, pinned at
-  `src/precis/workers/executors/agent_container.py::container_env`) and runs as DB role `agent_ro` (`src/precis/workers/envelope.py::db_role`, pinned at `src/precis/workers/envelope.py (module level)`,
-  enforced per transaction at `src/precis/workers/envelope.py (module level)`). Writes are refused by Postgres.
+  `src/precis/workers/executors/agent_container.py::container_env`) and runs as DB role `agent_ro` (`src/precis/workers/envelope.py::db_role`, pinned at `src/precis/workers/executors/agent_container.py::container_env` (`PRECIS_MCP_DB_ROLE`),
+  enforced per transaction at `src/precis/workers/executors/agent_container.py::container_env` (`PRECIS_MCP_DB_ROLE_ENFORCE`)). Writes are refused by Postgres.
 - Other envelopes run as `agent_rw`, with `delete` denied for `write:scoped`.
-- Run-context keys that cross into the container: `src/precis/workers/executors/agent_container.py (module level)`.
+- Run-context keys that cross into the container: `src/precis/workers/executors/agent_container.py::RUN_CONTEXT_ENV_KEYS`.
 
 **What the gate judges differently.** Nothing at the gate. A stdio-served call is not the owner whatever
 its source (`src/precis/principal.py::holds_owner_authority`). The variable changes two other things:
