@@ -76,7 +76,16 @@ These are deliberate (COORD decision (i)). They are not regressions to fix in th
   source either. Before the lane the web was the owner through `is_owner("web:owner")`.
   - ▶ START (`precis_web/routes/todo.py:1942-1947`) removes `halt`/`halt:*` through the todo door.
   - On the copied-database layout production serves, todo is a core door, so after the deploy
-    `OwnerLifts` (`gate.py:822`) refuses it.
+    `OwnerLifts` (`gate.py:822`) refuses it for a signed-in web user, who is not the owner without the
+    owner flag.
+  - The button CHOOSES the subtree and the halts to remove from the frozen copy
+    (`_subtree_rows`, `routes/todo.py:699`; `_halt_tags_for`, `:736`), so a halt set on the new layout
+    since the copy is invisible to it.
+  - For a todo without a workspace it fails earlier, on a write to the frozen refs table
+    (`store.update_ref`, `routes/todo.py:1927`; the frozen tables raise on write, `alerts.py:143`).
+    (From the code and a comment, not run.)
+  - Making the button work is the web lane's part 2 (the todo pages read and write the new layout or are
+    refused). After that, the owner flag decides.
 - **(b) OAuth, personal and capability tokens, and prod-precis, can no longer take over a claim or lift a halt.**
   - `oauth:` (`tools/core.py:1235-1237`), `personal:` (`:1252-1254`) and `cap:` (`:1255-1257`) are bound
     principals outside `OWNER_PRINCIPALS`.
