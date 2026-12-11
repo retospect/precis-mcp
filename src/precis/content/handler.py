@@ -117,6 +117,93 @@ class ConnectionSource(Protocol):
     def connection(self) -> AbstractContextManager[Connection[Any]]: ...
 
 
+@contextmanager
+def _request_session(
+    pool: ConnectionSource,
+    *,
+    actor: str | Callable[[], str],
+    viewer: str | Callable[[], str | None] | None = None,
+    groups: Sequence[int] | Callable[[], Sequence[int] | None] | None = None,
+    system: bool = False,
+) -> Iterator[tuple[Content, gate.Principal, Connection[Any]]]:
+    """Bind Content within one borrowed connection's transaction and map errors."""
+    try:
+        # A reader resolver can borrow from this same pool to map an
+        # account. Resolve first so a one-connection pool cannot deadlock.
+        resolved_actor = actor() if callable(actor) else actor
+        resolved_viewer = viewer() if callable(viewer) else viewer
+        resolved_groups = groups() if callable(groups) else groups
+        # Before a connection is borrowed: a scoped request that bound no
+        # credential is refused here and reads nothing.
+        who = gate.principal(viewer=resolved_viewer, system=system)
+        with pool.connection() as connection, connection.transaction():
+            content = api.bind(
+                connection,
+                actor=resolved_actor,
+                viewer=resolved_viewer,
+                groups=resolved_groups,
+            )
+            yield content, who, connection
+    except ContentConflict as error:
+        raise Conflict(
+            "expect is stale; the record changed",
+            next=f"get {error.current.handle} view=meta, merge and retry with its hash",
+        ) from error
+    except EmbedFailed as error:
+        raise Upstream(
+            "Embedding failed; nothing was stored",
+            next="retry when the embedder answers",
+        ) from error
+    except PermissionError as error:
+        raise Denied(
+            str(error), next="choose a record readable by this viewer"
+        ) from error
+    except BadInput:
+        raise
+    except (
+        psycopg.IntegrityError,
+        psycopg.errors.InvalidParameterValue,
+        psycopg.errors.RaiseException,
+    ) as error:
+        raise BadInput(
+            error.diag.message_primary or "Invalid content arguments",
+            next="correct the arguments and retry",
+        ) from error
+    except ValueError as error:
+        raise BadInput(str(error), next="correct the arguments and retry") from error
+    except (psycopg.Error, RuntimeError, OSError) as error:
+        raise Upstream(
+            "Content operation failed",
+            next="retry after the content backend recovers",
+        ) from error
+
+
+def probe_record_type(
+    pool: ConnectionSource,
+    id: int | str,
+    *,
+    actor: str | Callable[[], str],
+    viewer: str | Callable[[], str | None] | None = None,
+    groups: Sequence[int] | Callable[[], Sequence[int] | None] | None = None,
+) -> str | None:
+    """Probe a bare id without a kind door, preserving piece-root checks.
+
+    Used when a copied database has no enabled core kind handler to borrow.
+    Reads the record without following replacements or marking attention,
+    then asks ``gate.nameable`` with ``door=None`` and the open ``Content``
+    so piece-root visibility is checked on the same connection.
+    """
+    with _request_session(pool, actor=actor, viewer=viewer, groups=groups) as (
+        content,
+        who,
+        _,
+    ):
+        rows = content.get(id, view="keywords", follow=False, mark=None)
+        if rows and gate.nameable(who, rows[0], door=None, content=content):
+            return str(rows[0].type)
+        return None
+
+
 def derive_title(text: str, *, max_len: int = 80) -> str:
     """Use the first nonempty stripped line, truncating with an ellipsis."""
     first = next((line.strip() for line in text.splitlines() if line.strip()), "")
@@ -311,66 +398,22 @@ class ContentHandler(Handler):
         if active is not None:
             yield active
             return
-        try:
-            # A reader resolver can borrow from this same pool to map an
-            # account. Resolve first so a one-connection pool cannot deadlock.
-            if actor is None:
-                actor = self._actor() if callable(self._actor) else self._actor
-            viewer = self._viewer() if callable(self._viewer) else self._viewer
-            groups = self._groups() if callable(self._groups) else self._groups
-            # Before a connection is borrowed: a scoped request that bound no
-            # credential is refused here and reads nothing.
-            who = gate.principal(viewer=viewer, system=self._system)
-            with self._pool.connection() as connection, connection.transaction():
-                content = api.bind(
-                    connection,
-                    actor=actor,
-                    viewer=viewer,
-                    groups=groups,
-                )
-                token = self._bound.set(content)
-                bound_who = self._who.set(who)
-                bound_connection = self._connection.set(connection)
-                try:
-                    yield content
-                finally:
-                    self._connection.reset(bound_connection)
-                    self._who.reset(bound_who)
-                    self._bound.reset(token)
-        except ContentConflict as error:
-            raise Conflict(
-                "expect is stale; the record changed",
-                next=f"get {error.current.handle} view=meta, merge and retry with its hash",
-            ) from error
-        except EmbedFailed as error:
-            raise Upstream(
-                "Embedding failed; nothing was stored",
-                next="retry when the embedder answers",
-            ) from error
-        except PermissionError as error:
-            raise Denied(
-                str(error), next="choose a record readable by this viewer"
-            ) from error
-        except BadInput:
-            raise
-        except (
-            psycopg.IntegrityError,
-            psycopg.errors.InvalidParameterValue,
-            psycopg.errors.RaiseException,
-        ) as error:
-            raise BadInput(
-                error.diag.message_primary or "Invalid content arguments",
-                next="correct the arguments and retry",
-            ) from error
-        except ValueError as error:
-            raise BadInput(
-                str(error), next="correct the arguments and retry"
-            ) from error
-        except (psycopg.Error, RuntimeError, OSError) as error:
-            raise Upstream(
-                "Content operation failed",
-                next="retry after the content backend recovers",
-            ) from error
+        with _request_session(
+            self._pool,
+            actor=self._actor if actor is None else actor,
+            viewer=self._viewer,
+            groups=self._groups,
+            system=self._system,
+        ) as (content, who, connection):
+            token = self._bound.set(content)
+            bound_who = self._who.set(who)
+            bound_connection = self._connection.set(connection)
+            try:
+                yield content
+            finally:
+                self._connection.reset(bound_connection)
+                self._who.reset(bound_who)
+                self._bound.reset(token)
 
     def _content(self) -> Content:
         content = self._bound.get()
@@ -385,7 +428,9 @@ class ContentHandler(Handler):
         """
         with self._request() as content:
             rows = content.get(id, view="keywords", follow=False, mark=None)
-            if rows and gate.nameable(self._principal(), rows[0], door=self):
+            if rows and gate.nameable(
+                self._principal(), rows[0], door=self, content=content
+            ):
                 return str(rows[0].type)
             return None
 

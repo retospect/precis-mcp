@@ -2437,7 +2437,7 @@ class DispatchMixin(RuntimeShape):
                 and not isinstance(raw_id, bool)
                 and core_kind_for(None, raw_id) is None
             ):
-                from precis.content.handler import ContentHandler
+                from precis.content.handler import probe_record_type
 
                 parsed = (
                     handle_registry.parse(raw_id) if isinstance(raw_id, str) else None
@@ -2457,10 +2457,13 @@ class DispatchMixin(RuntimeShape):
                     ),
                     None,
                 )
-                probe = handler or ContentHandler(
-                    self.hub.live_store.pool, actor=request_actor
+                found = (
+                    handler.record_type(raw_id)
+                    if handler is not None
+                    else probe_record_type(
+                        self.hub.live_store.pool, raw_id, actor=request_actor
+                    )
                 )
-                found = probe.record_type(raw_id)
                 if found is not None and core_kind_for(found):
                     return {**args, "kind": found}
                 raise Unsupported(

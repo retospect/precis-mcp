@@ -1,7 +1,7 @@
 """One gate pipeline for the doors of the kinds stored through Content.
 
-The doors hold no check of their own. The runtime and every door of
-ContentHandler ask this module, in this order:
+The doors hold no check of their own. The runtime and every door (``Door``)
+ask this module, in this order:
 
     route             which dispatcher owns the call
     read_only_refusal what a run that may not write still writes
@@ -56,15 +56,12 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import Any, NamedTuple, Protocol, runtime_checkable
 
 from mcp_dispatch_pg import Content, Record
 
 from precis.errors import BadInput, Denied, PrecisError
 from precis.mcpd.verbcall import render_verb
-
-if TYPE_CHECKING:
-    from precis.content.handler import ContentHandler
 
 #: May the request's credential read this record by its own get?
 Credential = Callable[[str, int], bool]
@@ -172,12 +169,66 @@ def route(args: Mapping[str, Any]) -> tuple[str | None, str | None]:
     return None, api.core_kind_for(args.get("kind"), args.get("id"))
 
 
-def _own_types(cls: type[ContentHandler]) -> tuple[str, ...]:
+@runtime_checkable
+class DoorKind(Protocol):
+    """Read-only kind declarations read off a door class or door instance.
+
+    Declared as read-only properties so concrete ``ContentHandler`` subclasses
+    that narrow ``comment_type`` (``str``), ``read_only_put``
+    (``ReadOnlyPut``), or ``tag_rules`` (a concrete tuple) satisfy the
+    protocol covariantly, both as class objects and as instances.
+    """
+
+    @property
+    def type(self) -> str: ...
+
+    @property
+    def comment_type(self) -> str | None: ...
+
+    @property
+    def owner_private(self) -> bool: ...
+
+    @property
+    def tag_rules(self) -> tuple[TagRule, ...]: ...
+
+    @property
+    def read_only_put(self) -> ReadOnlyPut | None: ...
+
+    def kept_types(self) -> tuple[str, ...]: ...
+
+
+@runtime_checkable
+class Door(DoorKind, Protocol):
+    """Structural contract for any door passed into the content gate.
+
+    Every attribute and method the gate reads off a door (instance or class),
+    derived from the call sites in this module:
+
+    * ``type`` — ``_own_types``, ``_judge_pieces``, ``_judge_comments``,
+      ``check_read``, ``nameable``, ``read_only_put_of``, ``_read_only_grant``,
+      ``ResolvedBeforeClosing``, ``ClaimIsALease``.
+    * ``comment_type`` — ``_own_types``, ``_comment_types``, ``check_read``,
+      ``_read_only_grant``, ``ResolvedBeforeClosing._newest_resolves``.
+    * ``owner_private`` — ``_judge_pieces``, ``_judge_comments``,
+      ``check_read``, ``nameable``.
+    * ``tag_rules`` — ``check_write``.
+    * ``read_only_put`` — ``read_only_put_of``, ``_read_only_grant``.
+    * ``kept_types()`` — ``_claims``, ``_judge_pieces``, ``nameable``.
+    * ``_content()`` — ``check_read``, ``nameable``.
+    * ``_advisory_lock()`` — ``_read_only_grant``.
+    """
+
+    def _content(self) -> Content: ...
+
+    def _advisory_lock(self, key: str) -> None: ...
+
+
+def _own_types(cls: DoorKind) -> tuple[str, ...]:
     """The record types only this kind keeps: its own type and its comment type."""
     return tuple(t for t in (cls.type, cls.comment_type) if t is not None)
 
 
-def _claims() -> tuple[dict[str, type[ContentHandler]], frozenset[str]]:
+def _claims() -> tuple[dict[str, DoorKind], frozenset[str]]:
     """The exclusive types served on this layout, and the types no one owns alone.
 
     Exclusive: a kind's own type and its comment type. A piece type (a type a
@@ -198,7 +249,7 @@ def _claims() -> tuple[dict[str, type[ContentHandler]], frozenset[str]]:
     import precis.content as api
     from precis.content import registry
 
-    owners: dict[str, set[type[ContentHandler]]] = {}
+    owners: dict[str, set[DoorKind]] = {}
     pieces: set[str] = set()
     for kind in sorted(api.core_kinds() or registry.entries()):
         cls = registry.handler_class(kind)
@@ -215,7 +266,7 @@ def _claims() -> tuple[dict[str, type[ContentHandler]], frozenset[str]]:
     return exclusive, ambiguous
 
 
-def _declared() -> dict[str, type[ContentHandler]]:
+def _declared() -> dict[str, DoorKind]:
     """Each exclusive record type served on this layout, and the kind that serves it.
 
     Without a selection every declared kind counts: no door runs on a
@@ -224,7 +275,7 @@ def _declared() -> dict[str, type[ContentHandler]]:
     return _claims()[0]
 
 
-def _comment_types(door: ContentHandler | None) -> frozenset[str]:
+def _comment_types(door: Door | None) -> frozenset[str]:
     """Every registered kind's comment type, whatever this layout selected.
 
     A comment is judged by its root (core/0026), and the root's kind need not
@@ -243,13 +294,13 @@ def _comment_types(door: ContentHandler | None) -> frozenset[str]:
     return frozenset(found)
 
 
-def _served(door: ContentHandler | None) -> dict[str, type[ContentHandler]]:
+def _served(door: Door | None) -> dict[str, DoorKind]:
     """The exclusive types, with the door's own when they are not ambiguous."""
     served, ambiguous = _claims()
     if door is not None:
-        for kept in _own_types(type(door)):
+        for kept in _own_types(door):
             if kept not in ambiguous:
-                served.setdefault(kept, type(door))
+                served.setdefault(kept, door)
     return served
 
 
@@ -275,10 +326,10 @@ def _roots(content: Content | None, rows: Sequence[Any]) -> dict[int, Record]:
 def _judge_pieces(
     who: Principal,
     rows: Sequence[Any],
-    served: Mapping[str, type[ContentHandler]],
+    served: Mapping[str, DoorKind],
     content: Content | None,
     *,
-    only: type[ContentHandler] | None = None,
+    only: DoorKind | None = None,
 ) -> list[str | None]:
     """A piece's verdict is its root's: one read of every root, failing closed.
 
@@ -321,7 +372,7 @@ def _judge_pieces(
 def _judge_comments(
     who: Principal,
     rows: Sequence[Any],
-    served: Mapping[str, type[ContentHandler]],
+    served: Mapping[str, DoorKind],
     content: Content | None,
 ) -> list[str | None]:
     """A comment's verdict is its thing's, the record it hangs under, of any kind.
@@ -363,7 +414,7 @@ def check_read(
     who: Principal,
     records: Sequence[Record],
     *,
-    door: ContentHandler,
+    door: Door,
     asked: bool = False,
 ) -> list[str | None]:
     """For each record, None when the caller may read it, else its placeholder.
@@ -401,7 +452,7 @@ def check_read(
         elif asked:
             verdicts[index] = (
                 HIDDEN
-                if row.type not in _own_types(type(door))
+                if row.type not in _own_types(door)
                 or not _mine(who, row, door.owner_private)
                 else gone
                 if door.type in who.disabled
@@ -419,7 +470,7 @@ def check_read(
             [records[index] for index in pieces],
             served,
             door._content(),
-            only=type(door) if asked else None,
+            only=door if asked else None,
         )
         for index, verdict in zip(pieces, judged, strict=True):
             verdicts[index] = verdict
@@ -433,39 +484,51 @@ def check_read(
 
 
 def readable(
-    who: Principal, record: Record, *, door: ContentHandler, asked: bool = False
+    who: Principal, record: Record, *, door: Door, asked: bool = False
 ) -> bool:
     """Whether one record may be used and named; see check_read."""
     return check_read(who, [record], door=door, asked=asked)[0] is None
 
 
 def nameable(
-    who: Principal, record: Any, *, door: ContentHandler | None = None
+    who: Principal,
+    record: Any,
+    *,
+    door: Door | None = None,
+    content: Content | None = None,
 ) -> bool:
     """Whether a bare-id probe may say what type a record is.
 
     A kind that is not served here keeps its typed refusal for a caller whose
     credential covers that kind. Anyone else learns nothing about the record.
     A record of a type some served kind (or the probing door) keeps as a
-    piece, or of an ambiguous type, is judged by its root, read through the
-    door's open request; it answers nothing when no served kind owns it. A
-    comment, of any registered kind's comment type, is judged by its root as
-    check_read judges it, before the fallback to the row's own type.
+    piece, or of an ambiguous type, is judged by its root, read through
+    ``content`` or the door's open request; it answers nothing when no served
+    kind owns it. A comment, of any registered kind's comment type, is judged
+    by its root as check_read judges it (using the same open Content), before
+    the fallback to the row's own type.
     """
-    # The runtime probes with a bare ContentHandler, which is no kind.
-    kept = door if getattr(door, "type", None) is not None else None
-    served = _served(kept)
+    served = _served(door)
     kind = served.get(record.type)
-    if record.type in _comment_types(kept):
-        content = door._content() if door is not None else None
-        return _judge_comments(who, [record], served, content)[0] is None
-    keepers = {*served.values(), *([type(kept)] if kept is not None else [])}
+
+    def _open_content() -> Content | None:
+        return (
+            content
+            if content is not None
+            else (door._content() if door is not None else None)
+        )
+
+    if record.type in _comment_types(door):
+        return _judge_comments(who, [record], served, _open_content())[0] is None
+    keepers: tuple[DoorKind, ...] = (
+        *served.values(),
+        *([door] if door is not None else []),
+    )
     if kind is None and (
         record.type in _claims()[1]
         or any(record.type in cls.kept_types() for cls in keepers)
     ):
-        content = door._content() if door is not None else None
-        return _judge_pieces(who, [record], served, content)[0] is None
+        return _judge_pieces(who, [record], served, _open_content())[0] is None
     name = kind.type if kind is not None else record.type
     return (
         name not in who.disabled
@@ -662,7 +725,7 @@ class Granted(NamedTuple):
     piece: tuple[str, ...] = ()
 
 
-def _read_only_grant(write: Write, door: ContentHandler, content: Content) -> Granted:
+def _read_only_grant(write: Write, door: Door, content: Content) -> Granted:
     refusal = read_only_refusal(write.verb, door.type, door.read_only_put, write.args)
     if refusal is not None:
         raise refusal
@@ -739,11 +802,11 @@ class Write:
 
 
 #: A kind's guard on a tag change; it raises to refuse.
-TagRule = Callable[[Principal, Content, Write, "ContentHandler"], None]
+TagRule = Callable[[Principal, Content, Write, Door], None]
 
 
 def check_write(
-    who: Principal, write: Write, *, door: ContentHandler, content: Content
+    who: Principal, write: Write, *, door: Door, content: Content
 ) -> Granted:
     """Refuse a write, or return the tags it stores.
 
@@ -788,9 +851,7 @@ class ResolvedBeforeClosing:
     terminal: tuple[str, ...]
     prefix: str = "resolved:"
 
-    def _newest_resolves(
-        self, content: Content, door: ContentHandler, subject: Record
-    ) -> bool:
+    def _newest_resolves(self, content: Content, door: Door, subject: Record) -> bool:
         rows = content.find(
             types=door.comment_type, under=subject.id, order="created", limit=5
         )
@@ -803,7 +864,7 @@ class ResolvedBeforeClosing:
         return False
 
     def __call__(
-        self, who: Principal, content: Content, write: Write, door: ContentHandler
+        self, who: Principal, content: Content, write: Write, door: Door
     ) -> None:
         closing = [
             name
@@ -869,7 +930,7 @@ class ClaimIsALease:
     ttl_hours: int = 4
 
     def __call__(
-        self, who: Principal, content: Content, write: Write, door: ContentHandler
+        self, who: Principal, content: Content, write: Write, door: Door
     ) -> None:
         prefix = f"{self.namespace}:"
         claims = list(dict.fromkeys(n for n in write.add if n.startswith(prefix)))
@@ -908,7 +969,7 @@ class OwnerLifts:
     name: str = "halt"
 
     def __call__(
-        self, who: Principal, content: Content, write: Write, door: ContentHandler
+        self, who: Principal, content: Content, write: Write, door: Door
     ) -> None:
         if who.owner:
             return

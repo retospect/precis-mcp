@@ -61,7 +61,7 @@ from contextlib import contextmanager
 from dataclasses import replace as _dc_replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import Any, ClassVar
 from urllib.parse import parse_qsl, urlencode
 
 from mcp_dispatch_pg import Content, Record
@@ -170,9 +170,6 @@ from precis.workers.executors._common import (
 from precis.workers.job_describe import job_row_sentence
 from precis.workers.job_types import get_job_type, known_job_types
 from precis.workers.wake_runner import _requeue
-
-if TYPE_CHECKING:
-    from precis.content.handler import ContentHandler
 
 #: Inverse of ``_BASE_CLASS_RANK`` — base-class rank -> class name, for
 #: the ``queue:`` hint's per-class readout (slice 6, D6) — plus the
@@ -1406,14 +1403,11 @@ class _JobDoor:
         """Nothing to lock: only a read-only filing channel takes a count."""
 
 
-#: The gate types its door as ContentHandler but reads only the attributes
-#: _JobDoor declares (type, comment_type, owner_private, tag_rules,
-#: read_only_put, kept_types, _content, _advisory_lock; and the class, in
-#: check_read). The cast stands until the gate types a door by those
-#: attributes (a Door protocol): that is a gate change, outside this kind.
-#: This instance carries the declarations only; a judgment that may read
-#: reached records goes through JobHandler._door(conn).
-_JOB_DOOR = cast("ContentHandler", _JobDoor())
+#: _JobDoor structurally satisfies ``gate.Door`` (type, comment_type,
+#: owner_private, tag_rules, read_only_put, kept_types, _content,
+#: _advisory_lock). This instance carries the declarations only; a judgment
+#: that may read reached records goes through JobHandler._door(conn).
+_JOB_DOOR: gate.Door = _JobDoor()
 
 
 class JobHandler(NumericRefHandler):
@@ -5553,7 +5547,7 @@ class JobHandler(NumericRefHandler):
         return gate.principal(viewer=content_viewer(self.store))
 
     @staticmethod
-    def _door(conn: Connection) -> ContentHandler:
+    def _door(conn: Connection) -> gate.Door:
         """The job door for one judgment on ``conn``.
 
         Its _content() is the Content this call's writes go through: bound
@@ -5564,7 +5558,7 @@ class JobHandler(NumericRefHandler):
         """
         from precis.runtime.dispatch import request_actor
 
-        return cast("ContentHandler", _JobDoor(bind(conn, actor=request_actor())))
+        return _JobDoor(bind(conn, actor=request_actor()))
 
     def _reached(
         self, conn: Connection, handle: int | str, who: gate.Principal
