@@ -197,7 +197,8 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from collections.abc import Collection
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -637,7 +638,26 @@ def _sha_on_main(store: Store, sha: str) -> bool | None:
     return True if _rescue._sha_on_main(sha, fetch=False) else None
 
 
-def resolve_moot_gripes(store: Store) -> list[dict[str, Any]]:
+def _sha_on_main_cached(sha: str) -> bool | None:
+    """Read-only ancestry check for preview mode: consults only the in-process
+    GitHub ancestor cache and the local repo's ``origin/main`` (no fetch, no
+    HTTP, and no ``external_rate_limits`` token update)."""
+    from precis.plans import gates as _gates
+
+    verdict = _gates._ANCESTOR_CACHE.get((sha, "main"))
+    if verdict is not None:
+        return verdict
+    from precis.workers import factory_rescue as _rescue
+
+    return True if _rescue._sha_on_main(sha, fetch=False) else None
+
+
+def resolve_moot_gripes(
+    store: Store,
+    *,
+    dry_run: bool = False,
+    unverified: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """Resolve the gripes a dispatched chain already found fixed (gr759153).
 
     A CI-signature gripe (:data:`CI_SIGNATURE_TAGS`) in a dispatchable status
@@ -654,10 +674,12 @@ def resolve_moot_gripes(store: Store) -> list[dict[str, Any]]:
     tagged ``hold:no-autoclose`` is left alone — the candidate read still
     keeps it out of dispatch. A sha neither GitHub nor the local repo
     answered for stamps :data:`MOOT_RECHECK_META` an hour out, and the
-    sweep skips the gripe until then. Any other gripe is never read
-    here: ancestry alone may close only a CI signature. One gripe's
-    failure never stops the pass. Returns ``{gripe, sha}`` per resolved
-    gripe."""
+    sweep skips the gripe until then. In ``dry_run=True`` mode only cached or
+    local ancestry evidence is consulted (never GitHub / ``with_backoff``),
+    and gripes needing a live lookup are appended to ``unverified`` if given.
+    Any other gripe is never read here: ancestry alone may close only a CI
+    signature. One gripe's failure never stops the pass. Returns ``{gripe,
+    sha}`` per resolved gripe."""
     from precis.workers.job_types import land_slice as _ls
 
     with store.pool.connection() as conn:
@@ -681,8 +703,12 @@ def resolve_moot_gripes(store: Store) -> list[dict[str, Any]]:
             continue
         sha = m.group(1).lower()
         try:
-            verdict = _sha_on_main(store, sha)
+            verdict = _sha_on_main_cached(sha) if dry_run else _sha_on_main(store, sha)
             if verdict is None:
+                if dry_run:
+                    if unverified is not None:
+                        unverified.append({"gripe": gid, "sha": sha[:9]})
+                    continue
                 until = datetime.now(UTC) + timedelta(hours=_MOOT_RECHECK_HOURS)
                 if _stamp_gripe_if_moot(
                     store,
@@ -709,6 +735,9 @@ def resolve_moot_gripes(store: Store) -> list[dict[str, Any]]:
                     gid,
                     sha[:9],
                 )
+                continue
+            if dry_run:
+                resolved.append({"gripe": gid, "sha": sha[:9]})
                 continue
             td = _MOOT_TODO_RE.search(text)
             detail = "moot: already fixed" + (f" (td{td.group(1)})" if td else "")
@@ -893,7 +922,11 @@ def _comment_todo(store: Store, todo_id: int, text: str) -> None:
 
 
 def sweep_stalled(
-    store: Store, parked: list[Chain], *, limit: int = _STALL_BATCH
+    store: Store,
+    parked: list[Chain],
+    *,
+    limit: int = _STALL_BATCH,
+    dry_run: bool = False,
 ) -> list[dict[str, Any]]:
     """Ask about chains stalled with no human waiting (gr687946; parked
     work is saved, never thrown away — Reto 2026-11-16).
@@ -934,6 +967,17 @@ def sweep_stalled(
             )
     due.sort(key=lambda x: (-x[0], x[1].root_id))
     asked: list[dict[str, Any]] = []
+    if dry_run:
+        for idle, c in due[:limit]:
+            entry: dict[str, Any] = {
+                "root": c.root_id,
+                "gripes": list(c.gripe_ids),
+                "idle_hours": round(idle, 1),
+            }
+            if c.todo_ids:
+                entry["todos"] = list(c.todo_ids)
+            asked.append(entry)
+        return asked
     for idle, c in due[:limit]:
         try:
             result = _ask_stalled(store, c, idle, hours)
@@ -1504,13 +1548,390 @@ def _comment_after_mint(store: Store, gripe_id: int, root_id: int) -> None:
         log.warning("gripe_dispatch: comment on gr%d failed", gripe_id, exc_info=True)
 
 
-def run_gripe_dispatch_pass(store: Store, *, host: str | None = None) -> BatchResult:
-    """One fire: queue deficit → candidates → one chain each. ``claimed`` is
-    the number of gripes the tick tried, ``ok`` the chains minted. Every
-    outcome line carries the result as ``extra={'payload': …}`` so the
-    report lands in ``worker_logs`` — the pass runs inside a cadence fire,
-    so without it the figures would be dropped (gr751763)."""
-    if not gripe_dispatch_enabled(store, host=host):
+@dataclass(frozen=True, slots=True)
+class _EnqueueProjection:
+    """Read-only projection of ``plan_dispatch.enqueue_roots``."""
+
+    roots: list[int] = field(default_factory=list)
+    builds: int = 0
+    asks: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class _QueuePlan:
+    """Shared queue-supply and pick selection for live, dry-run and stand-down."""
+
+    capacity: int
+    queued: int
+    depth: int
+    open_chains: int
+    parked: int
+    todo_chains: int
+    todo_parked: int
+    max_parked: int
+    slots: int
+    parked_full: bool
+    waivers: list[DispatchPick]
+    ordinary: list[DispatchPick]
+    would_enqueue_roots: list[int] = field(default_factory=list)
+    would_enqueue_builds: int = 0
+    would_enqueue_asks: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def picks(self) -> list[DispatchPick]:
+        return [*self.waivers, *self.ordinary]
+
+
+@dataclass(frozen=True, slots=True)
+class _Preview:
+    """Read-only projection of one pass (shared by dry-run and stand-down)."""
+
+    would_resolve_moot: list[dict[str, Any]]
+    moot_unverified: list[dict[str, Any]]
+    would_resolve_carried: list[dict[str, Any]]
+    would_trip_breaker: list[dict[str, Any]]
+    would_stall: list[dict[str, Any]]
+    plan: _QueuePlan
+
+
+def _project_enqueue(
+    store: Store,
+    census: list[Chain],
+    *,
+    stalled_roots: Collection[int] = (),
+) -> _EnqueueProjection:
+    """Read-only projection of ``plan_dispatch.enqueue_roots`` for ``census``.
+
+    Returns an :class:`_EnqueueProjection` using the shared ``plan_dispatch``
+    dispatch-eligibility pass (with ``dry_run=True``, read-only
+    ``validate_submit``, and no advisory lock). Build nodes whose chain would
+    first receive a stall ask in the same pass are excluded from both queued
+    builds and coordinator asks; only non-generate ``run_slice`` jobs outside
+    todo-sourced chains count toward projected queue depth.
+    """
+    if not census:
+        return _EnqueueProjection()
+    from precis.workers.job_types.plan_dispatch import DEFAULT_OP, enqueue_roots
+
+    stalled_set = set(stalled_roots)
+    stalled_builds = {
+        b for c in census if c.root_id in stalled_set for b in c.build_ids
+    }
+    todo_roots = {c.root_id for c in census if c.todo_ids}
+    res = enqueue_roots(store, [c.root_id for c in census], dry_run=True)
+    jobs = [
+        job
+        for job in (getattr(res, "dispatched_jobs", None) or ())
+        if job[1] not in stalled_builds
+    ]
+    roots = list(dict.fromkeys(int(r) for r, _, _, _ in jobs))
+    new_queued = sum(
+        1
+        for r, _nid, job_type, is_generate in jobs
+        if job_type == DEFAULT_OP and not is_generate and r not in todo_roots
+    )
+    asks = [
+        {
+            "root": int(root_id),
+            "node": int(node_id),
+            "kind": str(kind),
+            "why": str(why),
+            "effects": ["ask_todo", "blocked_by_link", "node_comment"],
+        }
+        for root_id, node_id, kind, why in (
+            getattr(res, "coordinator_asks", None) or ()
+        )
+        if node_id not in stalled_builds
+    ]
+    return _EnqueueProjection(roots=roots, builds=new_queued, asks=asks)
+
+
+def _select_picks(
+    store: Store,
+    census: list[Chain],
+    *,
+    projected_queued: int = 0,
+    exclude_gripes: Collection[int] = (),
+    would_enqueue_roots: list[int] | None = None,
+    would_enqueue_asks: list[dict[str, Any]] | None = None,
+    log_parked_full: bool = False,
+) -> _QueuePlan:
+    """Compute queue capacity, remaining slots and candidate picks."""
+    capacity, current_queued = build_queue_supply(store, exclude_todo_chains=True)
+    queued = current_queued + projected_queued
+    # Gripes keep priority: only gripe chains count toward the backstop;
+    # todo chains are reported apart.
+    open_chains = sum(1 for c in census if c.gripe_ids and c.live)
+    parked = sum(1 for c in census if c.gripe_ids and not c.live)
+    todo_chains = [c for c in census if c.todo_ids and not c.gripe_ids]
+    cap_parked = max_parked(store)
+    depth = max(
+        1, psettings.get_int("factory.gripe_dispatch.queue_depth", store=store) or 2
+    )
+    slots = max(depth * capacity - queued, 0)
+    parked_full = parked >= cap_parked
+    if parked_full and log_parked_full:
+        log.info(
+            "gripe_dispatch: parked=%d reached the backstop %s=%d — minting no "
+            "new chains (waiver chains excepted) until the parked ones are ruled",
+            parked,
+            MAX_PARKED_KEY,
+            cap_parked,
+        )
+    excluded = set(exclude_gripes)
+    # A broken build (release-waiver gripe) mints at once and ahead of the
+    # slot count: no settle delay, no slot needed — its chain claims in the
+    # release band, so the lanes take it before ordinary builds.
+    waiver_raw = _candidate_picks(
+        store,
+        _WAIVER_BATCH + len(excluded),
+        supported_projects=True,
+        waiver=True,
+    )
+    waivers = [w for w in waiver_raw if w.gripe_id not in excluded][:_WAIVER_BATCH]
+    slots = max(slots - len(waivers), 0)
+    if parked_full or slots <= 0:
+        ordinary: list[DispatchPick] = []
+    else:
+        ordinary_raw = _candidate_picks(
+            store,
+            slots + len(excluded),
+            supported_projects=True,
+            waiver=False,
+        )
+        ordinary = [p for p in ordinary_raw if p.gripe_id not in excluded][:slots]
+    return _QueuePlan(
+        capacity=capacity,
+        queued=queued,
+        depth=depth,
+        open_chains=open_chains,
+        parked=parked,
+        todo_chains=len(todo_chains),
+        todo_parked=sum(1 for c in todo_chains if not c.live),
+        max_parked=cap_parked,
+        slots=slots,
+        parked_full=parked_full,
+        waivers=waivers,
+        ordinary=ordinary,
+        would_enqueue_roots=list(would_enqueue_roots or ()),
+        would_enqueue_builds=projected_queued,
+        would_enqueue_asks=list(would_enqueue_asks or ()),
+    )
+
+
+def _preview_pass(store: Store) -> _Preview:
+    """Compute every read-only sweep, enqueue projection, and pick list."""
+    moot_unverified: list[dict[str, Any]] = []
+    try:
+        would_resolve_moot = resolve_moot_gripes(
+            store, dry_run=True, unverified=moot_unverified
+        )
+    except Exception:
+        log.warning("gripe_dispatch: dry-run moot resolve sweep failed", exc_info=True)
+        would_resolve_moot = []
+    from precis.workers import release_test_fixes
+
+    moot_ids = {int(m["gripe"]) for m in would_resolve_moot}
+    carried = release_test_fixes.carried_gripes_to_resolve(
+        store,
+        release_test_fixes.ownership(store),
+        already_settled=moot_ids,
+    )
+    would_resolve_carried = [
+        {"gripe": gid, "sha": fix.head[:9], "rn": fix.rn} for gid, fix in carried
+    ]
+    resolved_ids = moot_ids | {gid for gid, _ in carried}
+    would_trip_breaker = _run_breaker(store, dry_run=True)
+    census = chains(store)
+    would_stall = sweep_stalled(store, [c for c in census if not c.live], dry_run=True)
+    enqueue_proj = _project_enqueue(
+        store,
+        census,
+        stalled_roots={int(s["root"]) for s in would_stall},
+    )
+    plan = _select_picks(
+        store,
+        census,
+        projected_queued=enqueue_proj.builds,
+        exclude_gripes=resolved_ids,
+        would_enqueue_roots=enqueue_proj.roots,
+        would_enqueue_asks=enqueue_proj.asks,
+    )
+    return _Preview(
+        would_resolve_moot=would_resolve_moot,
+        moot_unverified=moot_unverified,
+        would_resolve_carried=would_resolve_carried,
+        would_trip_breaker=would_trip_breaker,
+        would_stall=would_stall,
+        plan=plan,
+    )
+
+
+def _would_dispatch_count(store: Store) -> int:
+    """Read-only count of gripes the pass would pick if the stop were off."""
+    try:
+        require_layout()
+        return len(_preview_pass(store).plan.picks)
+    except LayoutMismatch:
+        return 0
+    except Exception:
+        log.warning("gripe_dispatch: stand-down would-count failed", exc_info=True)
+        return 0
+
+
+def _stand_down(store: Store, stop: Any) -> BatchResult:
+    """Stand down under the factory stop: write nothing, report one line."""
+    would = _would_dispatch_count(store)
+    line = stop.stood_down(would, "dispatch")
+    result = BatchResult(
+        handler=SERVICE_NAME,
+        claimed=0,
+        ok=0,
+        failed=0,
+        extra={
+            "stood_down": line,
+            "read_only": stop.reason(),
+        },
+    )
+    log.warning(
+        "gripe_dispatch: %s (%s)",
+        line,
+        stop.describe(),
+        extra={"payload": inner_result_payload(result)},
+    )
+    return result
+
+
+def _run_dry_run(store: Store, *, stop: Any, enabled: bool) -> BatchResult:
+    """Compute what one pass would mint, route, resolve or ask; write nothing."""
+    preview = _preview_pass(store)
+    plan = preview.plan
+    resolved_ids = {int(m["gripe"]) for m in preview.would_resolve_moot} | {
+        int(c["gripe"]) for c in preview.would_resolve_carried
+    }
+    would_note_unsupported = _note_unsupported_projects(
+        store, dry_run=True, exclude_gripes=resolved_ids
+    )
+    picks = plan.picks
+    deny = _lanes.deny_paths_for(store) + _governs.governed_skill_paths()
+    held: list[int] = []
+    would_route: list[dict[str, Any]] = []
+    would_mint: list[dict[str, Any]] = []
+    for c in picks:
+        if dispatch_blocked_by(store, [c.gripe_id], kind="gripe"):
+            held.append(c.gripe_id)
+            continue
+        try:
+            report = _route_report(store, c)
+            deny_set = () if _route_override(store, c.gripe_id) else deny
+            routed = _route.coordinator_route(report, deny_set)
+        except Exception:
+            log.warning(
+                "gripe_dispatch: dry-run route check on gr%d failed; assuming mint",
+                c.gripe_id,
+                exc_info=True,
+            )
+            routed = None
+        if routed is not None:
+            would_route.append({"gripe": c.gripe_id, "why": routed})
+        else:
+            would_mint.append({"gripe": c.gripe_id, "waiver": c.waiver})
+    extra: dict[str, Any] = {
+        "dry_run": True,
+        "enabled": enabled,
+        "lane_capacity": plan.capacity,
+        "free_executor_slots": plan.capacity,
+        "queued_builds": plan.queued,
+        "queue_depth": plan.depth,
+        "open_chains": plan.open_chains,
+        "parked": plan.parked,
+        "todo_chains": plan.todo_chains,
+        "todo_parked": plan.todo_parked,
+        "max_parked": plan.max_parked,
+        "stalled": [],
+        "moot_resolved": [],
+        "breaker": [],
+        "slots": plan.slots,
+        "parked_full": plan.parked_full,
+        "picked": len(plan.ordinary),
+        "waivers": [w.gripe_id for w in plan.waivers],
+        "minted": [],
+        "would_mint": would_mint,
+        "would_route": would_route,
+        "would_resolve_moot": preview.would_resolve_moot,
+        "moot_unverified": preview.moot_unverified,
+        "would_resolve_carried": preview.would_resolve_carried,
+        "would_stall": preview.would_stall,
+        "would_note_unsupported": would_note_unsupported,
+        "would_trip_breaker": preview.would_trip_breaker,
+        "would_enqueue_roots": plan.would_enqueue_roots,
+        "would_enqueue_builds": plan.would_enqueue_builds,
+        "would_enqueue_asks": plan.would_enqueue_asks,
+        "counts": {
+            "would_mint": len(would_mint),
+            "would_route": len(would_route),
+            "would_resolve_moot": len(preview.would_resolve_moot),
+            "moot_unverified": len(preview.moot_unverified),
+            "would_resolve_carried": len(preview.would_resolve_carried),
+            "would_stall": len(preview.would_stall),
+            "would_note_unsupported": len(would_note_unsupported),
+            "would_trip_breaker": len(preview.would_trip_breaker),
+            "would_enqueue_roots": len(plan.would_enqueue_roots),
+            "would_enqueue_builds": plan.would_enqueue_builds,
+            "would_enqueue_asks": len(plan.would_enqueue_asks),
+            "held": len(held),
+        },
+    }
+    if held:
+        extra["held"] = held
+    if stop.on:
+        extra["factory_stop"] = stop.describe()
+        extra["stood_down"] = stop.stood_down(len(picks), "dispatch")
+    result = BatchResult(
+        handler=SERVICE_NAME,
+        claimed=len(picks),
+        ok=len(would_mint) + len(would_route),
+        failed=0,
+        extra=extra,
+        report_only=True,
+    )
+    log.info(
+        "gripe_dispatch: dry-run capacity=%d open=%d parked=%d queued=%d slots=%d "
+        "would_mint=%d would_route=%d would_resolve=%d would_stall=%d "
+        "would_enqueue_asks=%d",
+        plan.capacity,
+        plan.open_chains,
+        plan.parked,
+        plan.queued,
+        plan.slots,
+        len(would_mint),
+        len(would_route),
+        len(preview.would_resolve_moot) + len(preview.would_resolve_carried),
+        len(preview.would_stall),
+        len(plan.would_enqueue_asks),
+        extra={"payload": inner_result_payload(result)},
+    )
+    return result
+
+
+def run_gripe_dispatch_pass(
+    store: Store, *, host: str | None = None, dry_run: bool = False
+) -> BatchResult:
+    """One fire: factory stop → enabled → queue deficit → candidates → one
+    chain each. ``claimed`` is the number of gripes the tick tried, ``ok``
+    the chains minted. With ``dry_run=True`` the pass writes nothing (no
+    locks, comments, tags, asks or chains) and returns the counts and ids
+    the first pass would touch. Every outcome line carries the result as
+    ``extra={'payload': …}`` so the report lands in ``worker_logs`` — the
+    pass runs inside a cadence fire, so without it the figures would be
+    dropped (gr751763)."""
+    from precis.workers import factory_stop
+
+    stop = factory_stop.state(store)
+    if stop.on and not dry_run:
+        return _stand_down(store, stop)
+    enabled = gripe_dispatch_enabled(store, host=host)
+    if not dry_run and not enabled:
         result = BatchResult(handler=SERVICE_NAME, claimed=0, ok=0, failed=0)
         log.info(
             "gripe_dispatch: dark — no live service_config row; no-op",
@@ -1518,23 +1939,8 @@ def run_gripe_dispatch_pass(store: Store, *, host: str | None = None) -> BatchRe
         )
         return result
     require_layout()
-    from precis.workers.job_types.plan_dispatch import read_only_reason
-
-    reason = read_only_reason(store)
-    if reason is not None:
-        result = BatchResult(
-            handler=SERVICE_NAME,
-            claimed=0,
-            ok=0,
-            failed=0,
-            extra={"read_only": reason},
-        )
-        log.info(
-            "gripe_dispatch: read-only (%s) — minting nothing",
-            reason,
-            extra={"payload": inner_result_payload(result)},
-        )
-        return result
+    if dry_run:
+        return _run_dry_run(store, stop=stop, enabled=enabled)
     # gr759153: a gripe its own chain found already fixed on main moves to
     # auto_verify before the candidate read, so it is not re-minted.
     try:
@@ -1559,61 +1965,28 @@ def run_gripe_dispatch_pass(store: Store, *, host: str | None = None) -> BatchRe
     # enqueue below: its fresh job stamps would read as plan movement.
     stalled = sweep_stalled(store, [c for c in census if not c.live])
     enqueue_roots(store, [c.root_id for c in census])
-    capacity, queued = build_queue_supply(store, exclude_todo_chains=True)
-    # Gripes keep priority: only gripe chains count toward the backstop;
-    # todo chains are reported apart.
-    open_chains = sum(1 for c in census if c.gripe_ids and c.live)
-    parked = sum(1 for c in census if c.gripe_ids and not c.live)
-    todo_chains = [c for c in census if c.todo_ids and not c.gripe_ids]
-    cap_parked = max_parked(store)
-    depth = max(
-        1, psettings.get_int("factory.gripe_dispatch.queue_depth", store=store) or 2
-    )
-    slots = max(depth * capacity - queued, 0)
-    parked_full = parked >= cap_parked
-    if parked_full:
-        log.info(
-            "gripe_dispatch: parked=%d reached the backstop %s=%d — minting no "
-            "new chains (waiver chains excepted) until the parked ones are ruled",
-            parked,
-            MAX_PARKED_KEY,
-            cap_parked,
-        )
     _note_unsupported_projects(store)
-    # A broken build (release-waiver gripe) mints at once and ahead of the
-    # slot count: no settle delay, no slot needed — its chain claims in the
-    # release band, so the lanes take it before ordinary builds.
-    waivers = _candidate_picks(
-        store, _WAIVER_BATCH, supported_projects=True, waiver=True
-    )
-    slots = max(slots - len(waivers), 0)
-    picks = [
-        *waivers,
-        *(
-            []
-            if parked_full
-            else _candidate_picks(store, slots, supported_projects=True, waiver=False)
-        ),
-    ]
+    plan = _select_picks(store, census, log_parked_full=True)
+    picks = plan.picks
     extra: dict[str, Any] = {
-        "lane_capacity": capacity,
-        "free_executor_slots": capacity,
-        "queued_builds": queued,
-        "queue_depth": depth,
-        "open_chains": open_chains,
-        "parked": parked,
-        "todo_chains": len(todo_chains),
-        "todo_parked": sum(1 for c in todo_chains if not c.live),
-        "max_parked": cap_parked,
+        "lane_capacity": plan.capacity,
+        "free_executor_slots": plan.capacity,
+        "queued_builds": plan.queued,
+        "queue_depth": plan.depth,
+        "open_chains": plan.open_chains,
+        "parked": plan.parked,
+        "todo_chains": plan.todo_chains,
+        "todo_parked": plan.todo_parked,
+        "max_parked": plan.max_parked,
         "stalled": stalled,
         "moot_resolved": moot_resolved,
         "breaker": breaker,
-        "slots": slots,
+        "slots": plan.slots,
         # What the todo pass reads to decide whether the gripe pass left
         # build slots free (``todo_dispatch.offer_from``).
-        "parked_full": parked_full,
-        "picked": len(picks) - len(waivers),
-        "waivers": [w.gripe_id for w in waivers],
+        "parked_full": plan.parked_full,
+        "picked": len(plan.ordinary),
+        "waivers": [w.gripe_id for w in plan.waivers],
         "minted": [],
     }
     ok = failed = 0
@@ -1717,11 +2090,11 @@ def run_gripe_dispatch_pass(store: Store, *, host: str | None = None) -> BatchRe
     )
     log.info(
         "gripe_dispatch: capacity=%d open=%d parked=%d queued=%d slots=%d minted=%d failed=%d",
-        capacity,
-        open_chains,
-        parked,
-        queued,
-        slots,
+        plan.capacity,
+        plan.open_chains,
+        plan.parked,
+        plan.queued,
+        plan.slots,
         ok,
         failed,
         extra={"payload": inner_result_payload(result)},
@@ -1729,7 +2102,7 @@ def run_gripe_dispatch_pass(store: Store, *, host: str | None = None) -> BatchRe
     return result
 
 
-def _run_breaker(store: Store) -> list[dict[str, Any]]:
+def _run_breaker(store: Store, *, dry_run: bool = False) -> list[dict[str, Any]]:
     """Open the one ask per newly tripped lane/host
     (:func:`precis.plans.lane_breaker.detect`). A blip never stops the
     pass: it logs and reports nothing."""
@@ -1743,17 +2116,16 @@ def _run_breaker(store: Store) -> list[dict[str, Any]]:
     try:
         k = _lane_breaker.breaker_parks(store)
         for trip in _lane_breaker.detect(store, k):
-            ask = _lane_breaker.open_trip(store, trip, k)
-            opened.append(
-                {
-                    "scope": trip.scope,
-                    "name": trip.name,
-                    "cause": trip.cause,
-                    "jobs": list(trip.jobs),
-                    "lanes": list(trip.lanes),
-                    "ask": ask,
-                }
-            )
+            entry: dict[str, Any] = {
+                "scope": trip.scope,
+                "name": trip.name,
+                "cause": trip.cause,
+                "jobs": list(trip.jobs),
+                "lanes": list(trip.lanes),
+            }
+            if not dry_run:
+                entry["ask"] = _lane_breaker.open_trip(store, trip, k)
+            opened.append(entry)
     except Exception:
         log.warning("gripe_dispatch: breaker pass failed", exc_info=True)
     return opened
@@ -1938,10 +2310,25 @@ def _route_to_coordinator(
     return ask_id
 
 
-def _note_unsupported_projects(store: Store) -> None:
+_UNSUPPORTED_NOTE_BATCH = 100
+
+
+def _note_unsupported_projects(
+    store: Store,
+    *,
+    dry_run: bool = False,
+    exclude_gripes: Collection[int] = (),
+) -> list[int]:
     """Bound skip-note work per tick; noted gripes leave this queue."""
+    limit = _UNSUPPORTED_NOTE_BATCH
+    excluded = set(exclude_gripes)
+    picks = _candidate_picks(store, limit + len(excluded), supported_projects=False)
+    if excluded:
+        picks = [pick for pick in picks if pick.gripe_id not in excluded][:limit]
+    if dry_run:
+        return [pick.gripe_id for pick in picks]
     elsewhere = ", ".join(f"project:{p}" for p in sorted(_ELSEWHERE_PROJECTS))
-    for pick in _candidate_picks(store, 100, supported_projects=False):
+    for pick in picks:
         try:
             _append_comment(
                 store,
@@ -1957,6 +2344,7 @@ def _note_unsupported_projects(store: Store) -> None:
                 pick.gripe_id,
                 exc_info=True,
             )
+    return [pick.gripe_id for pick in picks]
 
 
 def _append_comment(

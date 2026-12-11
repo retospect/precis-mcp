@@ -38,6 +38,7 @@ import pytest
 from mcp_dispatch_pg import Content, MigrationError, Record, Runner
 from mcp_dispatch_pg.derived import embedding_put, keyword_put, summary_put
 from mcp_dispatch_pg.record import JSON
+from mcp_dispatch_pg.registry import link_type_put
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
@@ -283,6 +284,47 @@ def register_type(connection: psycopg.Connection[Any], *, type: str, code: str) 
         "INSERT INTO core.type (slug, code, module, history) VALUES (%s, %s, %s, true)",
         (type, code, "content-test"),
     )
+
+
+@contextmanager
+def temporary_registry(
+    dsn: str,
+    *,
+    types: Sequence[tuple[str, str]] = (),
+    links: Sequence[str] = (),
+) -> Iterator[None]:
+    """Commit missing registry rows for a cross-connection test, then remove them.
+
+    Subprocess tests open their own pool and cannot see uncommitted rows in the
+    rolled-back ``content_db`` transaction; registry tables also survive
+    per-test truncation, so rows added here are deleted on exit.
+    """
+    added_types: list[str] = []
+    added_links: list[str] = []
+    try:
+        with psycopg.connect(
+            with_tcp_keepalive(dsn), autocommit=True, connect_timeout=5
+        ) as conn:
+            existing_types = registry_rows(conn)
+            for slug, code in types:
+                if slug not in existing_types:
+                    register_type(conn, type=slug, code=code)
+                    added_types.append(slug)
+            existing_links = registry_rows(conn, links=True)
+            for slug in links:
+                if slug not in existing_links:
+                    link_type_put(conn, slug=slug)
+                    added_links.append(slug)
+        yield
+    finally:
+        if added_links or added_types:
+            with psycopg.connect(
+                with_tcp_keepalive(dsn), autocommit=True, connect_timeout=5
+            ) as conn:
+                for slug in reversed(added_links):
+                    conn.execute("DELETE FROM core.link_type WHERE slug = %s", (slug,))
+                for slug in reversed(added_types):
+                    conn.execute("DELETE FROM core.type WHERE slug = %s", (slug,))
 
 
 def attention_reads(connection: psycopg.Connection[Any], record: int) -> int:

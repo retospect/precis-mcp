@@ -16,7 +16,7 @@ from precis.todorows import data as todorows_data
 from precis.todorows import locks as todorows_locks
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Collection, Iterable
 
     from precis.store import Store
 
@@ -190,12 +190,54 @@ def plan_disposition(
     return state.holds(sig), _matching_carry(state, sig, at)
 
 
+def _gripe_statuses(store: Store, gripe_ids: list[int]) -> dict[int, str | None]:
+    """Current STATUS value per gripe id across core and legacy layouts."""
+    if not gripe_ids:
+        return {}
+    with store.pool.connection() as conn:
+        if todocore_read.on_core("gripe"):
+            from precis.todocore import status as todocore_status
+
+            rows = todocore_read.live(
+                todocore_read.reader(conn), gripe_ids, types=["gripe"]
+            )
+            return {gid: todocore_status.status(row) for gid, row in rows.items()}
+        from precis.todorows import status as todorows_status
+
+        pairs = todorows_status.status_pairs(conn, ref_ids=gripe_ids)
+    return {int(ref_id): str(val) for ref_id, val in pairs}
+
+
+def carried_gripes_to_resolve(
+    store: Store,
+    state: Ownership,
+    *,
+    already_settled: Collection[int] = (),
+) -> list[tuple[int, Carried]]:
+    """Unsettled nightly test gripes whose latest report is covered by a green
+    release carry."""
+    if not state.carried:
+        return []
+    from precis.workers.job_types.land_slice import _GRIPE_SETTLED
+
+    excluded = set(already_settled)
+    matched: list[tuple[int, Carried]] = []
+    for gid, sig, at in _gripes(store):
+        if gid in excluded:
+            continue
+        fix = _matching_carry(state, sig, at)
+        if fix is not None:
+            matched.append((gid, fix))
+    if not matched:
+        return []
+    statuses = _gripe_statuses(store, [gid for gid, _ in matched])
+    return [
+        (gid, fix) for gid, fix in matched if statuses.get(gid) not in _GRIPE_SETTLED
+    ]
+
+
 def resolve_carried_gripes(store: Store, state: Ownership) -> None:
     from precis.workers.job_types.land_slice import _resolve_gripe
 
-    if not state.carried:
-        return
-    for gid, sig, at in _gripes(store):
-        fix = _matching_carry(state, sig, at)
-        if fix is not None:
-            _resolve_gripe(store, gid, fix.head, fix.note, status="auto_verify")
+    for gid, fix in carried_gripes_to_resolve(store, state):
+        _resolve_gripe(store, gid, fix.head, fix.note, status="auto_verify")

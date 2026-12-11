@@ -2021,6 +2021,19 @@ class PassResult:
     #: never files the unanswerable retry/rewrite/drop ask. A
     #: ``validate_submit`` problem is not a refusal — it can wait.
     refusals: set[int] = field(default_factory=set, init=False, repr=False)
+    #: ``(root_id, node_id, job_type, is_generate)`` dispatched (or, in dry
+    #: run, eligible to dispatch) during :func:`_step_dispatch`.
+    dispatched_jobs: list[tuple[int, int, str, bool]] = field(
+        default_factory=list, init=False, repr=False
+    )
+    #: ``(root_id, node_id, kind, why)`` for coordinator asks created (or, in
+    #: dry run, predicted) during :func:`_step_dispatch` — ``_block_lane_gap``
+    #: (``kind="lane_gap"``) and ``_block_route`` (``kind="route"``). Each
+    #: live ask creates an ask todo under ``root_id``, links ``node_id``
+    #: ``blocked-by`` it, and comments on ``node_id``.
+    coordinator_asks: list[tuple[int, int, str, str]] = field(
+        default_factory=list, init=False, repr=False
+    )
 
     def dispatch_hold(self, n: _Node, reason: str, *, refused: bool = False) -> None:
         self.dispatch_holds[n.id] = reason
@@ -12211,6 +12224,7 @@ def _block_lane_gap(
         w.comment(n, f"plan_dispatch: blocked — {why}; ask td{ask_id}")
         res.notes.append(f"td{n.id}: blocked — {why}; asked in td{ask_id}")
     res.asks += 1
+    res.coordinator_asks.append((n.root, n.id, "lane_gap", why))
 
 
 def _newest_brief_chunk(n: _Node, chunks: list[Any]) -> Any | None:
@@ -12440,6 +12454,7 @@ def _block_route(
             f"td{n.id}: routes to the coordinator — {why}; asked in td{ask_id}"
         )
     res.asks += 1
+    res.coordinator_asks.append((n.root, n.id, "route", why))
 
 
 #: The release_cut node's last logged refusal (:func:`_log_cut_refusal`).
@@ -12667,6 +12682,8 @@ def _step_dispatch(
     lane_table: tuple[_lanes.Lane, ...],
     rules: dict[str, dict[str, Any]] | None = None,
     now: datetime | None = None,
+    *,
+    validate_in_dry_run: bool = False,
 ) -> None:
     if now is None:
         now = datetime.now(UTC)
@@ -13278,14 +13295,26 @@ def _step_dispatch(
         # release_deploy's refusal is an ordinary wait ("cut td43
         # pending"), and every other submit check may answer a ruling.
         schema_refused = problem is not None
-        if problem is None and not w.dry_run and spec.validate_submit is not None:
+        if (
+            problem is None
+            and (not w.dry_run or validate_in_dry_run)
+            and spec.validate_submit is not None
+        ):
             if todocore_read.on_core("todo") and not getattr(
                 spec, "validate_submit_core_ready", False
             ):
                 raise RuntimeError(
                     "_step_dispatch: submit validator has no core contract"
                 )
-            problem = spec.validate_submit(w.store, gripe_id=None, params=params)
+            if w.dry_run:
+                from precis.workers.job_types import run_slice as _rs
+
+                with _rs._ignoring_factory_off():
+                    problem = spec.validate_submit(
+                        w.store, gripe_id=None, params=params
+                    )
+            else:
+                problem = spec.validate_submit(w.store, gripe_id=None, params=params)
         refusal = f"{job_type} not dispatched — {problem}" if problem else None
         if job_type == "release_cut":
             _log_cut_refusal(w, res, n, f"td{n.id}: {refusal}" if refusal else None)
@@ -13367,6 +13396,7 @@ def _step_dispatch(
                 f"td{n.id}: dispatched {job_type} job:{job_id} on {executor}"
             )
         res.dispatched += 1
+        res.dispatched_jobs.append((n.root, n.id, job_type, "generate" in n.meta))
 
     _revalidate_refusals(plan, w.store, res)
     _stamp_dispatch_holds(plan, w, res, now)
@@ -15765,14 +15795,31 @@ def _release_test_holds(plan: _Plan, w: _Writer, res: PassResult) -> _Plan:
     )
 
 
-def enqueue_roots(store: Any, roots: list[int]) -> PassResult:
+def enqueue_roots(store: Any, roots: list[int], *, dry_run: bool = False) -> PassResult:
     """Queue doable work in freshly minted chains without waiting a tick.
 
     Share the tick lock and all dispatch guards; executor claimers own
-    capacity and file-overlap admission.
+    capacity and file-overlap admission. With ``dry_run=True`` no advisory
+    lock is acquired and nothing is written; ``validate_submit`` still runs
+    read-only (ignoring ``PRECIS_FACTORY=off``) so ``PassResult.dispatched_jobs``
+    excludes jobs live submission would refuse, and ``PassResult.coordinator_asks``
+    reports the coordinator asks ``_step_dispatch`` would create.
     """
-    res = PassResult(dry_run=False)
+    res = PassResult(dry_run=dry_run)
     if not roots:
+        return res
+    if dry_run:
+        plan = _load(store, roots)
+        w = _Writer(store, True)
+        plan = _release_test_holds(plan, w, res)
+        _step_dispatch(
+            plan,
+            w,
+            res,
+            _lanes.load_lanes(store),
+            _spend_rules(store),
+            validate_in_dry_run=True,
+        )
         return res
     with try_xact_advisory_lock(
         store.dsn,

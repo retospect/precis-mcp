@@ -420,6 +420,7 @@ import urllib.request
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -815,8 +816,27 @@ DESCRIPTION: str = (
 # ── Config ─────────────────────────────────────────────────────────
 
 
+_IGNORE_FACTORY_OFF: ContextVar[bool] = ContextVar(
+    "precis_run_slice_ignore_factory_off", default=False
+)
+
+
+@contextmanager
+def _ignoring_factory_off() -> Iterator[None]:
+    """Suppress the ``PRECIS_FACTORY=off`` refusal inside read-only dry-run
+    projection so previewing what lifting the factory stop will enqueue runs
+    every other ``validate_submit`` check."""
+    token = _IGNORE_FACTORY_OFF.set(True)
+    try:
+        yield
+    finally:
+        _IGNORE_FACTORY_OFF.reset(token)
+
+
 def factory_off() -> bool:
     """The kill switch: ``PRECIS_FACTORY=off`` refuses every launch."""
+    if _IGNORE_FACTORY_OFF.get():
+        return False
     return os.environ.get("PRECIS_FACTORY", "").strip().lower() == "off"
 
 
