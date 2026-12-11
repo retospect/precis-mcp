@@ -54,7 +54,11 @@ def _bound(value: str | datetime | None, name: str) -> datetime | None:
 def _handle(
     handler: ContentHandler, content: Content, value: str | int | None, name: str
 ) -> int | None:
-    """Resolve a scope handle; one this caller may not read answers as absent."""
+    """Resolve a scope handle or id; one this caller may not read answers as absent.
+
+    An id is resolved and judged like a handle (gr8888384): a scope the
+    caller may not read, and one that does not exist, get the same refusal.
+    """
     if value is None:
         return None
     # A bare id is judged as a handle is: a scope the caller may not read

@@ -293,7 +293,10 @@ def test_a_plain_read_shows_no_neighbour_the_caller_may_not_read(
             assert HIDDEN not in body, (args, body)
         eye = core.handlers["memory"].eye(id=hub.id).body
     assert HIDDEN not in eye, eye
-    assert "todo (not available on this surface)" in eye and gate.HIDDEN in eye, eye
+    # A kind off this surface leaves no line in a fisheye (design note A3);
+    # a kind no door serves keeps its placeholder.
+    assert "not available on this surface" not in eye and gate.HIDDEN in eye, eye
+    assert "todo" not in eye and "Step 1 via related-to" in eye, eye
 
 
 def test_a_credential_admitted_to_one_record_sees_none_of_its_neighbours(
@@ -622,8 +625,12 @@ def test_a_new_gripe_cannot_be_born_closed(core: SimpleNamespace) -> None:
     assert _records(core, "gripe") == []
 
 
-def test_an_owner_takes_over_a_claim_and_lifts_halt(core: SimpleNamespace) -> None:
-    """The same calls the worker source is refused; an owner source may."""
+def test_an_owner_takes_over_a_claim_and_lifts_halt(
+    core: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same calls the worker source is refused; an owner source may.
+    The owner is declared, never assumed (gr8888386)."""
+    monkeypatch.setenv("PRECIS_SOURCE", "cli")
     task = core.content.put("todo", title="Leaf", text="work", tags=["halt"])
     core.content.tag(
         task.id,
@@ -1338,7 +1345,8 @@ def _hub_with_neighbours(core: SimpleNamespace, count: int) -> int:
 
 def _statements(core: SimpleNamespace, id: int) -> int:
     before = core.sent[0]
-    body = core.handlers["memory"].get(id=id, view="fisheye", depth=1, limit=61).body
+    # A limit the walk stops short of: only then is the omitted count shown.
+    body = core.handlers["memory"].get(id=id, view="fisheye", depth=1, limit=62).body
     assert "Neighbour 0" in body and "Omitted: 0" in body
     return int(core.sent[0] - before)
 
@@ -1368,7 +1376,7 @@ def test_a_fisheye_read_sends_the_same_statements_for_one_neighbour_as_for_sixty
                     )
                     patch.setattr(gate, "principal", lambda **kw: gate.Principal())
                 started = time.perf_counter()
-                door.get(id=large, view="fisheye", depth=1, limit=61)
+                door.get(id=large, view="fisheye", depth=1, limit=62)
                 spent[name] += time.perf_counter() - started
     gated, bare = (spent[name] / rounds * 1000 for name in ("gated", "bare"))
     with capsys.disabled():

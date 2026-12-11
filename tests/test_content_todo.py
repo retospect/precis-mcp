@@ -262,6 +262,9 @@ def test_closing_releases_a_claim_added_in_the_same_call(
     handler, content, _ = backend
     claim = "claimed-by:worker-one"
     kept = ["claimed-by", "claimed-by-extra:example"]
+    # The caller declares no owner source (gr8888386), so the claim rule
+    # reads the record's live claims: there are none.
+    content.tags.return_value = []
     content.get.side_effect = [
         [_row(1)],
         [_row(1, tags=["STATUS:done", claim, *kept])],

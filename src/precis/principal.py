@@ -51,6 +51,7 @@ Two halves sharing one ContextVar:
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -134,15 +135,29 @@ _GRANT_REFS: ContextVar[tuple[str, ...] | None] = ContextVar(
 )
 
 
+def local_sources() -> tuple[str, ...]:
+    """What a caller with no bound principal declares itself to be, most
+    specific first: the producing job (the tick context, else
+    ``PRECIS_CURRENT_SOURCE``), then the process's role (``PRECIS_SOURCE``).
+
+    The one local-source resolver: :func:`current` names the caller by it
+    and :func:`holds_owner_authority` judges it.
+    """
+    from precis import agentlog
+
+    job = agentlog.current_source_from_env()
+    process = (os.environ.get("PRECIS_SOURCE") or "").strip()
+    return tuple(source for source in (job, process) if source)
+
+
 def current() -> str:
     """This call's write principal — the bound stamp, else the in-process
-    ``worker:<PRECIS_SOURCE|cli>`` fallback every write-path caller gets."""
+    ``worker:<source>`` fallback every write-path caller gets: the first
+    of :func:`local_sources`, ``cli`` when none is declared."""
     bound = _PRINCIPAL.get()
     if bound is not None:
         return bound
-    from precis import agentlog
-
-    return f"worker:{agentlog.current_source_from_env() or 'cli'}"
+    return f"worker:{next(iter(local_sources()), 'cli')}"
 
 
 def current_owner_key() -> str | None:
@@ -164,6 +179,49 @@ def current_owner_key() -> str | None:
     if bound.startswith("slice:"):
         return bound.rsplit(":", 1)[0]
     return bound
+
+
+#: Bound principals that name the deployment owner: the install bearer.
+OWNER_PRINCIPALS = frozenset({"install"})
+
+#: Sources a local process on the host declares when it is its operator:
+#: the command line and an explicit user. Declared, never assumed.
+LOCAL_OWNER_SOURCES = frozenset({"cli", "user"})
+
+
+def holds_owner_authority() -> bool:
+    """Whether this call acts with the deployment owner's authority (gr8888386).
+
+    The one owner verdict of the gates (``content.gate.Principal.owner``):
+    taking over another holder's claim, lifting halt. Owner is a positive
+    property; everything else is not the owner.
+
+    A call that bound a principal is judged by it alone, never by the
+    serving process's environment: only a principal named in
+    OWNER_PRINCIPALS is the owner. An OAuth connection of any scope, a
+    personal token, a capability token of any scope, a slice grant and a
+    web session (``user:``) are not. A network request that bound no
+    principal is not the owner either, and neither is a stdio session:
+    whatever spawned it (a worker turn, the web chat, an agent container)
+    is not the person at the host.
+
+    A caller with no request is the owner by a positive match only: it
+    declares at least one source (:func:`local_sources`: the job, then the
+    process) and every one it declares is in LOCAL_OWNER_SOURCES. No source
+    at all, a worker, a job or an unknown name is not the owner. The host's
+    operator commands declare ``cli`` themselves (``precis.cli.main``).
+    """
+    bound = _PRINCIPAL.get()
+    if bound is not None:
+        return bound in OWNER_PRINCIPALS
+    from precis.mcp_identity import request_is_served
+
+    if request_is_served():
+        return False
+    sources = local_sources()
+    return bool(sources) and all(
+        source.lower() in LOCAL_OWNER_SOURCES for source in sources
+    )
 
 
 @contextmanager

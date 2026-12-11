@@ -65,7 +65,11 @@
 {# gr478548: asa sets the Discord speaker's account abbrev per turn so this
    stdio `serve` writes as user:<abbrev> (precis.acting_user). Empty ⇒ the
    generic `agent` — every non-asa run and every unmapped speaker. #}
-        "PRECIS_ACTING_USER": "${PRECIS_ACTING_USER:-}"
+        "PRECIS_ACTING_USER": "${PRECIS_ACTING_USER:-}",
+{# gr8888386: a declared non-owner source, pinned (no pass-through): a
+   `claude -p` turn is not the person at the host, and owner authority is a
+   positive match only. #}
+        "PRECIS_SOURCE": "claude-turn"
       }
     }
   }

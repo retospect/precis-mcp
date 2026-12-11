@@ -86,6 +86,15 @@ def request_is_scoped() -> bool:
     return scoped_stamps(getattr(request, "scope", None))
 
 
+def request_is_served() -> bool:
+    """Whether any MCP request is being served right now, stdio included."""
+    try:
+        from mcp.server.lowlevel.server import request_ctx
+    except ImportError:
+        return False
+    return request_ctx.get(None) is not None
+
+
 def credential_classes(value: str | None) -> frozenset[str]:
     """Parse a ``PRECIS_MCP_CREDENTIAL_CLASSES`` value.
 

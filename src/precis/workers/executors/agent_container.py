@@ -379,6 +379,10 @@ def run_context_env(overlay: Mapping[str, str] | None) -> dict[str, str]:
     }
 
 
+#: The source a container's ``precis serve`` declares (gr8888386).
+AGENT_CONTAINER_SOURCE = "agent-container"
+
+
 def container_env(
     env: _envelope.Envelope,
     *,
@@ -427,6 +431,9 @@ def container_env(
             # envelope this resolves ``agent_ro`` — the review container's
             # write refusal is enforced by Postgres itself, not the tool list.
             "PRECIS_MCP_DB_ROLE_ENFORCE": "1",
+            # gr8888386: the container's ``precis serve`` declares a non-owner
+            # source; owner authority is a positive match, never a default.
+            "PRECIS_SOURCE": AGENT_CONTAINER_SOURCE,
             **({_envelope.DENY_VERBS_ENV: ",".join(deny_verbs)} if deny_verbs else {}),
             "PRECIS_AGENT_MODE": mode,
             "PRECIS_AGENT_MODEL": model,

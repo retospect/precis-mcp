@@ -66,7 +66,25 @@ def main() -> None:
         _call(_select(JOB_COMMANDS, args.job), args)
         return
 
+    declare_operator_source(args.cmd)
     _call(_select(commands(), args.cmd), args)
+
+
+#: The commands a person at the host runs to act on the store by hand.
+OPERATOR_COMMANDS = frozenset({"tools", "eval", "repl"})
+
+
+def declare_operator_source(command: str) -> None:
+    """Declare the command line as this process's source for an operator
+    command (gr8888386).
+
+    Owner authority is a positive match on a declared source
+    (``precis.principal.holds_owner_authority``); nothing is the owner by
+    leaving it unset. A source already declared (a worker's, fleet-wave's,
+    prod-precis's job) is kept.
+    """
+    if command in OPERATOR_COMMANDS:
+        os.environ.setdefault("PRECIS_SOURCE", "cli")
 
 
 # ---------------------------------------------------------------------------

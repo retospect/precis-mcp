@@ -129,7 +129,8 @@ class Principal:
 
     #: The reading identity records are owned by.
     viewer: str | None = None
-    #: Owner authority over workflow tags; False for a worker source.
+    #: Owner authority over workflow tags, from the request's credential
+    #: (principal.holds_owner_authority).
     owner: bool = True
     #: This run may not write, except what a kind declares in read_only_put.
     read_only: bool = False
@@ -148,12 +149,11 @@ def principal(*, viewer: str | None = None, system: bool = False) -> Principal:
     """Read the caller from the request's ambient context."""
     from precis import principal as write_principal
     from precis.runtime.scope import current_scope
-    from precis.todo.guards import is_owner
     from precis.utils.surface_scope import surface_disabled_kinds
 
     return Principal(
         viewer=viewer,
-        owner=is_owner() and not write_principal.current().startswith("slice:"),
+        owner=write_principal.holds_owner_authority(),
         read_only=current_scope() == "read",
         system=system,
         disabled=surface_disabled_kinds(),
@@ -766,7 +766,12 @@ class ResolvedBeforeClosing:
 
 @dataclass(frozen=True)
 class ClaimIsALease:
-    """A claim is a compare-and-set: a worker cannot take a live lease another holds."""
+    """A claim is a compare-and-set: a worker cannot take a live claim another holds.
+
+    Live means present and unexpired: a lease that expires, and a claim the
+    tag door wrote, which carries no expiry and holds until it is removed
+    (gr8888386).
+    """
 
     namespace: str = "claimed-by"
     elsewhere: str = "pick another one"
@@ -787,15 +792,21 @@ class ClaimIsALease:
         if who.owner or not write.subjects:
             return
         ids = [subject.id for subject in write.subjects]
+        # content.tags returns unexpired taggings only.
         for tagging in content.tags(ids, namespaces=self.namespace):
-            if tagging.expires_at is not None and tagging.name != claims[0]:
+            if tagging.name != claims[0]:
                 holder = tagging.name[len(prefix) :]
+                lasts = (
+                    f"retry later: a claim lease expires {self.ttl_hours}h "
+                    "after it was last asserted"
+                    if tagging.expires_at is not None
+                    else "this claim holds until its holder removes it"
+                )
                 raise BadInput(
                     f"{door.type} id={tagging.record} is already claimed by "
-                    f"{holder!r} (live lease)",
-                    next=f"{self.elsewhere}, or retry later: a claim lease "
-                    f"expires {self.ttl_hours}h after it was last asserted; "
-                    "owner sources may take over by claiming again",
+                    f"{holder!r} (live claim)",
+                    next=f"{self.elsewhere}, or {lasts}; the owner may take "
+                    "over by claiming again",
                 )
 
 
@@ -815,6 +826,6 @@ class OwnerLifts:
                 raise BadInput(
                     f"removing {name!r} is owner-only; workers may add "
                     f"{self.name} but not clear it",
-                    next="report why it can be lifted; a non-worker source "
-                    "(web or cli) removes it",
+                    next="report why it can be lifted; the owner (the install "
+                    "bearer or the command line on the host) removes it",
                 )

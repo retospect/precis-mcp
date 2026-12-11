@@ -12,7 +12,10 @@
         {# gr196677: pin libpq's password file explicitly — the spawned
            `precis serve` needs an explicit path from the web host's inventory. #}
         "PGPASSFILE": "{{ precis_web_chat_pgpass_file | mandatory }}",
-        "PRECIS_MCP_DENY_VERBS": "delete"
+        "PRECIS_MCP_DENY_VERBS": "delete",
+        {# gr8888386: a declared non-owner source. A web chat turn is not the
+           person at the host; owner authority is a positive match only. #}
+        "PRECIS_SOURCE": "web-chat"
       }
     }
   }

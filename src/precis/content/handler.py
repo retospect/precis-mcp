@@ -420,7 +420,7 @@ class ContentHandler(Handler):
         """Render the title and stored keyword terms."""
         return f"- {record.handle} — {record.title or ''}: {', '.join(record.keywords)}"
 
-    def _render(self, rows: list[Record], *, view: str) -> str:
+    def _render(self, rows: list[Record], *, view: str, counted: bool = True) -> str:
         if view == "meta":
             return _json(
                 [
@@ -452,13 +452,174 @@ class ContentHandler(Handler):
                     if row.step == 1
                     else self.render_keywords(row)
                 )
-            elif f"- {mask}" not in blocks:
-                # One line for every record of a group this caller cannot read.
+            elif mask == gate.HIDDEN and f"- {mask}" not in blocks:
+                # One line for every record of a group this caller cannot
+                # read. A record of a kind off this surface shows nothing.
                 blocks.append(f"- {mask}")
         for (step, via), blocks in groups.items():
-            parts.append(f"### Step {step} via {via}\n\n" + "\n\n".join(blocks))
-        parts.extend(f"Omitted: {row.omitted} one-step records" for row in focus)
+            if blocks:
+                parts.append(f"### Step {step} via {via}\n\n" + "\n\n".join(blocks))
+        parts.extend(
+            f"Omitted: {row.omitted} one-step records"
+            if counted
+            else "Omitted: not counted"
+            for row in focus
+        )
         return "\n\n".join(parts)
+
+    def _seen_walk(
+        self, content: Content, rows: list[Record], *, limit: int
+    ) -> tuple[list[Record], bool]:
+        """A fisheye's rows with every branch ended at a record the caller
+        may not see (gr8888386), and whether its omitted count may show.
+
+        Content walks every record its own permission model admits; the gate
+        hides more (a kind not served here, off this surface, outside the
+        credential). A hidden record still shows as its placeholder at its
+        step (a record of a kind off this surface shows nothing: _render),
+        but nothing reached through it may show: no record, relation name or
+        step heading.
+
+        Step 1 holds the focus's direct neighbours and its ancestor chain; an
+        ancestor above a hidden ancestor was reached through it and stays
+        only when the focus links to it directly. From step 2 on, the walk's
+        rows do not say which record each was reached from: where some row of
+        the previous step was hidden or dropped, a row is kept only when a
+        record the caller sees at that step reaches it by one of the hops
+        Content's walk takes there (its parent, a child, a link either way),
+        and it is labelled by that hop. A walk with nothing hidden costs no
+        statement.
+
+        Content counts the focus's one-step records it did not return, every
+        ancestor among them, before the gate judges any, and a short walk does
+        not prove it returned them all: each source's links are capped as raw
+        rows before their destinations are deduplicated, and a walk bound to
+        groups skips records it may not read. So a count shows only when it is
+        zero, the walk stopped short of its limit, and nothing in it was
+        hidden or cut; any other count reads "not counted".
+
+        Residual until the gate's scope is inside Content's walk (gate step
+        (a), mcp-dispatch-pg 0.3):
+        - a hidden record still takes a slot of the limit, and a record's
+          step is its distance in the unfiltered walk, so one reached first
+          through a hidden record and later by a longer visible route is
+          left out;
+        - "Omitted: 0" against "not counted" is one bit a hidden record sets,
+          including one of a kind off this surface, which shows no line, and
+          one left out by the raw-link cap or by the groups a walk is bound to;
+        - a group's placeholder line sits where its first hidden record falls
+          in Content's order (_render).
+        """
+        reached = [row for row in rows if row.step]
+        focus = [row for row in rows if not row.step]
+        # A positive count may hold records the gate would hide: never shown.
+        none_left = all(row.omitted == 0 for row in focus)
+        if not reached:
+            return rows, len(rows) < limit and none_left
+        masks = gate.check_read(self._principal(), reached, door=self)
+        hidden = {row.id for row, mask in zip(reached, masks, strict=True) if mask}
+        first = [row for row in reached if row.step == 1]
+        level = self._cut_chain(content, focus, first, hidden)
+        counted = (
+            len(rows) < limit and not hidden and len(level) == len(first) and none_left
+        )
+        kept = [*focus, *level]
+        walked = {row.id for row in first}
+        seen = [row for row in level if row.id not in hidden]
+        for step in range(2, max(row.step or 0 for row in reached) + 1):
+            level = [row for row in reached if row.step == step]
+            if {row.id for row in seen} != walked:
+                near = self._one_step(content, seen, level)
+                level = [
+                    replace(row, via=near[row.id]) for row in level if row.id in near
+                ]
+            kept.extend(level)
+            walked = {row.id for row in reached if row.step == step}
+            seen = [row for row in level if row.id not in hidden]
+        return kept, counted
+
+    def _cut_chain(
+        self,
+        content: Content,
+        focus: list[Record],
+        first: list[Record],
+        hidden: set[int],
+    ) -> list[Record]:
+        """Step 1 without the ancestors reached through a hidden ancestor.
+
+        Content lists the ancestor chain at step 1 by "parent", and a small
+        limit can leave an ancestor out of it. The chain is traced from the
+        focus over parent, then root, through the returned rows only; an
+        ancestor the trace does not reach, whether it sits past a hidden
+        ancestor or past one the limit left out, stays only when the focus
+        links to it, and is then labelled by that link.
+        """
+        chain = {row.id: row for row in first if row.via == "parent"}
+        if not focus or not chain:
+            return first
+        allowed: set[int] = set()
+        at = focus[0]
+        while True:
+            up = at.parent if at.parent is not None else at.root
+            if up is None or up not in chain or up in allowed:
+                break
+            allowed.add(up)
+            if up in hidden:
+                break
+            at = chain[up]
+        beyond = chain.keys() - allowed
+        if not beyond:
+            return first
+        direct = self._linked(content, [focus[0].id])
+        return [
+            replace(row, via=direct[row.id]) if row.id in beyond else row
+            for row in first
+            if row.id not in beyond or row.id in direct
+        ]
+
+    def _one_step(
+        self, content: Content, seen: list[Record], level: list[Record]
+    ) -> dict[int, str | None]:
+        """Each row of level one hop from seen, and the hop that reaches it.
+
+        The hops Content's walk takes past step 1: a record's parent (else
+        its root), its children, and its links either way. No siblings, no
+        ancestor chain, no limit: this only judges rows the walk returned.
+        """
+        if not seen:
+            return {}
+        ids = {row.id for row in seen}
+        by_id = {row.id: row for row in seen}
+        near: dict[int, str | None] = {}
+        for row in seen:
+            up = row.parent if row.parent is not None else row.root
+            if up is not None:
+                near.setdefault(up, "parent")
+        for row in level:
+            if row.parent in ids or (
+                row.parent is None and row.root in ids and by_id[row.root].root is None
+            ):
+                near.setdefault(row.id, "child")
+        for other, via in self._linked(content, sorted(ids)).items():
+            near.setdefault(other, via)
+        return near
+
+    def _linked(self, content: Content, ids: list[int]) -> dict[int, str | None]:
+        """Records ids link to or are linked from, by the relation's name
+        as seen from ids (an incoming link by its inverse, as the walk does)."""
+        found: dict[int, str | None] = {}
+        for link in content.links(ids):
+            if link.dst is not None:
+                found.setdefault(link.dst, link.type)
+        inverse = {
+            name: slug
+            for slug, (name, _) in api.link_types(content).items()
+            if name is not None
+        }
+        for link in content.links(ids, incoming=True):
+            if link.dst is not None:
+                found.setdefault(link.dst, inverse.get(link.type, link.type))
+        return found
 
     def _refuse(self, arguments: dict[str, Any]) -> None:
         if arguments:
@@ -610,12 +771,15 @@ class ContentHandler(Handler):
                 rows = self._read(
                     handle, view=level, depth=depth or 2, limit=limit or 60, mark=mark
                 )
+                counted = True
+                if view == "fisheye":
+                    rows, counted = self._seen_walk(content, rows, limit=limit or 60)
                 if view == "links":
                     body = _relations.render_links(self, content, row)
                 elif view == "history":
                     body = _json([asdict(change) for change in content.history(row.id)])
                 else:
-                    body = self._render(rows, view=view)
+                    body = self._render(rows, view=view, counted=counted)
                     if view in ("full", "summary", "keywords", "fisheye"):
                         body += self._comments(row)
                 blocks.append(notice + body)
