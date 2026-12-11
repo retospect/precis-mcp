@@ -498,6 +498,10 @@ fi
 # record --await watches); the exit code is the replay's (0 = nothing
 # left pending).
 if [[ "${1:-}" == "--replay-notes" ]]; then
+    if (( $# > 1 )); then
+        printf 'unknown argument %s for --replay-notes\n' "$2" >&2
+        exit 2
+    fi
     exec python3 -I "${WORKTREE}/scripts/lib/land_notify.py" --replay
 fi
 
