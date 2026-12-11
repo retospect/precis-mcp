@@ -1315,6 +1315,343 @@ def test_a_planted_handler_connection_use_fails() -> None:
     ]
 
 
+# The content layer's own boundary, the inverse of the two fences above
+# (gr8888994): the fences count SQL on content tables outside the content
+# layer; these tests refuse SQL on any other table inside it. At 7b38adfdc a
+# todo tag rule read ``web_users`` through ``door._connection`` and every
+# test here stayed green.
+CONTENT_LAYER = "src/precis/content/"
+KINDS = "src/precis/content/kinds/"
+#: Schemas the content layer owns whole. In ``public`` it owns only
+#: ``CONTENT_TABLES``, which the ``public`` fence counts.
+OWNED_SCHEMAS = frozenset({"core"})
+_SLOTS = frozenset(
+    {"from", "join", "into", "update", "table", "using", "truncate", "references"}
+)
+#: ``<previous> <slot>`` that names no relation: ``DO UPDATE``, ``FOR
+#: UPDATE``, ``ON UPDATE``, ``IS DISTINCT FROM``, ``RETURNS TABLE``.
+_NOT_SLOTS = {
+    "update": frozenset({"do", "for", "on", "key", "no", "before", "after", "or"}),
+    "from": frozenset({"distinct"}),
+    "table": frozenset({"returns"}),
+}
+#: Words before ``(`` that open a subquery or a list, not a function's
+#: arguments; inside a call's arguments FROM is ``EXTRACT(x FROM y)``.
+_NOT_CALLS = _STARTS | _SQL_WORDS | {"in", "as", "on", "lateral", "any", "all"}
+_CREATES = frozenset(
+    {"table", "unlogged", "temporary", "temp", "index", "unique", "view", "or"}
+)
+
+
+def _statement(words: list[str], ctes: set[str]) -> bool:
+    """Whether a fragment reads as a whole SQL statement, not prose.
+
+    Only a statement's bare or interpolated relation counts: prose such as
+    "delete it from the tree" is not SQL, and composable fragments stay with
+    the fences.
+    """
+    rest = [word for word in words if word != "("]
+    first, second = (rest + ["", ""])[:2]
+    return (
+        first == "select"
+        or (first == "with" and bool(ctes))
+        or (first == "insert" and second == "into")
+        or (first == "delete" and second == "from")
+        or (first == "update" and "set" in rest)
+        or first == "truncate"
+        or (first in {"create", "alter", "drop"} and second in _CREATES)
+    )
+
+
+def _ctes(tokens: list[str], words: list[str]) -> set[str]:
+    """``name AS (``, ``name (columns) AS [NOT] [MATERIALIZED] (``."""
+    names = set()
+    for i, word in enumerate(words):
+        if word != "as" or not i:
+            continue
+        after = i + 1
+        while after < len(words) and words[after] in {"not", "materialized"}:
+            after += 1
+        if after >= len(tokens) or tokens[after] != "(":
+            continue
+        at = i - 1
+        if tokens[at] == ")":
+            nesting = 0
+            while at >= 0:
+                nesting += (tokens[at] == ")") - (tokens[at] == "(")
+                if not nesting:
+                    break
+                at -= 1
+            at -= 1
+        if at >= 0 and _IDENTIFIER.fullmatch(tokens[at]):
+            names.add(_name(tokens[at]))
+    return names
+
+
+def _foreign_at(
+    tokens: list[str], start: int, slot: str, ctes: set[str], statement: bool
+) -> str:
+    """The relation after a slot when the content layer does not own it."""
+    while start < len(tokens) and tokens[start].lower() in {
+        "only",
+        "table",
+        "if",
+        "not",
+        "exists",
+        "lateral",
+    }:
+        start += 1
+    if start >= len(tokens):
+        return ""
+    if tokens[start] == "{":
+        return "{_dynamic}" if statement else ""
+    if not _IDENTIFIER.fullmatch(tokens[start]):
+        return ""  # A subquery, VALUES list or punctuation.
+    name = _name(tokens[start])
+    qualified = start + 2 < len(tokens) and tokens[start + 1] == "."
+    end = start + 3 if qualified else start + 1
+    if end < len(tokens) and tokens[end] == "(" and slot not in _TABLE_SLOTS:
+        return ""  # FROM unnest(...), JOIN core.state(...): a function.
+    if not qualified:
+        owned = name in _TABLES or name in ctes
+        return "" if owned or not statement else name
+    target = tokens[start + 2]
+    table = _name(target) if _IDENTIFIER.fullmatch(target) else "{_dynamic}"
+    if name in OWNED_SCHEMAS or (name == "public" and table in _TABLES):
+        return ""
+    return f"{name}.{table}"
+
+
+def _foreign_relations(sql: str) -> list[str]:
+    """Relations a fragment reads or writes outside the content layer's own.
+
+    Owned: any ``core.<name>`` and ``CONTENT_TABLES``, bare or
+    ``public.``-qualified, plus the fragment's own CTE names. A qualified
+    relation in any other schema counts in every SQL-looking fragment; a
+    bare or interpolated one only in a whole statement (``_statement``).
+    Function calls, subqueries and ``EXTRACT(x FROM y)`` are no relations.
+    """
+    tokens = [m[0] for m in _TOKEN.finditer(sql) if m.lastgroup != "omit"]
+    words = [token.lower() for token in tokens]
+    if not tokens or not _looks_sql(tokens) or not _SQL_WORDS & set(words):
+        return []
+    ctes = _ctes(tokens, words)
+    statement = _statement(words, ctes)
+    found: list[str] = []
+    depth = 0
+    calls: set[int] = set()
+    lists: set[int] = set()
+    for i, token in enumerate(tokens):
+        word = words[i]
+        previous = words[i - 1] if i else ""
+        slot = ""
+        if token == "(":
+            depth += 1
+            following = words[i + 1] if i + 1 < len(words) else ""
+            if (
+                i
+                and _IDENTIFIER.fullmatch(tokens[i - 1])
+                and previous not in _NOT_CALLS
+                and following not in {"select", "with", "values"}
+            ):
+                calls.add(depth)
+        elif token == ")":
+            calls.discard(depth)
+            lists.discard(depth)
+            depth -= 1
+        elif token == ";":
+            lists.clear()
+        elif word in _END_RELATIONS:
+            lists.discard(depth)
+        elif token == "," and depth in lists:
+            slot = ","
+        elif (
+            word in _SLOTS
+            and previous != "."
+            and previous not in _NOT_SLOTS.get(word, ())
+            and not (word == "from" and depth in calls)
+        ):
+            slot = word
+            if word in {"from", "join", "using", "truncate"}:
+                lists.add(depth)
+        if slot:
+            relation = _foreign_at(tokens, i + 1, slot, ctes, statement)
+            if relation:
+                found.append(relation)
+    return found
+
+
+def _foreign_sql(sources: dict[str, str]) -> list[str]:
+    """SQL on a relation the content layer does not own, in any content module."""
+    return [
+        f"{rel}:{line}: {', '.join(found)}"
+        for rel, text in sorted(sources.items())
+        if rel.startswith(CONTENT_LAYER)
+        for line, sql in _strings(ast.parse(text, filename=rel))
+        if (found := _foreign_relations(sql))
+    ]
+
+
+def test_the_content_layer_runs_sql_only_on_its_own_tables() -> None:
+    """gr8888994: no module under ``src/precis/content/`` names another table.
+
+    Accounts, vault, job and port rows belong to their owners' interfaces, not
+    to a kind's SQL. None is named today, so there is no baseline: the first
+    one fails.
+    """
+    found = _foreign_sql(_sources()["source"])
+    assert not found, "\n".join(
+        [
+            *found,
+            "The content layer runs SQL on core and its own tables only; "
+            "ask the owning module's interface instead.",
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("sql", "foreign"),
+    [
+        ("SELECT abbrev, disabled_at FROM web_users WHERE login = %s", ["web_users"]),
+        ("SELECT a FROM public.web_users", ["public.web_users"]),
+        ("SELECT a FROM vault.secret", ["vault.secret"]),
+        ("FROM job.runs r", ["job.runs"]),
+        ("SELECT 1 FROM refs r JOIN web_users u ON u.id = r.owner", ["web_users"]),
+        ("SELECT 1 FROM refs, web_users", ["web_users"]),
+        ("SELECT 1 FROM core.record r, pg_catalog.pg_class c", ["pg_catalog.pg_class"]),
+        ("INSERT INTO web_users (login) VALUES (%s)", ["web_users"]),
+        ("UPDATE web_users SET abbrev = %s", ["web_users"]),
+        ("DELETE FROM web_users WHERE login = %s", ["web_users"]),
+        # Writes name no content table: the public fence counts test writes.
+        (
+            "DELETE FROM grants USING web_users w WHERE w.id = 1",
+            ["grants", "web_users"],
+        ),
+        ("TRUNCATE grants, web_users", ["grants", "web_users"]),
+        (
+            "INSERT INTO grants (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = 1",
+            ["grants"],
+        ),
+        ("CREATE TABLE IF NOT EXISTS audit (id int)", ["audit"]),
+        ("SELECT x FROM refs WHERE id IN (SELECT ref FROM grants)", ["grants"]),
+        ("SELECT (SELECT n FROM quota) FROM refs", ["quota"]),
+        ("SELECT array(SELECT n FROM quota)", ["quota"]),
+        ("SELECT a FROM {_dynamic} WHERE b", ["{_dynamic}"]),
+        ("SELECT a FROM public.{_dynamic}", ["public.{_dynamic}"]),
+        (
+            "WITH t AS (SELECT 1) SELECT * FROM t JOIN web_users w ON true",
+            ["web_users"],
+        ),
+    ],
+)
+def test_foreign_relations_are_found(sql: str, foreign: list[str]) -> None:
+    assert _foreign_relations(sql) == foreign
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT name, dim FROM core.embedder",
+        "SELECT * FROM core.{_dynamic}",
+        "SELECT * FROM refs r JOIN public.chunks c ON c.ref = r.id",
+        "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(%s, 0))",
+        "SELECT * FROM unnest(%s) AS u(x)",
+        "SELECT * FROM core.state(%s)",
+        "SELECT extract(epoch FROM r.created_at) FROM refs r",
+        "SELECT a IS DISTINCT FROM b FROM refs",
+        "SELECT id FROM refs FOR UPDATE",
+        "WITH recent (id) AS MATERIALIZED (SELECT id FROM refs) SELECT * FROM recent",
+        "SELECT * FROM (VALUES (1)) v(x)",
+        "SELECT * FROM refs r JOIN LATERAL (SELECT 1) s ON true",
+        # Prose and composable pieces without a qualified foreign name.
+        "{_dynamic} (from {_dynamic}: {_dynamic})",
+        "delete it from the tree",
+        "from the owner's list",
+        "with the tag from the user",
+        "Where the message is delivered, e.g. discord/<g>/<c>/<t>.",
+        " FROM web_users",
+    ],
+)
+def test_owned_relations_and_prose_are_not_foreign(sql: str) -> None:
+    assert _foreign_relations(sql) == []
+
+
+def test_a_planted_foreign_statement_fails() -> None:
+    """The 7b38adfdc shape: a kind's tag rule reading ``web_users``."""
+    planted = {
+        "src/precis/content/kinds/planted.py": (
+            "def owner(connection, login):\n"
+            "    return connection.execute(\n"
+            '        "SELECT abbrev, disabled_at FROM web_users WHERE login = %s",\n'
+            "        (login,),\n"
+            "    ).fetchone()\n"
+        ),
+        "src/precis/elsewhere.py": 'SQL = "SELECT 1 FROM web_users"\n',
+    }
+    assert _foreign_sql(planted) == ["src/precis/content/kinds/planted.py:3: web_users"]
+
+
+_RAW = frozenset({"_connection", "_pool"})
+
+
+def _kind_raw_connection_uses(sources: dict[str, str]) -> list[str]:
+    """Any ``<x>._connection`` / ``<x>._pool``, or ``getattr`` of either, in a kind.
+
+    Wider than the ``self.`` check above: a tag rule gets the door as an
+    argument, and ``door._connection`` is the same raw connection.
+    """
+    found = []
+    for rel, text in sorted(sources.items()):
+        if not rel.startswith(KINDS):
+            continue
+        for node in ast.walk(ast.parse(text, filename=rel)):
+            if isinstance(node, ast.Attribute) and node.attr in _RAW:
+                found.append(f"{rel}:{node.lineno}: .{node.attr}")
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in {"getattr", "setattr", "hasattr"}
+                and len(node.args) > 1
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value in _RAW
+            ):
+                found.append(
+                    f"{rel}:{node.lineno}: {node.func.id} {node.args[1].value}"
+                )
+    return sorted(found, key=lambda line: (line.split(":")[0], int(line.split(":")[1])))
+
+
+def test_kind_modules_do_not_reach_a_raw_connection() -> None:
+    """gr8888994: a kind module touches no door's (or anyone's) connection.
+
+    At 7b38adfdc ``OwnerKeepsTag`` read ``door._connection`` in a tag rule,
+    which the subclass check above cannot see. None is used today, so there
+    is no baseline: the first use fails.
+    """
+    found = _kind_raw_connection_uses(_sources()["source"])
+    assert not found, "\n".join(
+        [*found, "Use the content interface; the connection belongs to handler.py."]
+    )
+
+
+def test_a_planted_kind_raw_connection_use_fails() -> None:
+    planted = {
+        "src/precis/content/kinds/planted.py": (
+            "class Rule:\n"
+            "    def __call__(self, who, content, write, door):\n"
+            "        connection = door._connection.get()\n"
+            "        pool = getattr(door, '_pool')\n"
+            "        return connection, pool\n"
+        ),
+        "src/precis/content/handler.py": "x = self._connection\n",
+        "src/precis/content/side.py": "x = content._connection\n",
+    }
+    assert _kind_raw_connection_uses(planted) == [
+        "src/precis/content/kinds/planted.py:3: ._connection",
+        "src/precis/content/kinds/planted.py:4: getattr _pool",
+    ]
+
+
 def test_every_core_table_upstream_creates_is_fenced() -> None:
     """Every ``CREATE TABLE core.…`` mcp-dispatch-pg ships, the partition
     template ``core.%I`` included, is matched as DDL and as a read."""
