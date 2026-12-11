@@ -110,6 +110,28 @@ from precis.embedder import (
 MODULE = Module("precis_content", files(__package__).joinpath("migrations"))
 
 
+def copied_layout_kinds() -> tuple[str, ...]:
+    """Every kind a copied database serves once PRECIS_CORE_KINDS names it.
+
+    That is the kind registry (precis.content.registry), which
+    core_kinds() validates the setting against: on a copied database a kind without a core handler is not
+    served at all. Skills, docs and their example checks teach the copied
+    layout, so they are judged by these kinds' core wrappers, whatever this
+    process enables; a kind keeps its legacy spelling until it has a core
+    handler. Production's own setting lives outside the repository.
+    """
+    return tuple(sorted(registry.entries()))
+
+
+def core_handler_class(kind: object) -> type[Any] | None:
+    """The ContentHandler class serving ``kind`` on this process, else None."""
+    selected = core_kind_for(kind) if isinstance(kind, str) else None
+    if selected is None:
+        return None
+    cls: type[Any] = registry.handler_class(selected)
+    return cls
+
+
 def core_kinds() -> frozenset[str]:
     """Read and validate the explicit per-kind storage switch.
 

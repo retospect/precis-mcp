@@ -156,6 +156,18 @@ After the copy, a kind is served only once it is on the new layout.
 `PRECIS_CORE_KINDS` names the kinds served there.
 The startup banner shows the remaining kinds as unavailable.
 
+A kind served there reads its neighbourhood with `view: "fisheye"` and
+`depth` 1 to 3. The older spellings are refused with the call that
+replaces them: `extent` (`"fisheye+1hop"` becomes `"view": "fisheye",
+"depth": 1`, `"verbatim"` becomes `"view": "full"`) and eye-ladder labels
+on `view`. Two features are cut, with no equivalent there: `ring` (ring
+filters on the neighbourhood) and the `+recall` suffix (nearest records
+by meaning). A get of one record with no view now reads its depth-1 fisheye
+(the record, then its neighbours); pass `"view": "full"` for the record
+alone.
+A meaning search that cannot run because an embedding partition has no
+index yet answers by words and says so.
+
 After the copy, run `precis derive run` as a long-running process so new
 records receive keywords and summaries. Copied records keep their copied
 derived data; this command drains work enqueued by new writes and edits.

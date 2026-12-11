@@ -41,7 +41,7 @@ transaction with a verify:
       SELECT ref_id, title, retired_at FROM refs WHERE ref_id = <id>;
       COMMIT;"
 
-Then `get {"path": "memory/get", "id": "me<id>", "extent": "fisheye+1hop"}` and check the links
+Then `get {"path": "memory/get", "id": "me<id>", "view": "fisheye", "depth": 1}` and check the links
 are present. Caveat: a node that was *superseded* (merged into a survivor) had
 its links migrated to the survivor at that time; undeleting the original
 restores only what is still on it, and the survivor keeps the migrated links.

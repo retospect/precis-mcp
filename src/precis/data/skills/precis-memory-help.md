@@ -97,14 +97,20 @@ counts grouped by that namespace.
 ## Open a memory by id
 
 ```python
-get {"path": "memory/get", "id": "me47"}
+get {"path": "memory/get", "id": "me47"}  # the depth-1 fisheye: the memory, then its neighbours
+get {"path": "memory/get", "id": "me47", "view": "full"}  # the memory alone
 get {"path": "memory/get", "id": ["me47", "me48"], "view": "summary"}
 get {"path": "memory/get", "id": "me47", "view": "meta", "mark": null}
 get {"path": "memory/get", "id": "me47", "view": "history"}
 ```
 
 Get views are `full`, `summary`, `keywords`, `fisheye`, `meta`, `links`
-and `history`. The default full view preserves stored prose. Summary
+and `history`. With no view, one handle reads exactly as
+`view: "fisheye"` with `depth: 1`: the full text, then its neighbours
+as summaries grouped by how they are reached. A neighbour your own get
+could not read shows only as a placeholder. A list of handles reads
+`full`. `view: "full"` preserves
+stored prose and nothing else. Summary
 uses the stored summary or an excerpt; keywords uses stored terms. Meta
 exposes record fields including data, tags and the current hash. History
 returns the record's changes. Batch reads preserve caller order and
@@ -120,7 +126,10 @@ get {"path": "memory/get", "id": "me47", "view": "fisheye", "depth": 2, "limit":
 The focus is full text, first-step neighbours are summaries and more
 distant neighbours are keywords. Neighbours are grouped by step and
 relation; the answer reports omitted one-step records. Depth is 1–3;
-limit is positive. See [[precis-fisheye-help]].
+limit is positive; `depth` or `limit` without a view also read the
+fisheye. The older `"extent": "fisheye+1hop"` spelling is refused with
+this call as its next step; `ring` and the `+recall` suffix have no
+equivalent here. See [[precis-fisheye-help]].
 
 ## Edit a memory in place
 ## Rewrite a memory body without losing its id or links

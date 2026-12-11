@@ -6,7 +6,7 @@ summary: principle — reason and act through structured tools; stable handles, 
 answers:
   - which principle covers structured tools and bounded views?
   - what is the canonical exploratory memory-navigation procedure?
-  - when does an exploratory read prefer fisheye+2hop?
+  - when does an exploratory read prefer an explicit fisheye?
 flavor: concept
 status: active
 parent: soul
@@ -28,7 +28,9 @@ completeness.
 
 Exploratory memory navigation follows the one canonical procedure:
 [[precis-fisheye-help]] § "The second hop". It fires on exploration, not
-on every memory read: an explicit narrow request stays narrow. This is agent guidance, not a runtime default; gr564250 is
+on every memory read: an explicit narrow request stays narrow. The runtime default is a depth-1 preview (a plain get); the explicit
+fisheye is depth 1 too, its default, until a deeper walk stops passing
+through records the caller may not read; gr564250 is
 wontfix — two-hop browsing was accepted as sufficient, so do not
 reopen three-hop search to implement the preference.
 

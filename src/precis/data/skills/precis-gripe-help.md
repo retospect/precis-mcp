@@ -392,15 +392,15 @@ Resume the todo with `create {"path": "todo/tag", "id": "<T>", "add": ["STATUS:o
 
 ```python
 get {"path": "gripe/get", "id": 42}
-# → title card + body: header + tags + title + comment count + a one-line
-#   gist of the newest comment, then the body (a long one is head+tail-
-#   clipped; the cut marker names view='body'). A gripe with a summary
-#   also shows it — "summary (through comment N · current|STALE): …"
+# → the depth-1 fisheye: title + body, then its neighbours grouped by
+#   relation (`### Step 1 via …`), then the five newest comments.
+#   A list of ids reads view=full for each.
+get {"path": "gripe/get", "id": 42, "view": "fisheye", "depth": 1}  # the same read, spelled out
 get {"path": "gripe/get", "id": 42, "view": "body"}  # the body, uncapped
-get {"path": "gripe/get", "id": 42, "extent": "summary"}  # the current-state summary, uncapped
+get {"path": "gripe/get", "id": 42, "view": "summary"}  # the current-state summary, uncapped
 get {"path": "gripe/get", "id": 42, "view": "comments"}  # every comment, oldest first,
                                          # paged whole (never cut mid-text)
-get {"path": "gripe/get", "id": 42, "view": "full"}  # summary + body + comments on one page
+get {"path": "gripe/get", "id": 42, "view": "full"}  # title + body + the five newest comments, no neighbours
 ```
 
 The `view=` vocabulary on one gripe: `body`, `summary`, `comments`,
@@ -615,7 +615,7 @@ A hard gate runs either way: every `an<N>`/`co<N>` anchor and every
 one refuses naming it — and a raw `path`/`path::qual` refuses outright
 (the summary carries handles only; mint with the `alias` put first).
 `"through": "<N>"` pins the coverage point on
-a manual write. `get {"path": "gripe/get", "id": 42, "extent": "summary"}` reads the
+a manual write. `get {"path": "gripe/get", "id": 42, "view": "summary"}` reads the
 block uncapped.
 
 ## A stack trace fails — which gripe owns it?

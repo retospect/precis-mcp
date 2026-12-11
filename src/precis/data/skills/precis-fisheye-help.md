@@ -12,7 +12,7 @@ answers:
   - how is fisheye different from view='toc'?
   - how do I walk a memory's links?
   - why does extent='fisheye' on a measure or a web page raise Unsupported?
-applies-to: memory/get view=fisheye; get extent on kinds declaring it
+applies-to: memory/get, gripe/get and todo/get view=fisheye and the default get; get extent on kinds declaring it
 tags: addressing, verbs
 status: active
 ---
@@ -42,6 +42,13 @@ get {"path": "skill/get", "id": "precis-get-help", "extent": "verbatim"}  # a sk
 get {"path": "skill/get", "id": "precis-get-help", "extent": "fisheye+1hop"}  # a skill: the section map + its wikilink ring
 get {"path": "finding/get", "id": ["fi12", "fi40", "fi41"], "extent": "fisheye+1hop"}  # one combined eye
 ```
+
+Memory, gripe and todo (served from the new layout) take `view: "fisheye"` and
+`depth` 1–3 (default 1), and a plain `get` of one handle is exactly the
+depth-1 fisheye (`view: "full"` reads the record alone; a list of
+handles reads full). `extent`, `ring` and `+recall`
+are refused there with the served call as the next step; the ladder below
+is for the other kinds.
 
 A list `id=[…]` (up to 50) is **one combined eye**, not one per id:
 items of one parent render under its head (five `pc` chunks of a paper
@@ -219,9 +226,9 @@ then at most 3 rows. `precis-link-reason-help`.
 |---|---|---|
 | **Claim graph** | `establishes`, `corroborates`, `contradicts`, `refines`, `conjunct-of`, `disputes`, `motivated-by` | `get {"path": "finding/get", "id": "fi42", "extent": "fisheye+1hop"}` → `Claim graph:` · `<-establishes: pa5 — …` · `<-refines: fi77 — …` (fi77 refines this); a claim hub leads with its trust posture (`precis-finding-help`) |
 | **Roadmap** | `serves`, `served-by` | `get {"path": "quest/get", "id": "qu12", "extent": "fisheye+1hop"}` → `Roadmap:` · `serves: qu3 — Grow the mesh` · `served-by: qu40 — …` · `served-by: pa88 — …`; a todo that `serves` a quest shows the same block. Serving **sub-quests list before any paper** — a hub with hundreds of serving papers can't hide them behind the cap |
-| **Dependencies** | `blocks`, `blocked-by` | `get {"path": "todo/get", "id": "td17", "extent": "fisheye+1hop"}` → `Dependencies:` · `blocked-by: td9 — …`; either stored slug reads from the focus's side |
+| **Dependencies** | `blocks`, `blocked-by` | `get {"path": "todo/get", "id": "td17", "view": "fisheye", "depth": 1}` → `### Step 1 via blocked-by` · `## td9 — …`; either stored slug reads from the focus's side |
 | **Taxonomy** | `specialises`, `generalises`, `instance-of`, `has-instance`, `quantifies`, `quantified-by` | `get {"path": "taxon/get", "id": "tn88", "extent": "fisheye+1hop"}` → `Taxonomy:` · `specialises: tn2 — Faradaic efficiency` · `has-instance: fi5 — FE at −0.5 V` |
-| **Concepts** | `has-prerequisite`, `prerequisite-of`, `analogy-of`, `contrasts-with` | `get {"path": "concept/get", "id": "cn9", "extent": "fisheye+1hop"}` → `Concepts:` · `has-prerequisite: cn4 — Maxwell counting` |
+| **Concepts** | `has-prerequisite`, `prerequisite-of`, `analogy-of`, `contrasts-with` | `get {"path": "concept/get", "id": "cn9", "view": "fisheye", "depth": 1}` → `Concepts:` · `has-prerequisite: cn4 — Maxwell counting` |
 | **Parts** | `contains`, `part-of`, `made-of`, `used-in` | `get {"path": "component/get", "id": "cp3", "extent": "fisheye+1hop"}` → `Parts:` · `contains: cp7 — Bipolar plate`; on `cp7` the same row reads `part-of: cp3`; a component `part-of` another component reads `contains:` on its parent's eye |
 | **Argument** | `entails`, `entailed-by`, `qualifies`, `qualified-by`, `derived-from`, `derived-into` | `get {"path": "finding/get", "id": "fi12", "extent": "fisheye+1hop"}` → `Argument:` · `derived-from: fi3 — …` |
 | **Notes & links** | `related-to`, `see-also`, `supports`, `cites`, `generalises`, `corrects` | `get {"path": "paper/get", "id": "pa5", "extent": "fisheye+1hop"}` → `Notes & links:` · `related-to: fi77 — Read this for the floppy modes`; a finding joins a quest by `serves` (a `supports` edge on a quest is refused), so it reads `served-by:` under `Roadmap` on the quest, listed after sub-quests and before papers |
@@ -248,12 +255,11 @@ A **quest** eye opens with its gist — the striving statement +
 `rubric:`/`demand:`/`supply:` lines from meta — not its logbook
 (`view='logbook'`).
 
-A **todo** eye adds `status: <STATUS> · prio: <N>` to the focal card
-(prio is the effective sort value — unset rides as the default 5, and
-the ladder name rides along: `prio: 5 (normal)`) and a
-`— tree —` ring at `fisheye+1hop`: parent, peers, children from
-`parent_id`, or a `lone leaf` line when it has none. These sit alongside
-its `Dependencies:` and other link groups (`precis-todo-help`).
+A **todo** is served from the new layout: its fisheye is the shared
+one, the todo in full, then its neighbours as summaries grouped by how
+they are reached (`### Step 1 via parent`, `via child`, `via sibling`,
+and one group per link relation such as `via blocked-by`), then
+`Omitted: N one-step records` (`precis-todo-help`).
 
 ## Memory rings
 

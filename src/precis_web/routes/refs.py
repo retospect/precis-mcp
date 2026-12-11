@@ -3577,7 +3577,11 @@ async def _content_detail(
         return rows[0].title
 
     title = await asyncio.to_thread(read_title)
-    body, failed = await await_dispatch(request, "get", {"kind": kind, "id": ident})
+    # The page shows the record itself; an agent's default get previews its
+    # neighbours too, so name the plain read.
+    body, failed = await await_dispatch(
+        request, "get", {"kind": kind, "id": ident, "view": "full"}
+    )
     return templates.TemplateResponse(
         request,
         "refs/content_detail.html.j2",

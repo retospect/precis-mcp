@@ -13,7 +13,7 @@ answers:
   - what does a rescue:<class> tag mean, and how do I read the rescue queue?
   - what may a dispatched slice write over the MCP?
   - what is a pillar quest, and why is a paper a month todo and not a quest?
-applies-to: search (t='todo', view='work'); todo/get (extent='fisheye+1hop'); todo/tag (add=['claimed-by:…'])
+applies-to: search (t='todo', view='work'); todo/get (view='fisheye', depth=1); todo/tag (add=['claimed-by:…'])
 tags: [workflow]
 kinds: [todo, quest, gripe]
 governs: [factory]
@@ -103,12 +103,15 @@ handle in yours so the count finds you:
 create {"path": "fleet/edit", "id": "fl123", "mode": "replace", "slice": "td540848"}
 ```
 
-One node with its tree place (parent, peers, children, each with its
-icon) sits under a `— tree —` ring (`part-of:`, `peers (N):`,
-`contains (N):`):
+One node with its neighbourhood: the todo in full, then its neighbours
+as summaries grouped by how they are reached (`### Step 1 via parent`,
+`### Step 1 via child`, `### Step 1 via sibling`, one group per link
+relation such as `### Step 1 via blocked-by`), then
+`Omitted: N one-step records`. A plain get of one todo is this same
+read:
 
 ```python
-get {"path": "todo/get", "id": 540848, "extent": "fisheye+1hop"}
+get {"path": "todo/get", "id": 540848, "view": "fisheye", "depth": 1}
 get {"path": "todo/get", "id": 540836, "view": "tree"}  # one root in full
 ```
 

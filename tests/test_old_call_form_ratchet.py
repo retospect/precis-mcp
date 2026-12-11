@@ -24,6 +24,7 @@ from precis.mcpd.translate import (
     translate,
     translate_text,
 )
+from precis.skill_audit import retired_core_calls, retired_core_member
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "tests/data/old_call_form_baseline.json"
@@ -304,6 +305,163 @@ def test_baseline_write_only_lowers(tmp_path: Path) -> None:
     assert json.loads(baseline.read_text(encoding="utf-8")) == {}
     with pytest.raises(ValueError, match="paper/get"):
         check({"new": [hit]}, tmp_path / "missing.json", write=True)
+
+
+#: Repository prose an agent reads besides the shipped data files.
+AGENT_DOCS = ("AGENTS.md", "CLAUDE.md", ".kimi-code/AGENTS.md")
+
+
+def retired_core_hits(root: Path) -> dict[str, list[Hit]]:
+    """New-form examples on a kind production serves from core that still use
+    a retired spelling (``extent``, ``ring``, an eye-ladder ``view``). No
+    baseline: the host refuses each with the served call, so none may ship.
+    Kinds not served from core keep their spelling until they move."""
+    paths = [
+        path
+        for path in (root / "src").rglob("*")
+        if path.suffix in DATA_SUFFIXES and path.is_file()
+    ]
+    paths += [root / name for name in AGENT_DOCS if (root / name).is_file()]
+    paths += sorted((root / "docs").rglob("*.md"))
+    found: dict[str, list[Hit]] = {}
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        hits = [
+            Hit(example.line, f"-> {served}")
+            for example, served in retired_core_calls(text)
+        ]
+        if path.suffix == ".yaml":
+            hits.extend(_structured_hits(text))
+        if path.suffix == ".md":
+            hits.extend(_applies_to_hits(text))
+        if hits:
+            found[path.relative_to(root).as_posix()] = hits
+    return found
+
+
+#: ``<kind>/get (<arguments>)`` in a skill's ``applies-to:`` frontmatter line.
+_APPLIES_GET = re.compile(r"\b([a-z][a-z0-9_-]*)/get \(([^)]*)\)")
+
+
+def _applies_to_hits(text: str) -> Iterator[Hit]:
+    """A skill's ``applies-to:`` line naming a retired read spelling on a kind
+    served from core (``todo/get (extent='fisheye+1hop')``)."""
+    from precis.content import copied_layout_kinds
+
+    served = set(copied_layout_kinds())
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.startswith("applies-to:"):
+            continue
+        for match in _APPLIES_GET.finditer(line):
+            kind, arguments = match.groups()
+            if kind in served and ("extent" in arguments or "fisheye+" in arguments):
+                yield Hit(number, f"-> applies-to {match.group(0)}")
+
+
+def _structured_hits(text: str) -> Iterator[Hit]:
+    """The skill-eval judge's ``{verb, kind, args}`` call entries, judged like
+    a written call on ``<kind>/<verb>``."""
+    import yaml
+    from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
+
+    def walk(node: Node) -> Iterator[MappingNode]:
+        if isinstance(node, MappingNode):
+            keys = {k.value for k, _ in node.value if isinstance(k, ScalarNode)}
+            if {"verb", "kind"} <= keys:
+                yield node
+            for _, value in node.value:
+                yield from walk(value)
+        elif isinstance(node, SequenceNode):
+            for child in node.value:
+                yield from walk(child)
+
+    document = yaml.compose(text, Loader=yaml.SafeLoader)
+    if document is None:
+        return
+    for node in walk(document):
+        entry = yaml.safe_load(yaml.serialize(node))
+        args = entry.get("args") or {}
+        if not isinstance(args, dict) or not isinstance(entry.get("kind"), str):
+            continue
+        call = {"path": f"{entry['kind']}/{entry['verb']}", **args}
+        served = retired_core_member(call)
+        if served is not None:
+            yield Hit(node.start_mark.line + 1, f"-> args {served}")
+
+
+def test_no_retired_spelling_on_a_served_core_kind() -> None:
+    found = retired_core_hits(ROOT)
+    fix = "scripts/codemod-calls retire-core --write <file>"
+    assert not found, f"{fix}\n" + "\n".join(
+        f"{name}:{hit.line}: {hit.call}" for name, hits in found.items() for hit in hits
+    )
+
+
+def test_a_new_extent_example_on_a_core_kind_fails(tmp_path: Path) -> None:
+    docs = {
+        "AGENTS.md": 'get {"path": "memory/get", "id": "me1", "extent": "fisheye+2hop"}',
+        "docs/runbook.md": 'get {"path": "gripe/get", "id": 4, "extent": "summary"}',
+        "src/precis/data/skills/x.md": (
+            # paper is not served from core: its spelling stays until it moves.
+            'get {"path": "paper/get", "id": "pa1", "extent": "fisheye"}\n'
+            'get {"path": "memory/get", "id": "me1", "view": "fisheye", "depth": 2}'
+        ),
+    }
+    for name, text in docs.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    found = retired_core_hits(tmp_path)
+    assert sorted(found) == ["AGENTS.md", "docs/runbook.md"]
+    assert '"view": "fisheye", "depth": 2' in found["AGENTS.md"][0].call
+    assert '"view": "summary"' in found["docs/runbook.md"][0].call
+
+
+def test_a_batch_member_and_an_eval_entry_are_judged_too(tmp_path: Path) -> None:
+    """Review repro: a get batch with one retired member, and the eval
+    judge's structured {verb, kind, args} entries, were not examined."""
+    batch = (
+        'get {"calls": [{"path": "skill/get", "id": "soul"}, '
+        '{"path": "todo/get", "id": "td1", "extent": "fisheye+1hop"}]}'
+    )
+    evals = (
+        "cases:\n"
+        "  - expect:\n"
+        "      calls:\n"
+        "        - {verb: get, kind: memory, args: {id: me1, view: fisheye+1hop}}\n"
+        "        - {verb: get, kind: paper, args: {id: pa1, extent: fisheye}}\n"
+    )
+    for name, text in {
+        "docs/batch.md": batch,
+        "src/precis/data/skill-evals/x.yaml": evals,
+    }.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    found = retired_core_hits(tmp_path)
+    (member,) = found["docs/batch.md"]
+    # The valid sibling is kept as written; only the retired member changes.
+    assert member.call == (
+        '-> get {"calls": [{"path": "skill/get", "id": "soul"}, '
+        '{"path": "todo/get", "id": "td1", "view": "fisheye", "depth": 1}]}'
+    )
+    (entry,) = found["src/precis/data/skill-evals/x.yaml"]
+    assert entry.line == 4 and "'view': 'fisheye', 'depth': 1" in entry.call
+
+
+def test_an_applies_to_line_with_a_retired_spelling_fails(tmp_path: Path) -> None:
+    """Review repro: precis-work-help's frontmatter still taught
+    ``todo/get (extent='fisheye+1hop')``."""
+    skill = tmp_path / "src/precis/data/skills/x.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text(
+        "---\n"
+        "applies-to: todo/get (extent='fisheye+1hop'); paper/get (extent='fisheye')\n"
+        "---\n",
+        encoding="utf-8",
+    )
+    (hit,) = retired_core_hits(tmp_path)["src/precis/data/skills/x.md"]
+    assert hit.line == 2 and "todo/get" in hit.call
 
 
 if __name__ == "__main__":

@@ -44,7 +44,7 @@ get {"path": "math/get", "q": "population of Ireland"}  # compute
 | `id` | str | Identifier — the **handle** (`<2-char code><id>`, e.g. `pa5`, `me47`) is canonical; copy it with its prefix. Papers also accept a DOI (`"id": "10.x/y"`). Some kinds accept `id` *or* `q`. |
 | `view` | str | Display variant. Kind-specific (`'abstract'`, `'toc'`, `'bibtex'`, `'cite/bib'`, …). A fisheye-ladder label here (`view='fisheye+1hop'`) is the deprecated spelling of `extent=`; `full=` is the deprecated spelling of `extent='verbatim'` — both still route and announce the read on `interpreted:`. |
 | `q` | str | Free-text query for compute-style kinds. |
-| `extent` | str | The fisheye ladder's rung on kinds declaring it — `fisheye`, `fisheye+1hop`, `fisheye+2hop`, optionally `+recall` (up to 8 nearest same-kind + finding refs by embedding, inside the focus's `SPACE:` when it has one — no `SPACE:` tag recalls unrestricted; a ring `space=` filter overrides) — the node with its neighborhood (`precis-fisheye-help`). |
+| `extent` | str | The fisheye ladder's rung on kinds declaring it — `fisheye`, `fisheye+1hop`, `fisheye+2hop`, optionally `+recall` (up to 8 nearest same-kind + finding refs by embedding, inside the focus's `SPACE:` when it has one — no `SPACE:` tag recalls unrestricted; a ring `space=` filter overrides) — the node with its neighborhood (`precis-fisheye-help`). Memory, gripe and todo take `view: "fisheye"` and `depth` instead, and their plain get of one handle is the depth-1 fisheye. |
 | other keys | | Typed extras for views that need them (`entry`, `depth`, `context`, …) are plain keys beside the others. An unknown key fails the call as `unknown argument`. |
 
 Most kinds list their views in `precis-<kind>-help`. For `websearch`,

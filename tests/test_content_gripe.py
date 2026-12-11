@@ -159,7 +159,9 @@ def test_get_shows_five_newest_comments_with_bounded_text_and_full_read_call(
         for n in range(6)
     ]
     long = content.put("gripe_comment", under=parent.id, text="x" * 500 + "THE END")
-    body = handler.get(id=parent.id).body
+    # The comment block under the record alone; the plain get is the depth-1
+    # fisheye, which also lists the pieces as step-1 children.
+    body = handler.get(id=parent.id, view="full").body
     assert (
         body.index("Own body") < body.index(long.handle) < body.index(pieces[-1].handle)
     )

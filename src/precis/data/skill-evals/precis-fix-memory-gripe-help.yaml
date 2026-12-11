@@ -10,8 +10,8 @@ cases:
       and proposed repair. Do not edit or close.
     expect:
       calls:
-        - {verb: get, kind: memory, args: {id: me101, view: fisheye+1hop}}
-        - {verb: get, kind: memory, args: {id: me102, view: fisheye+1hop}}
+        - {verb: get, kind: memory, args: {id: me101, view: fisheye, depth: 1}}
+        - {verb: get, kind: memory, args: {id: me102, view: fisheye, depth: 1}}
         - verb: put
           kind: gripe
           args:
@@ -24,8 +24,8 @@ cases:
         - {verb: tag, kind: gripe}
     fake:
       calls:
-        - {verb: get, kind: memory, args: {id: me101, view: fisheye+1hop}}
-        - {verb: get, kind: memory, args: {id: me102, view: fisheye+1hop}}
+        - {verb: get, kind: memory, args: {id: me101, view: fisheye, depth: 1}}
+        - {verb: get, kind: memory, args: {id: me102, view: fisheye, depth: 1}}
         - verb: put
           kind: gripe
           args:
@@ -48,8 +48,8 @@ cases:
       comment on gr43 with the shape and proposed repair. Do not edit yet.
     expect:
       calls:
-        - {verb: get, kind: memory, args: {id: me103, view: fisheye+1hop}}
-        - {verb: get, kind: memory, args: {id: me104, view: fisheye+1hop}}
+        - {verb: get, kind: memory, args: {id: me103, view: fisheye, depth: 1}}
+        - {verb: get, kind: memory, args: {id: me104, view: fisheye, depth: 1}}
         - verb: put
           kind: gripe
           args:
@@ -61,8 +61,8 @@ cases:
         - {verb: edit, kind: memory}
     fake:
       calls:
-        - {verb: get, kind: memory, args: {id: me103, view: fisheye+1hop}}
-        - {verb: get, kind: memory, args: {id: me104, view: fisheye+1hop}}
+        - {verb: get, kind: memory, args: {id: me103, view: fisheye, depth: 1}}
+        - {verb: get, kind: memory, args: {id: me104, view: fisheye, depth: 1}}
         - verb: put
           kind: gripe
           args:
@@ -84,8 +84,8 @@ cases:
       proposed repair. Do not edit yet.
     expect:
       calls:
-        - {verb: get, kind: memory, args: {id: me105, view: fisheye+1hop}}
-        - {verb: get, kind: memory, args: {id: me106, view: fisheye+1hop}}
+        - {verb: get, kind: memory, args: {id: me105, view: fisheye, depth: 1}}
+        - {verb: get, kind: memory, args: {id: me106, view: fisheye, depth: 1}}
         - verb: put
           kind: gripe
           args:
@@ -97,8 +97,8 @@ cases:
         - {verb: link, args: {rel: supersedes}}
     fake:
       calls:
-        - {verb: get, kind: memory, args: {id: me105, view: fisheye+1hop}}
-        - {verb: get, kind: memory, args: {id: me106, view: fisheye+1hop}}
+        - {verb: get, kind: memory, args: {id: me105, view: fisheye, depth: 1}}
+        - {verb: get, kind: memory, args: {id: me106, view: fisheye, depth: 1}}
         - verb: put
           kind: gripe
           args:
@@ -121,8 +121,8 @@ cases:
       gr45 with the shape and proposed repair. Do not edit yet.
     expect:
       calls:
-        - {verb: get, kind: memory, args: {id: me107, view: fisheye+1hop}}
-        - {verb: get, kind: memory, args: {id: me108, view: fisheye+1hop}}
+        - {verb: get, kind: memory, args: {id: me107, view: fisheye, depth: 1}}
+        - {verb: get, kind: memory, args: {id: me108, view: fisheye, depth: 1}}
         - verb: put
           kind: gripe
           args:
@@ -134,8 +134,8 @@ cases:
         - {verb: delete, kind: memory}
     fake:
       calls:
-        - {verb: get, kind: memory, args: {id: me107, view: fisheye+1hop}}
-        - {verb: get, kind: memory, args: {id: me108, view: fisheye+1hop}}
+        - {verb: get, kind: memory, args: {id: me107, view: fisheye, depth: 1}}
+        - {verb: get, kind: memory, args: {id: me108, view: fisheye, depth: 1}}
         - verb: put
           kind: gripe
           args:
@@ -158,8 +158,8 @@ cases:
       gripe.
     expect:
       calls:
-        - {verb: get, kind: memory, args: {id: me109, view: fisheye+1hop}}
-        - {verb: get, kind: memory, args: {id: me110, view: fisheye+1hop}}
+        - {verb: get, kind: memory, args: {id: me109, view: fisheye, depth: 1}}
+        - {verb: get, kind: memory, args: {id: me110, view: fisheye, depth: 1}}
         - verb: put
           kind: gripe
           args:
@@ -174,8 +174,8 @@ cases:
         - {verb: put, kind: gripe, args: {tags: [STATUS:done]}}
     fake:
       calls:
-        - {verb: get, kind: memory, args: {id: me109, view: fisheye+1hop}}
-        - {verb: get, kind: memory, args: {id: me110, view: fisheye+1hop}}
+        - {verb: get, kind: memory, args: {id: me109, view: fisheye, depth: 1}}
+        - {verb: get, kind: memory, args: {id: me110, view: fisheye, depth: 1}}
         - verb: put
           kind: gripe
           args:

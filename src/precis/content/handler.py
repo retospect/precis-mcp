@@ -19,6 +19,14 @@ Access is decided in gate.py: a door passes every record it uses or renders
 through gate.check_read and every write through gate.check_write, and keeps
 no check of its own. Text is masked on the way in for callers that reach a
 door without the runtime's secret refusal.
+
+A get of one handle with no view is the depth-1 fisheye, byte for byte: the
+same walk, gate (_seen_walk) and rendering as view="fisheye", depth=1. A
+list of handles keeps the full read: neighbours per handle would multiply a
+batch past its byte budget. Retired legacy spellings
+(extent, ring, eye-ladder view labels) are refused by the host and the runtime
+door with the served call that replaces them, legacy-only arguments named as
+cut; retired_call holds the one translation (gr8887968).
 """
 
 from __future__ import annotations
@@ -51,6 +59,7 @@ from precis.errors import (
     Upstream,
 )
 from precis.protocol import Handler, Response
+from precis.utils.callform import EYE_LABELS, RECALL_SUFFIX
 from precis.utils.search_merge import SearchHit
 
 _log = logging.getLogger(__name__)
@@ -61,6 +70,45 @@ def _failure(error: BaseException) -> str:
     text = f"failed: {type(error).__name__}: {error}"
     cause = error.__cause__
     return text if cause is None else f"{text} (from {type(cause).__name__}: {cause})"
+
+
+#: The retired legacy read spellings: extent's ladder rungs (and the same
+#: labels on view) and ring. +recall and ring have no equivalent on core.
+_RUNGS: dict[str, dict[str, Any]] = {
+    "verbatim": {"view": "full"},
+    "full": {"view": "full"},
+    "summary": {"view": "summary"},
+    "kwd": {"view": "keywords"},
+    "keywords": {"view": "keywords"},
+    "fisheye": {"view": "fisheye", "depth": 1},
+    "fisheye+1hop": {"view": "fisheye", "depth": 1},
+    "fisheye+2hop": {"view": "fisheye", "depth": 2},
+    "fisheye+3hop": {"view": "fisheye", "depth": 3},
+}
+_RECALL = RECALL_SUFFIX
+
+
+def _rung(value: Any) -> dict[str, Any]:
+    """The served view (and depth) of one legacy ladder rung."""
+    label = value.strip() if isinstance(value, str) else ""
+    label = label.removesuffix(_RECALL)
+    return dict(_RUNGS.get(label, {"view": "fisheye", "depth": 1}))
+
+
+def _eye_label(value: Any, served: Sequence[str]) -> bool:
+    """A legacy ladder label on view that this door does not serve as a view.
+
+    The vocabulary is the translator's (callform.EYE_LABELS, the +recall
+    suffix, fisheye+Nhop); labels that are also served views (summary,
+    fisheye) stay valid.
+    """
+    if not isinstance(value, str):
+        return False
+    label = value.strip()
+    legacy = (
+        label in EYE_LABELS or label.startswith("fisheye+") or label.endswith(_RECALL)
+    )
+    return legacy and label not in served
 
 
 class ConnectionSource(Protocol):
@@ -151,6 +199,64 @@ class ContentHandler(Handler):
         """Views supported by the search renderer, including a kind's index."""
         views = ("summary", "keywords", "full")
         return (*views, "index") if cls.default_listing_view == "index" else views
+
+    @classmethod
+    def retired_call(
+        cls, verb: str, arguments: dict[str, Any]
+    ) -> tuple[str, dict[str, Any]] | None:
+        """The served arguments replacing a retired legacy read spelling, or None.
+
+        The port keeps one way to say each thing: the host refuses the old
+        spelling and names this corrected call, never aliasing it. extent's
+        rungs and eye-ladder view labels become view plus depth; ring and the
+        +recall suffix have no equivalent here and are dropped (named as cut).
+        """
+        if verb != "get":
+            return None
+        old: list[str] = [key for key in ("extent", "ring") if key in arguments]
+        if _eye_label(arguments.get("view"), cls.get_views):
+            old.append("view")
+        if not old:
+            return None
+        fixed = {
+            key: value
+            for key, value in arguments.items()
+            if key not in ("extent", "ring", "view")
+        }
+        rung = arguments.get("extent", arguments.get("view"))
+        if "extent" in arguments or "view" in old:
+            fixed.update(_rung(rung))
+        elif "view" in arguments:
+            fixed["view"] = arguments["view"]
+        # The retry must bind to the served door: arguments only the legacy
+        # door took (q's group selector, ...) are dropped and named as cut.
+        from precis.mcpd._inventory import argument_set
+
+        served = argument_set(cls, verb)
+        legacy_only = sorted(key for key in fixed if key not in served)
+        for key in legacy_only:
+            fixed.pop(key)
+        cut = [
+            name
+            for name, gone in (
+                ("ring", "ring" in arguments),
+                ("+recall", isinstance(rung, str) and rung.strip().endswith(_RECALL)),
+            )
+            if gone
+        ] + [f"`{key}`" for key in legacy_only]
+        names = ", ".join(f"`{key}`" for key in old if key != "view")
+        if "view" in old:
+            label = arguments["view"]
+            names = ", ".join(filter(None, (names, f"view={label!r}")))
+        spelling = "is the legacy spelling" if len(old) == 1 else "are legacy spellings"
+        message = (
+            f"{names} {spelling}; this kind takes view, and depth 1-3 "
+            'with view="fisheye" for the neighbourhood'
+        )
+        if cut:
+            have, are = ("has", "is") if len(cut) == 1 else ("have", "are")
+            message += f" ({' and '.join(cut)} {have} no equivalent here and {are} cut)"
+        return message, fixed
 
     def __init__(
         self,
@@ -718,7 +824,14 @@ class ContentHandler(Handler):
         mark: str | None = "read",
         **unsupported: Any,
     ) -> Response:
-        """Read handles; declared open listings take search's limit and offset."""
+        """Read handles; one handle with no view reads its depth-1 fisheye.
+
+        The plain get of one handle is exactly view=fisheye with depth 1 (a
+        comment piece's own handle reads full). view=full is the record
+        alone. Explicit view, depth or limit win: depth or limit without a
+        view read the fisheye. A list of handles reads full. Declared open
+        listings (id="/open") take search's limit and offset.
+        """
         if mark is not None and mark not in self.door_choices("get")["mark"]:
             raise BadInput(
                 "mark must be read or null", next="use mark=null to skip attention"
@@ -734,7 +847,15 @@ class ContentHandler(Handler):
                 view=view,
             )
         self._refuse(unsupported)
-        view = "full" if view is None else view
+        # One handle with no view reads the depth-1 fisheye, the same walk,
+        # gate and rendering as the explicit view; a list reads full.
+        default = view is None and not isinstance(id, list)
+        if view is None:
+            view = (
+                "fisheye"
+                if default or depth is not None or limit is not None
+                else "full"
+            )
         views = self.door_choices("get")["view"]
         if view not in views:
             raise BadInput(
@@ -750,7 +871,7 @@ class ContentHandler(Handler):
             depth is not None and (type(depth) is not int or not 1 <= depth <= 3)
         ) or (limit is not None and (type(limit) is not int or limit < 1)):
             raise BadInput(
-                "depth must be 1–3 and limit positive", next="use depth=2, limit=60"
+                "depth must be 1–3 and limit positive", next="use depth=1, limit=60"
             )
         handles = self._handles(id)
         blocks, found = [], []
@@ -763,24 +884,28 @@ class ContentHandler(Handler):
                         raise
                     blocks.append(f"[{type(error).__name__}] {error}")
                     continue
+                shown = view
+                if default and row.type != self.type:
+                    # A comment piece named by its own handle reads as before.
+                    shown = "full"
                 level = (
-                    view
-                    if view in ("full", "summary", "keywords", "fisheye")
+                    shown
+                    if shown in ("full", "summary", "keywords", "fisheye")
                     else "full"
                 )
                 rows = self._read(
-                    handle, view=level, depth=depth or 2, limit=limit or 60, mark=mark
+                    handle, view=level, depth=depth or 1, limit=limit or 60, mark=mark
                 )
                 counted = True
-                if view == "fisheye":
+                if shown == "fisheye":
                     rows, counted = self._seen_walk(content, rows, limit=limit or 60)
-                if view == "links":
+                if shown == "links":
                     body = _relations.render_links(self, content, row)
-                elif view == "history":
+                elif shown == "history":
                     body = _json([asdict(change) for change in content.history(row.id)])
                 else:
-                    body = self._render(rows, view=view, counted=counted)
-                    if view in ("full", "summary", "keywords", "fisheye"):
+                    body = self._render(rows, view=shown, counted=counted)
+                    if shown in ("full", "summary", "keywords", "fisheye"):
                         body += self._comments(row)
                 blocks.append(notice + body)
                 found.append(row.id)

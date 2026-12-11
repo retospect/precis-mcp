@@ -272,6 +272,66 @@ def calls_in(text: str) -> Iterator[Example]:
         yield item
 
 
+def retired_core_member(
+    call: Mapping[str, Any], kinds: Iterable[str] | None = None
+) -> dict[str, Any] | None:
+    """One call's arguments with a retired spelling on a kind served from core
+    replaced by the served spelling (``path`` kept first), or ``None``.
+
+    ``call`` is one call's object: ``{"path": ..., ...}``, or the
+    ``verb``/``kind``/``args`` entry the skill-eval judge uses, read as
+    ``{"path": "<kind>/<verb>", **args}``. ``kinds`` defaults to
+    :func:`precis.content.copied_layout_kinds`. The translation is the core
+    handler's own ``retired_call``, the one the host's refusal names.
+    """
+    from precis.content import copied_layout_kinds, registry
+    from precis.mcpd.wire import path_parts
+
+    parts = path_parts(call.get("path"))
+    served = set(copied_layout_kinds() if kinds is None else kinds)
+    if parts is None or parts[0] not in served or parts[0] not in registry.entries():
+        return None
+    cls = registry.handler_class(parts[0])
+    rest = {k: v for k, v in call.items() if k != "path"}
+    found = cls.retired_call(parts[1], rest)
+    return None if found is None else {"path": call["path"], **found[1]}
+
+
+def retired_core_calls(
+    text: str, kinds: Iterable[str] | None = None
+) -> Iterator[tuple[Example, str]]:
+    """Calls on a kind served from core that use a retired spelling (``extent``,
+    ``ring``, an eye-ladder ``view``), each with the served call replacing it.
+
+    A batch is judged member by member; its served call keeps every other
+    member as written. Unreadable candidates are skipped here; the example
+    checks report them.
+    """
+    from precis.mcpd.calls import render
+
+    for item in read_examples(text):
+        if isinstance(item, Gap):
+            continue
+        members = item.arguments.get("calls")
+        if isinstance(members, list):
+            fixed = [
+                (retired_core_member(m, kinds) if isinstance(m, dict) else None)
+                for m in members
+            ]
+            if any(f is not None for f in fixed):
+                calls = [
+                    f if f is not None else m
+                    for f, m in zip(fixed, members, strict=True)
+                ]
+                outer = {k: v for k, v in item.arguments.items() if k != "calls"}
+                yield item, render(item.tool, None, **outer, calls=calls)
+            continue
+        one = retired_core_member(item.arguments, kinds)
+        if one is not None:
+            path = one.pop("path")
+            yield item, render(item.tool, path, **one)
+
+
 def _code_spans(text: str) -> Iterator[tuple[str, int]]:
     """``(code, first line)`` of every fenced block and inline code span."""
     for m in _FENCE_RE.finditer(text):
@@ -446,7 +506,7 @@ def resolve_item(host: Host, tool: str, item: Mapping[str, Any], call: _Call) ->
     """
     from mcp_dispatch.registry import Help
 
-    from precis.mcpd.host import _cross_kind, bare_refusal
+    from precis.mcpd.host import _cross_kind, bare_refusal, retired_refusal
     from precis.mcpd.wire import LEGACY_VERBS
 
     path = item.get("path")
@@ -468,7 +528,7 @@ def resolve_item(host: Host, tool: str, item: Mapping[str, Any], call: _Call) ->
         else:
             host.registry.resolve(tool, flat)
         return "ok"
-    refusal = bare_refusal(host.registry, tool, item)
+    refusal = bare_refusal(host.registry, tool, item) or retired_refusal(tool, item)
     if refusal is not None:
         raise refusal
     bound = host.registry.resolve(tool, item)

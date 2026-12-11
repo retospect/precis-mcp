@@ -54,7 +54,7 @@ already-carded ones.
 ```python
 get {"path": "concept/get", "id": "cn12"}
 search {"t": "concept", "q": "the extra voltage a reaction needs"}
-get {"path": "concept/get", "id": "cn12", "extent": "fisheye+1hop"}
+get {"path": "concept/get", "id": "cn12", "view": "fisheye", "depth": 1}
 ```
 
 `get` renders name, definition, `aka:` aliases, `mastery` (0–1) and the

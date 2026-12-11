@@ -1426,6 +1426,23 @@ def _typed_kwargs(cls: type[Any], verb: str, names: Any) -> list[str]:
     return [found.get(n, n) for n in sorted(names)]
 
 
+def _batch_member(child: dict[str, Any]) -> dict[str, Any]:
+    """One id split out of a get list keeps the list's read on a core kind.
+
+    A core get of a list reads full (no per-id fisheye); the
+    splitters hand each id on alone, so name that read explicitly unless the
+    caller chose a view, depth or limit.
+    """
+    extras = child.get(_EXTRAS_KEY)
+    given = {**(extras if isinstance(extras, dict) else {}), **child}
+    chosen = {key for key, value in given.items() if value is not None}
+    if {"view", "depth", "limit"} & chosen or core_kind_for(
+        child.get("kind"), child.get("id")
+    ) is None:
+        return child
+    return {**child, "view": "full"}
+
+
 def _tick_disabled_hint(kind: str) -> str | None:
     """The per-tick disable hint for ``kind``, or ``None``.
 
@@ -3396,6 +3413,7 @@ class DispatchMixin(RuntimeShape):
             for ident in args["id"]:
                 try:
                     child = self._resolve_content_address(verb, {**args, "id": ident})
+                    child = _batch_member(child)
                     bodies.append(self._dispatch_inner(verb, child).body)
                 except PrecisError as error:
                     bodies.append(self._render_failure(error))
@@ -3481,11 +3499,27 @@ class DispatchMixin(RuntimeShape):
                 names = ", ".join(sorted(duplicates))
                 raise BadInput(f"{names} supplied twice", next=f"supply {names} once")
             clean.update(extras)
+        legacy_arguments = type(handler).legacy_arguments
+        retired = getattr(type(handler), "retired_call", None)
+        found = (
+            retired(verb, clean)
+            if retired is not None and not legacy_arguments
+            else None
+        )
+        if found is not None:
+            # The same refusal the MCP host gives, for in-process and CLI
+            # callers that reach the door without it (gr8887968).
+            from precis.utils.callform import TOOL, render
+
+            message, fixed = found
+            raise BadInput(
+                f"{kind}/{verb}: {message}",
+                next=render(TOOL.get(verb, verb), f"{kind}/{verb}", **fixed),
+            )
         if not (verb == "put" and _put_denied()):
             # A run that may not write files with its kind's declared tags
             # only; session default tags would read as the caller's own.
             self._apply_default_tags_policy(handler, verb, clean)
-        legacy_arguments = type(handler).legacy_arguments
         legacy_eye = (
             legacy_arguments and verb == "get" and clean.get("extent") is not None
         )
@@ -7497,7 +7531,7 @@ class DispatchMixin(RuntimeShape):
             # Scalar dispatch must resolve the original address exactly once:
             # a public slug may itself look like another live handle.
             child["kind"] = kind
-            children.append(child)
+            children.append(_batch_member(child))
         gate = _KIND_GATE.get()
         if gate is not None:
             for child in children:

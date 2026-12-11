@@ -4,6 +4,9 @@ The host validates its public vocabulary and renders records; Content owns
 filtering, projections and ranking. Counts with q refuse because the package's
 count operation ignores q. There is no public embedder-capability accessor in
 0.1.0a3: the one private check below prevents undisclosed lexical fallback.
+A meaning search the library refuses because an embedding partition is over
+its unindexed limit falls back to words here, with a notice: the refusal is
+the library's (mcp-dispatch-pg), the fallback the host door's (gr8887968).
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+import psycopg
 from mcp_dispatch_pg import Content, Record
 
 from precis.content import gate
@@ -34,6 +38,10 @@ MODES = {
     "hybrid": "both",
 }
 _OFF = "Meaning search is off; searched by words only."
+_UNINDEXED = (
+    "Meaning search cannot run yet: this kind's embeddings have no index "
+    "(core.index is not built); searched by words only."
+)
 
 
 def _bound(value: str | datetime | None, name: str) -> datetime | None:
@@ -192,24 +200,38 @@ def _select(
                 )
             if mode == "both":
                 mode, notice = "words", _OFF
-        result = content.find(
-            types=handler.type,
-            q=query.q,
-            by=mode,
-            view="keywords" if view == "index" else view,
-            tags=query.tags or (),
-            without=query.without or (),
-            since=since,
-            until=until,
-            under=_handle(handler, content, query.under, "under"),
-            parent=_handle(handler, content, query.parent, "parent"),
-            owner=query.owner,
-            where=query.where,
-            among=among,
-            limit=min(1000, query.limit + extra),
-            offset=query.offset,
-            count=query.count,
-        )
+        under = _handle(handler, content, query.under, "under")
+        parent = _handle(handler, content, query.parent, "parent")
+
+        def find(by: str) -> list[Record] | int | dict[str, int]:
+            return content.find(
+                types=handler.type,
+                q=query.q,
+                by=by,
+                view="keywords" if view == "index" else view,
+                tags=query.tags or (),
+                without=query.without or (),
+                since=since,
+                until=until,
+                under=under,
+                parent=parent,
+                owner=query.owner,
+                where=query.where,
+                among=among,
+                limit=min(1000, query.limit + extra),
+                offset=query.offset,
+                count=query.count,
+            )
+
+        try:
+            result = find(mode)
+        except psycopg.errors.RaiseException as error:
+            # The library refuses an exact vector scan of a large partition
+            # that has no index yet. Content.find runs in its own savepoint,
+            # so the request's transaction is intact and words can answer.
+            if mode == "words" or not _unindexed(error):
+                raise
+            result, notice = find("words"), _UNINDEXED
         if isinstance(result, list):
             # Rows the query produced, not records the caller named: judged
             # as reached (asked=False), so a credential's per-id verdict,
@@ -217,6 +239,11 @@ def _select(
             shown = gate.check_read(handler._principal(), result, door=handler)
             result = [row for row, mask in zip(result, shown, strict=True) if not mask]
     return _Page(query, view, result, notice)
+
+
+def _unindexed(error: psycopg.errors.RaiseException) -> bool:
+    message = error.diag.message_primary or ""
+    return message.startswith("Embedding partition ") and "exceeded" in message
 
 
 def _render(handler: ContentHandler, record: Record, view: str) -> str:

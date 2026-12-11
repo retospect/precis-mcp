@@ -64,6 +64,12 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument(
                 "--exclude", type=Path, help="owned worktree paths, one per line"
             )
+    retire = commands.add_parser(
+        "retire-core",
+        help="rewrite retired spellings (extent, ring) on kinds served from core",
+    )
+    retire.add_argument("paths", type=Path, nargs="+", help="text files to rewrite")
+    retire.add_argument("--write", action="store_true", help="apply the rewrites")
     verify = commands.add_parser(
         "verify", help="prove rewritten Python differs from the original only in calls"
     )
@@ -254,8 +260,27 @@ def _batches(scans: list[FileScan]) -> None:
             print(f"  {path} (weight {weight:g})")
 
 
+def _retire_core(paths: list[Path], *, write: bool) -> int:
+    """Rewrite each retired core spelling to the served call its refusal names
+    (``precis.skill_audit.retired_core_calls``); print one line per site."""
+    from precis.skill_audit import retired_core_calls
+
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        sites = list(retired_core_calls(text))
+        for example, served in reversed(sites):
+            start, end = example.span
+            print(f"{path}:{example.line}: {text[start:end]} -> {served}")
+            text = text[:start] + served + text[end:]
+        if write and sites:
+            path.write_text(text, encoding="utf-8")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     options = _parser().parse_args(argv)
+    if options.command == "retire-core":
+        return _retire_core(options.paths, write=options.write)
     layers = options.layers.split(",")
     if not set(layers) <= set(LAYERS):
         print(

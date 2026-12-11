@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, Union, get_args, get_origin
+from typing import Any, Literal, Union, cast, get_args, get_origin
 
 from precis.content.handler import ContentHandler
 from precis.mcpd import calls
@@ -373,7 +373,10 @@ def render_content_module(kind: str, cls: type[ContentHandler]) -> str:
             if name in choices:
                 help_text += " Accepted: " + ", ".join(choices[name]) + "."
             docs.append(f"            {name}: {help_text}")
-        summary = inspect.getdoc(getattr(cls, verb))
+        summary = "\n".join(
+            f"        {line}" if line else ""
+            for line in (inspect.getdoc(getattr(cls, verb)) or "").splitlines()
+        ).lstrip()
         example = {"t": kind} if verb == "search" else {"path": f"{kind}/{verb}"}
         example.update(glossary["examples"][verb])
         lines.extend(
@@ -603,7 +606,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     str(paths[kind]),
                     "-",
                 ],
-                input=render_content_module(kind, handlers[kind]),
+                input=render_content_module(
+                    kind, cast("type[ContentHandler]", handlers[kind])
+                ),
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

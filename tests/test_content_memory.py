@@ -89,7 +89,7 @@ def test_put_then_get_preserves_exact_text_and_the_given_title(
     assert record.text == text
     assert record.title == "Given title"
     assert record.handle in created.body
-    assert handler.get(id=record.id).body.endswith(text)
+    assert handler.get(id=record.id, view="full").body.endswith(text)
     assert "Given title" in handler.get(id=record.id).body
 
 
@@ -214,7 +214,8 @@ def test_fisheye_uses_distance_hooks_groups_by_via_and_counts_omitted_neighbours
     content.link(focus.id, "cites", near.id)
     content.link(near.id, "cites", far.id)
     content.link(focus.id, "supports", extra.id)
-    result = handler.get(id=focus.id, view="fisheye").body
+    # The walk itself, two steps asked for explicitly.
+    result = handler.get(id=focus.id, view="fisheye", depth=2).body
     assert "Focus full body" in result
     assert "Near summary" in result and "Near full body" not in result
     assert (
@@ -225,8 +226,16 @@ def test_fisheye_uses_distance_hooks_groups_by_via_and_counts_omitted_neighbours
     assert "via cites" in result and "via supports" in result
     assert "Omitted: 0" in result
     # A walk that filled its limit may count records the gate hides: no number.
-    cut = handler.get(id=focus.id, view="fisheye", limit=1).body
+    cut = handler.get(id=focus.id, view="fisheye", depth=2, limit=1).body
     assert "Omitted: not counted" in cut and "Omitted: 2" not in cut, cut
+    assert handler.eye(id=focus.id, depth=2) == handler.get(
+        id=focus.id, view="fisheye", depth=2
+    )
+    # The default is one step (gr8887968): no step-2 row.
+    default = handler.get(id=focus.id, view="fisheye").body
+    assert "Near summary" in default and "far-term" not in default
+    assert "Step 2" not in default
+    assert default == handler.get(id=focus.id, view="fisheye", depth=1).body
     assert handler.eye(id=focus.id) == handler.get(id=focus.id, view="fisheye")
 
 

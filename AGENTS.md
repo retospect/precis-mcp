@@ -93,10 +93,11 @@ After the recorded cutover, graph memory is the durable repo-dev knowledge
 source. At task start, recall relevant knowledge with
 `search {"t": "memory", "tags": ["SPACE:repo-dev"], "q": "<task>", "view": "index"}`.
 For exploratory memory/hub/index reads, prefer
-`get {"path": "memory/get", "id": "<handle>", "extent": "fisheye+2hop"}`; explicit narrow
+`get {"path": "memory/get", "id": "<handle>", "view": "fisheye", "depth": 1}`; explicit narrow
 reads stay narrow. Canonical procedure: `get {"path": "skill/get", "id": "soul-structure"}`, for selective group expansion and truncation
 reporting. Mechanics: `precis-fisheye-help`, "The second hop".
-This browsing preference does not change runtime defaults.
+A plain get of one memory already is that depth-1 fisheye; depth stays 1
+(Reto's ruling) unless a deeper read is asked for explicitly.
 Use the bootstrap's verified root when orientation is needed; do not load
 the entire graph or use a filename as a native ID.
 
@@ -138,7 +139,7 @@ Any session may retire a completed or superseded node after this preservation,
 subject to the human-origin hold above.
 `precis memory sweep` dry-runs sweep candidates.
 `scripts/memory-lint` lists candidates; it never retires. It also lints
-each node as `fisheye+1hop` shows it.
+each node as its depth-1 fisheye (the default get) shows it.
 
 The graph runs from root me474312 through subject hubs (`section:index`)
 to nodes. Each node has exactly one parent: its hub or a summary with a
@@ -323,7 +324,7 @@ point: the `se-design` skill. Missing one → gripe.
   read-only worktree aliases as the python kind — Grep if the alias doesn't
   resolve). Skill `precis-md-help`.
 - Product data (paper, quest, gripe, job, memory, finding) goes through the
-  session MCP first (`get`/`search`, links, `extent='fisheye+1hop'`);
+  session MCP first (`get`/`search`, links; a get of one memory, gripe or todo previews its neighbours);
   `scripts/prod-psql` only when the MCP has no affordance for the question,
   and then name the missing affordance in a gripe (Reto 2026-10-20). Under a
   read-only brief that forbids filing, finish your report with

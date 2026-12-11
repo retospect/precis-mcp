@@ -157,11 +157,11 @@ search {"t": "todo", "view": "flat"}  # every live todo: id | status | parent | 
 
 (The old `id='/open'` `/queue` `/doing` `/blocked` `/done` paths still
 work as deprecated aliases of these views.) `get {"path": "todo/get", "id": "<N>", "q": "…"}` is find-in-ref — the matching passages inside one todo
-(`precis-get-help`). `get {"path": "todo/get", "id": "<N>", "extent": "fisheye+1hop"}`
-renders one todo plus its neighbourhood — the `— tree —` ring (parent,
-peers, children — `lone leaf` when it has none), `blocks`/`blocked-by`
-under `Dependencies:` and other link edges — the handoff view that
-needs no full-tree walk
+(`precis-get-help`). `get {"path": "todo/get", "id": "<N>", "view": "fisheye", "depth": 1}`
+renders one todo plus its neighbourhood — summaries grouped as
+`### Step 1 via parent`, `via child`, `via sibling` and one group per
+link relation (`via blocked-by`, …) — the handoff view that needs no
+full-tree walk. A plain get of one todo is this same read
 (`precis-fisheye-help`).
 
 ## Start work on a todo

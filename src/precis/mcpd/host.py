@@ -11,7 +11,9 @@ What the host adds to the library's own dispatch:
   today's core verbs (identity, scopes, ledger, retry, hint footer, answer
   fitting); images and ``isError`` come from ``PrecisCall.result``;
 * an old-form call (``kind=``), a handle without a path, a handle code for a
-  kind, are refused with the exact new call (:func:`bare_refusal`);
+  kind, are refused with the exact new call (:func:`bare_refusal`), as is a
+  retired argument spelling on a kind served from core
+  (:func:`retired_refusal`, e.g. ``extent`` on ``memory/get``);
 * ``search`` with no ``t``, ``*`` or a comma list goes to today's cross-kind
   ranked search, not to the library's per-package fan-out;
 * ``search?`` and ``<kind>/search?`` are built here (the library's page lists
@@ -342,6 +344,31 @@ def bare_refusal(
     return _path_without_slash(registry, tool, path, item)
 
 
+def retired_refusal(tool: str, item: Mapping[str, Any]) -> DispatchError | None:
+    """A retired argument spelling on a kind served from core, refused with the
+    exact served call; ``None`` otherwise.
+
+    The served signature is the core handler's (the ``<kind>_core`` wrapper is
+    generated from it), so the handler also owns the translation of its
+    retired spellings: :meth:`ContentHandler.retired_call`.
+    """
+    parts = path_parts(item.get("path"))
+    if parts is None:
+        return None
+    from precis.content import core_handler_class
+
+    cls = core_handler_class(parts[0])
+    if cls is None:
+        return None
+    rest = {k: v for k, v in item.items() if k != "path"}
+    found = cls.retired_call(parts[1], rest)
+    if found is None:
+        return None
+    message, fixed = found
+    path = f"{parts[0]}/{parts[1]}"
+    return _bad(f"{path}: {message}", render(tool, path, **fixed))
+
+
 # ------------------------------------------------------------------ labels
 
 
@@ -563,7 +590,7 @@ class Host:
             raise _bad(
                 'a call inside "calls" is one call: it cannot hold "calls" itself'
             )
-        refusal = bare_refusal(self.registry, tool, item)
+        refusal = bare_refusal(self.registry, tool, item) or retired_refusal(tool, item)
         if refusal is not None:
             raise refusal
         path = item.get("path")

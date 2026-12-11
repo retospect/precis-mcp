@@ -78,8 +78,10 @@ surface; the actual Discord message stays posted.
 4. asa_bot fetches the ref + chunks + attachments, posts to Discord
    via the appropriate transport.
 5. asa_bot stamps `meta.status='sent'` (or `'failed'` with `meta.error`)
-   after each attempt, via `create {"path": "message/put", "id": "<N>", "status": "<sent|failed|expired>", "error": "..."}`. That put changes only
-   status/error; the message stays otherwise immutable.
+   after each attempt. That stamp is the delivery layer's own write, not
+   an agent call: `message/put` takes only text, title, tags, target,
+   reason, author, attachments and a link. The message stays otherwise
+   immutable.
 
 If the listener was down, NOTIFY is gone — so on each (re)connect
 asa_bot sweeps rows with no status or `status='queued'`: sends from

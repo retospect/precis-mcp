@@ -91,11 +91,11 @@ cases:
         - verb: search
           kind: memory
           args: {q: 'skill-eval corpus', tags: ['SPACE:repo-dev'], view: index}
-        - {verb: get, kind: memory, args: {id: me4641, view: 'fisheye+1hop+recall'}}
+        - {verb: get, kind: memory, args: {id: me4641, view: fisheye, depth: 1}}
       record: null
       answer: >
         search {"t": "memory", "tags": ["SPACE:repo-dev"], "q": "skill-eval corpus", "view": "index"} lists the hits one per line, then
-        get {"path": "memory/get", "id": "me4641", "extent": "fisheye+1hop+recall"} opens
+        get {"path": "memory/get", "id": "me4641", "view": "fisheye", "depth": 1} opens
         the best one with its linked neighbours.
 
   - id: attach-memory-to-chunk
