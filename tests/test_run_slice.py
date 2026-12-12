@@ -23,10 +23,10 @@ import urllib.error
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from email.message import Message
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import pytest
 
@@ -6714,6 +6714,44 @@ _QUOTA_RESULT = {
     "api_error": "usage_limit_reached",
 }
 
+#: Fixed instant well before the 11:00 UTC reset in ``_QUOTA_RESULT`` and with
+#: zero microseconds so second-precision stamps (``%Y-%m-%dT%H:%M:%SZ``) never
+#: drift across a second or daily-reset boundary (gr8888661).
+_FIXED_CLOCK_NOW = datetime(2026, 11, 20, 8, 0, 0, tzinfo=UTC)
+
+
+class _FixedDatetime(datetime):
+    _fixed: datetime
+
+    @classmethod
+    def now(cls, tz: tzinfo | None = None) -> Self:
+        dt = cls._fixed if tz is None else cls._fixed.astimezone(tz)
+        return cls(
+            dt.year,
+            dt.month,
+            dt.day,
+            dt.hour,
+            dt.minute,
+            dt.second,
+            dt.microsecond,
+            tzinfo=dt.tzinfo,
+            fold=dt.fold,
+        )
+
+
+def _freeze_clock(
+    monkeypatch: pytest.MonkeyPatch, when: datetime = _FIXED_CLOCK_NOW
+) -> datetime:
+    """Pin ``datetime.now`` across ``run_slice``, ``llm.failure`` and ``llm.quota``."""
+    from precis.utils.llm import failure as llm_failure
+    from precis.utils.llm import quota as llm_quota
+
+    frozen = type("_Frozen", (_FixedDatetime,), {"_fixed": when})
+    monkeypatch.setattr(run_slice, "datetime", frozen)
+    monkeypatch.setattr(llm_failure, "datetime", frozen)
+    monkeypatch.setattr(llm_quota, "datetime", frozen)
+    return when
+
 
 def _codex_and_sub() -> tuple[Lane, Lane]:
     codex = Lane(
@@ -6769,6 +6807,7 @@ def test_poll_quota_window_parks_without_an_attempt_and_switches_vendor(
     td572037: the same outage feeds the pool the notice names (weekly
     wording: 7d only) — its ``parked_until`` reads the parsed reset
     although the job's own ``not_before`` is now."""
+    now = _freeze_clock(monkeypatch)
     store = _Store()
     store.add_todo(42, "t")
     ctx, handle = _submit(store, seams)
@@ -6786,11 +6825,11 @@ def test_poll_quota_window_parks_without_an_attempt_and_switches_vendor(
         t.startswith("attempt:") or t.startswith("claimed-by:") for t in tags
     )
     assert "pid" not in handle and handle["outage"] == "quota"
-    assert handle["not_before"] <= datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert handle["not_before"] <= now.strftime("%Y-%m-%dT%H:%M:%SZ")
     # The pools take the outage's horizon — the parsed 11am reset —
     # although the job relaunches at once on the other vendor.
-    expected = quota_retry_at(str(_QUOTA_RESULT["result"]))
-    assert expected is not None and expected > datetime.now(UTC)
+    expected = quota_retry_at(str(_QUOTA_RESULT["result"]), now=now)
+    assert expected is not None and expected > now
     assert set(pools) == {"llm:claude-sub:7d"}  # the 5h pool is not parked
     until = pools["llm:claude-sub:7d"]["parked_until"]
     assert abs((until - expected).total_seconds()) < 90
@@ -6819,8 +6858,9 @@ def test_poll_quota_window_parks_without_an_attempt_and_switches_vendor(
 
 
 def test_poll_quota_window_with_no_other_lane_parks_until_the_reset(
-    seams: dict[str, Any],
+    seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    now = _freeze_clock(monkeypatch)
     store = _Store()
     store.add_todo(42, "t")
     ctx, handle = _submit(store, seams)
@@ -6830,7 +6870,7 @@ def test_poll_quota_window_with_no_other_lane_parks_until_the_reset(
     due = datetime.strptime(handle["not_before"], "%Y-%m-%dT%H:%M:%SZ").replace(
         tzinfo=UTC
     )
-    assert due > datetime.now(UTC)  # the parsed 11am (UTC) reset, ahead of now
+    assert due > now  # the parsed 11am (UTC) reset, ahead of now
     assert pctx.meta_set["exclude_vendor"] is None
     assert "STATUS:open" in store.tag_strings(42)
     launches = len(seams["launch"])
@@ -6875,6 +6915,7 @@ def test_poll_quota_window_leaves_a_ladder_pin_for_another_vendor(
 def test_poll_quota_window_honours_the_todo_s_own_lane_pin(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    now = _freeze_clock(monkeypatch)
     codex, sub = _codex_and_sub()
     use_lanes(monkeypatch, codex, sub)
     store = _Store()
@@ -6889,7 +6930,7 @@ def test_poll_quota_window_honours_the_todo_s_own_lane_pin(
     due = datetime.strptime(handle["not_before"], "%Y-%m-%dT%H:%M:%SZ").replace(
         tzinfo=UTC
     )
-    assert due > datetime.now(UTC)  # waits for the pinned lane's reset
+    assert due > now  # waits for the pinned lane's reset
 
 
 def test_poll_quota_window_past_the_park_cap_is_a_failed_attempt(
@@ -6915,6 +6956,7 @@ def test_poll_quota_window_past_the_park_cap_still_records_the_pool(
 ) -> None:
     """td572037: the window past the park cap is a failed attempt for the
     todo, but the pool the notice names still records the outage."""
+    now = _freeze_clock(monkeypatch)
     store = _Store()
     store.add_todo(42, "t")
     pools = _pool_failures(monkeypatch)
@@ -6928,7 +6970,7 @@ def test_poll_quota_window_past_the_park_cap_still_records_the_pool(
     assert run_slice.poll(pctx, handle) is True
     assert pctx.status == "failed"
     assert "attempt:1" in store.tag_strings(42)
-    expected = quota_retry_at(str(_QUOTA_RESULT["result"]))
+    expected = quota_retry_at(str(_QUOTA_RESULT["result"]), now=now)
     assert expected is not None
     assert set(pools) == {"llm:claude-sub:7d"}
     until = pools["llm:claude-sub:7d"]["parked_until"]
@@ -18496,13 +18538,14 @@ def test_review_outage_move_honours_required_capabilities(
 ) -> None:
     """gr8888343 review B3: a review that needs the write MCP never moves
     to a lane without it (codex, devin): it parks for the reset."""
+    now = _freeze_clock(monkeypatch)
     monkeypatch.setenv("PRECIS_MCP_TOKEN", "td42.tok")
     _live_mcp_endpoint(tmp_path, monkeypatch)
     _three_review_lanes(monkeypatch)
     pctx, handle = _quota_review_on_sub(seams, {"needs_mcp": True})
     assert "params" not in pctx.meta_set
     assert "review_vendor_pair" not in pctx.meta_set
-    assert handle["not_before"] > datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert handle["not_before"] > now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 @pytest.mark.parametrize(("target_node", "lane"), [(None, "devin"), ("hostA", "codex")])
@@ -18536,6 +18579,7 @@ def test_review_quota_window_on_a_todo_pinned_lane_waits(
     seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """gr8888343: only a todo-pinned lane keeps the wait for the reset."""
+    now = _freeze_clock(monkeypatch)
     _review_lanes(monkeypatch)
     store = _Store()
     store.add_todo(
@@ -18549,7 +18593,7 @@ def test_review_quota_window_on_a_todo_pinned_lane_waits(
     _finish(handle, 1, json.dumps(_QUOTA_RESULT) + "\n")
     pctx = _Ctx(store, ctx.meta["params"], **ctx.meta_set, review_builders=["x"])
     assert run_slice.poll(pctx, handle) is False
-    assert handle["not_before"] > datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert handle["not_before"] > now.strftime("%Y-%m-%dT%H:%M:%SZ")
     assert "params" not in pctx.meta_set
     assert "review_vendor_pair" not in pctx.meta_set
 
@@ -18625,6 +18669,7 @@ def test_review_quota_window_with_a_parked_fallback_parks_for_the_reset(
 ) -> None:
     """A dead fallback never fails the review: it stays on its lane and
     parks for the reset, as without one."""
+    now = _freeze_clock(monkeypatch)
     _review_lanes(monkeypatch, parked_reason="auth:not-logged-in")
     store = _Store()
     pctx, handle = _quota_on_sub_with_fallback(seams, store, "codex")
@@ -18632,7 +18677,7 @@ def test_review_quota_window_with_a_parked_fallback_parks_for_the_reset(
     due = datetime.strptime(handle["not_before"], "%Y-%m-%dT%H:%M:%SZ").replace(
         tzinfo=UTC
     )
-    assert due > datetime.now(UTC)
+    assert due > now
     assert "params" not in pctx.meta_set
     assert any("stays on its lane" in t for _k, t in pctx.chunks)
 

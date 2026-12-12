@@ -36,6 +36,7 @@ from tests.test_run_slice import (  # noqa: F401  (``seams`` is a fixture)
     _Ctx,
     _devin_lane_submit,
     _finish,
+    _freeze_clock,
     _job_tree,
     _poll_ctx,
     _pushed,
@@ -2703,8 +2704,9 @@ def test_a_failed_push_is_tried_again_after_30_60_120_and_240_seconds_a_withheld
     age_s: int,
     again: bool,
 ) -> None:
-    from datetime import UTC, datetime, timedelta
+    from datetime import timedelta
 
+    now = _freeze_clock(monkeypatch)
     tree = _job_tree(tmp_path, 42, 70)
     tree.mkdir(parents=True)
     seams["alive"] = False
@@ -2712,7 +2714,7 @@ def test_a_failed_push_is_tried_again_after_30_60_120_and_240_seconds_a_withheld
     store = _Store()
     store.add_todo(42, "t")
     rows = _Rows(monkeypatch, store)
-    at = (datetime.now(UTC) - timedelta(seconds=age_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    at = (now - timedelta(seconds=age_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
     stored = {
         **_pushed(state, job=70).as_meta(),
         "launch": run_slice._launch_key(_HANDLE),
