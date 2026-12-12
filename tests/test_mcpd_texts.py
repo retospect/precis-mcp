@@ -343,7 +343,9 @@ def test_every_copied_across_kinds_key_is_accepted_by_served_search(
     by the real copied-database cross-kind dispatch; refused legacy keys stay off."""
     monkeypatch.setenv("PRECIS_CORE_KINDS", "memory")
     handler = registry.handler_class("memory")(Mock(), actor="tester")
-    fake_record = SimpleNamespace(id=1, type="memory", owner=None)
+    fake_record = SimpleNamespace(
+        id=1, type="memory", owner=None, retired_at=None, replaced_by=None
+    )
 
     class StubContent:
         _embed = object()
