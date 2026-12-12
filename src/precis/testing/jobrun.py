@@ -150,11 +150,13 @@ def seed_legacy_times(
     created_at: datetime | None = None,
     status_at: datetime | None = None,
     finished_at: datetime | None = None,
+    tag_at: tuple[str, datetime] | None = None,
 ) -> None:
     """Set old row times, with finished_at exercising the absent-meta fallback.
 
     Waiting and unstamped running times live on the STATUS tag. A terminal
     row without meta.finished_at uses updated_at (then created_at).
+    ``tag_at=(value, at)`` pins one named tag's ``ref_tags.created_at``.
     """
     if created_at is not None:
         connection.execute(
@@ -171,6 +173,13 @@ def seed_legacy_times(
             "UPDATE refs SET meta = meta - 'finished_at', updated_at = %s "
             "WHERE ref_id = %s",
             (finished_at, number),
+        )
+    if tag_at is not None:
+        value, at = tag_at
+        connection.execute(
+            "UPDATE ref_tags SET created_at = %s WHERE ref_id = %s "
+            "AND tag_id IN (SELECT tag_id FROM tags WHERE value = %s)",
+            (at, number, value),
         )
 
 

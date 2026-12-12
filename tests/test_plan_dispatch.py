@@ -28,6 +28,7 @@ from precis.plans.review_findings import findings_reject_reason
 from precis.plans.todo_chain import REPORT_BOUNDARY
 from precis.store import Store
 from precis.store.types import TODO_BODY_KIND, ChunkInsert, Tag
+from precis.testing.jobrun import seed_legacy_times
 from precis.workers import job_types as job_types_pkg
 from precis.workers._mint import mint_background_job
 from precis.workers.job_types import (
@@ -43,6 +44,21 @@ from tests._refs import insert_gripe
 
 PAST = {"kind": "not-before", "args": {"ts": "2020-01-01T00:00:00Z"}}
 FUTURE = {"kind": "not-before", "args": {"ts": "2999-01-01T00:00:00Z"}}
+_FIXED_NOW = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+
+
+def _set_created_at(store: Store, ref_id: int, at: datetime) -> None:
+    """Pin ``refs.created_at`` to a fixed timestamp for clock-pinned tests."""
+    with store.pool.connection() as conn:
+        seed_legacy_times(conn, ref_id, created_at=at)
+        conn.commit()
+
+
+def _set_tag_created_at(store: Store, ref_id: int, value: str, at: datetime) -> None:
+    """Pin ``ref_tags.created_at`` to a fixed timestamp for clock-pinned tests."""
+    with store.pool.connection() as conn:
+        seed_legacy_times(conn, ref_id, tag_at=(value, at))
+        conn.commit()
 
 
 @pytest.fixture(autouse=True)
@@ -1440,10 +1456,10 @@ def test_identical_free_failures_back_off_then_recover(store: Store) -> None:
     the hold and recovers on its own."""
     mint = _one_task_plan(store)
     task = mint.ids["task"]
-    t0 = datetime.now(UTC)
+    t0 = _FIXED_NOW
     # Under the grace the re-mint stays immediate.
     for _ in range(pd.FREE_RUN_GRACE - 1):
-        _index_lock_job(store, task)
+        _set_created_at(store, _index_lock_job(store, task), t0)
     res = pd.run_pass(store, now=t0)
     assert (res.dispatched, res.asks) == (1, 0)
     # The re-mint dies the same way: the run hits the grace and the next
@@ -1451,6 +1467,7 @@ def test_identical_free_failures_back_off_then_recover(store: Store) -> None:
     newest, _ = _jobs_under(store, task)[-1]
     _set_job_status(store, newest, "failed")
     store.stamp_ref_meta(newest, {"attempt_free": "index-lock"})
+    _set_created_at(store, newest, t0)
     res = pd.run_pass(store, now=t0)
     assert (res.dispatched, res.asks) == (0, 0)
     assert any("index-lock" in n and "held" in n for n in res.notes)
@@ -2336,17 +2353,20 @@ def test_capacity_refused_lands_do_not_raise_the_outside_the_diff_ask(
 def test_capacity_refusals_ride_the_free_failure_backoff(store: Store) -> None:
     """Past ``FREE_RUN_GRACE`` refusals in a row the re-mint waits out the
     free-failure back-off instead of hot-looping, and still files no ask."""
+    t0 = _FIXED_NOW
     mint = _one_task_plan(store)
     task = mint.ids["task"]
-    _slice_job(store, task, "run_slice", "succeeded")
+    _set_created_at(
+        store,
+        _slice_job(store, task, "run_slice", "succeeded"),
+        t0 - timedelta(minutes=1),
+    )
     for _ in range(pd.FREE_RUN_GRACE):
-        _capacity_land(store, task)
-    res = pd.run_pass(store)
+        _set_created_at(store, _capacity_land(store, task), t0)
+    res = pd.run_pass(store, now=t0)
     assert (res.dispatched, res.asks) == (0, 0)
     assert any("held" in n and "infra-land" in n for n in res.notes)
-    res = pd.run_pass(
-        store, now=datetime.now(UTC) + pd.FREE_BACKOFF_BASE + timedelta(seconds=30)
-    )
+    res = pd.run_pass(store, now=t0 + pd.FREE_BACKOFF_BASE + timedelta(seconds=30))
     assert (res.dispatched, res.asks) == (1, 0)
 
 
@@ -5026,10 +5046,11 @@ def test_lane_backoffs_marks_only_the_newest_job_per_lane(store: Store) -> None:
     """gr571395: the backoff is derived, never stored — a lane is backed
     off while its NEWEST run_slice job carries a future refusal ``until``;
     a later unmarked job (a probe that launched) clears it."""
+    t0 = _FIXED_NOW
     mint = _one_task_plan(store)
     task = mint.ids["task"]
-    until = (datetime.now(UTC) + timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    past = (datetime.now(UTC) - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    until = (t0 + timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    past = (t0 - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     _failed_job(
         store,
         task,
@@ -5037,12 +5058,12 @@ def test_lane_backoffs_marks_only_the_newest_job_per_lane(store: Store) -> None:
         lane="devin",
         meta={"host_refusal": {"lane": "devin", "until": until, "why": "x"}},
     )
-    backoffs = L.lane_backoffs(store)
+    backoffs = L.lane_backoffs(store, now=t0)
     assert set(backoffs) == {"devin"}
-    assert backoffs["devin"] > datetime.now(UTC)
+    assert backoffs["devin"] > t0
     # A newer job on the lane without the mark clears the backoff.
     _failed_job(store, task, "probe launched and failed", lane="devin")
-    assert "devin" not in L.lane_backoffs(store)
+    assert "devin" not in L.lane_backoffs(store, now=t0)
     # An expired window clears it too.
     _failed_job(
         store,
@@ -5051,7 +5072,7 @@ def test_lane_backoffs_marks_only_the_newest_job_per_lane(store: Store) -> None:
         lane="codex",
         meta={"host_refusal": {"lane": "codex", "until": past, "why": "x"}},
     )
-    assert "codex" not in L.lane_backoffs(store)
+    assert "codex" not in L.lane_backoffs(store, now=t0)
 
 
 def test_escalate_skips_a_lane_in_backoff(
@@ -6415,9 +6436,11 @@ def test_a_rerun_wait_over_the_cap_stalls_but_stays_parked(store: Store) -> None
     """The >2h wait cap is the only in-flight stall: it keeps the park
     (a human rules there) and files the deduped ask — the rerun job
     itself is never re-minted."""
+    t0 = _FIXED_NOW
     mint, it = _parked_release_fix(store)
-    pd.run_pass(store)
-    later = datetime.now(UTC) + pd.RERUN_WAIT_CAP + timedelta(minutes=1)
+    _set_tag_created_at(store, it["fix"], pd.NOREPRO_WAIT_TAG, t0)
+    pd.run_pass(store, now=t0)
+    later = t0 + pd.RERUN_WAIT_CAP + timedelta(minutes=1)
     pd.run_pass(store, now=later)
     assert pd.NOREPRO_WAIT_TAG in _open_tags(store, it["fix"])
     (ask,) = _rerun_asks(store, mint.root_id)
@@ -11970,8 +11993,10 @@ def test_brief_hold_times_out_and_the_ladder_continues(
     ask closes ``auto-timeout`` and the fix dispatches in the same
     pass."""
     use_lanes(monkeypatch)
+    t0 = _FIXED_NOW
     mint, fix, ask = _depth2_fix(store)
-    res = pd.run_pass(store, now=datetime.now(UTC) + timedelta(minutes=61))
+    _set_tag_created_at(store, fix, pd.BRIEF_HOLD_TAG, t0)
+    res = pd.run_pass(store, now=t0 + timedelta(minutes=61))
     assert res.released >= 1
     assert "waiting-for:brief" not in _open_tags(store, fix)
     assert _status(store, ask) == "auto-timeout"
@@ -11986,15 +12011,17 @@ def test_brief_hold_keeps_on_a_non_continue_answer(
     stays (stamped once on meta.brief_wait.ruling) — only a hand
     tag-removal or closing the node ends it."""
     use_lanes(monkeypatch)
+    t0 = _FIXED_NOW
     mint, fix, ask = _depth2_fix(store)
+    _set_tag_created_at(store, fix, pd.BRIEF_HOLD_TAG, t0)
     _todo_comment(store, ask, "answer: hold it — I am still thinking")
     _mark_done(store, ask)
-    res = pd.run_pass(store)
+    res = pd.run_pass(store, now=t0)
     assert "waiting-for:brief" in _open_tags(store, fix)
     assert res.dispatched == 0
     assert _meta(store, fix)["brief_wait"]["ruling"].startswith("hold it")
     # The keep is noted once, not every pass.
-    res = pd.run_pass(store, now=datetime.now(UTC) + timedelta(minutes=61))
+    res = pd.run_pass(store, now=t0 + pd.BRIEF_WAIT_CAP + timedelta(minutes=1))
     assert "waiting-for:brief" in _open_tags(store, fix)
     assert res.dispatched == 0
 
@@ -12003,9 +12030,11 @@ def _depth3_fix(store: Store) -> tuple[T.PlanMint, int]:
     """gr604629's third round: the depth-2 fix's hold timed out, it
     landed, its reviewer said FIX — one pass mints the depth-3 fix
     model-pinned to the ladder's top rung. Returns ``(mint, fix3)``."""
+    t0 = _FIXED_NOW
     mint, fix2, _ask2 = _depth2_fix(store)
+    _set_tag_created_at(store, fix2, pd.BRIEF_HOLD_TAG, t0)
     # Silence releases fix2; it lands and its reviewer says FIX again.
-    pd.run_pass(store, now=datetime.now(UTC) + timedelta(minutes=61))
+    pd.run_pass(store, now=t0 + pd.BRIEF_WAIT_CAP + timedelta(minutes=1))
     _land(store, fix2, "abc3333")
     r3 = T.mint_reviewer(store, mint.root_id, fix2)
     _job(store, r3, lane="claude-sub")
@@ -13786,7 +13815,7 @@ def test_dispatch_hold_follows_a_queued_build(store: Store) -> None:
     running = _slice_job(store, building.ids["task"], "run_slice", "running")
     waiting = _file_plan(store, "Fix src/precis/workers/run_slice.py too")
     task = waiting.ids["task"]
-    start = datetime.now(UTC)
+    start = _FIXED_NOW
 
     pd.run_pass(store, now=start)
     hold = _meta(store, task)["dispatch_hold"]
@@ -15022,14 +15051,15 @@ def _unplaced_notes(res: pd.PassResult) -> list[str]:
 
 
 def test_queued_slice_with_no_capable_host_gets_a_note(store: Store) -> None:
+    t0 = _FIXED_NOW
     mint = _one_task_plan(store)
     task = mint.ids["task"]
     job = _slice_job(store, task, "run_slice", "queued")
-    _backdate(store, job, 15)
+    _set_created_at(store, job, t0 - timedelta(minutes=15))
     # Capabilities split across two hosts: neither can place the slice.
     _advertise(store, "node-a", {"repo_checkout": 1})
     _advertise(store, "node-b", {"builder": 1, "claude_bin": 1, "git": 1})
-    res = pd.run_pass(store)
+    res = pd.run_pass(store, now=t0)
     assert _unplaced_notes(res) == [
         f"td{task}: job jo{job} queued 15 min — no host advertises "
         "{builder, git, repo_checkout}"
@@ -15565,7 +15595,7 @@ def test_a_dry_run_logs_no_cut_refusal(store: Store) -> None:
 
 
 def test_a_changed_host_gap_starts_a_new_wait(store: Store) -> None:
-    start = datetime.now(UTC).replace(microsecond=0)
+    start = _FIXED_NOW
     now = start + pd.HOST_GAP_WAIT
     reason = pd._host_gap_reason("build-1", "codex", review=True)
     previous = pd._host_gap_reason("build-1", "claude", review=True)
@@ -15608,7 +15638,7 @@ def test_dispatch_hold_tracks_release_refusal_changes(
     monkeypatch.setattr(rc, "_cut_target", lambda store, todo_id: (None, cut_why))
     psettings.set_setting("release.cut_host", "deploy-host", store=store)
     key = "dispatch_hold"
-    start = datetime.now(UTC)
+    start = _FIXED_NOW
 
     pd.run_pass(store, dry_run=True, now=start)
     assert key not in _meta(store, deploy)
@@ -16505,8 +16535,10 @@ def _landed_pin(store: Store, **kw: Any) -> tuple[T.PlanMint, int]:
     return mint, pin
 
 
-def _since(hours: float) -> str:
-    return (datetime.now(UTC) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+def _since(hours: float, *, now: datetime | None = None) -> str:
+    return ((now or datetime.now(UTC)) - timedelta(hours=hours)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
 
 
 def _image_asks(store: Store, root: int, pin: int) -> list[int]:
@@ -16608,6 +16640,7 @@ def test_unreachable_docker_asks_only_after_the_stale_window(
     """Docker that cannot answer is infrastructure: no ask until it has
     lasted ``PIN_STALE_AFTER``. If this fails a docker restart pages the
     coordinator, or a dead daemon holds the glue silently."""
+    t0 = _FIXED_NOW
     mint, pin = _landed_pin(store)
     _slice_job(store, pin, "pin_bump", "running")
     _pin_landed(
@@ -16617,9 +16650,9 @@ def test_unreachable_docker_asks_only_after_the_stale_window(
         have=None,
         reason="unreachable",
         host="spruce",
-        since=_since(hours),
+        since=_since(hours, now=t0),
     )
-    pd.run_pass(store)
+    pd.run_pass(store, now=t0)
     assert len(_image_asks(store, mint.root_id, pin)) == asks
 
 
@@ -16648,19 +16681,22 @@ def test_a_closed_image_ask_without_a_rebuild_asks_again_hourly(
     """An ask closed while the image still lacks the pin (acknowledged, a
     rebuild that did not take) is asked again, at most once an hour after
     it closed. If this fails the node waits forever with no signal."""
+    t0 = _FIXED_NOW
     mint, pin = _landed_pin(store)
     _slice_job(store, pin, "pin_bump", "running")
     _pin_landed(store, pin, want="e" * 40, reason="stale", host="spruce")
-    pd.run_pass(store)
+    pd.run_pass(store, now=t0)
     (ask,) = _image_asks(store, mint.root_id, pin)
     _mark_done(store, ask)
-    pd.run_pass(store)
-    pd.run_pass(store)
+    pd.run_pass(store, now=t0)
+    pd.run_pass(store, now=t0)
     assert _image_asks(store, mint.root_id, pin) == [ask]
     mark = _meta(store, pin)["pin_image_ask"]
     assert mark["ask"] == ask and mark["closed_at"]
-    store.stamp_ref_meta(pin, {"pin_image_ask": {**mark, "closed_at": _since(2)}})
-    res = pd.run_pass(store)
+    store.stamp_ref_meta(
+        pin, {"pin_image_ask": {**mark, "closed_at": _since(2, now=t0)}}
+    )
+    res = pd.run_pass(store, now=t0)
     asks = _image_asks(store, mint.root_id, pin)
     assert len(asks) == 2 and res.asks == 1
     assert f"td{ask}" in _body_text(store, asks[1])
@@ -16673,19 +16709,30 @@ def test_a_parked_image_wait_past_the_window_raises_stale_open(
     """A live but parked image wait whose image has been behind for over
     ``PIN_STALE_AFTER`` still raises the stale-open alert; if this fails the
     parked job hides a node that will never close."""
+    t0 = _FIXED_NOW
     mint = _pin_plan(store)
     pin = mint.ids["pin"]
-    _tagged(store, mint.ids["rel"], hours=8)
+    _tagged(store, mint.ids["rel"], hours=8, now=t0)
     _slice_job(store, pin, "pin_bump", "running")
     _pin_landed(
-        store, pin, want="e" * 40, reason="stale", host="spruce", since=_since(1)
+        store,
+        pin,
+        want="e" * 40,
+        reason="stale",
+        host="spruce",
+        since=_since(1, now=t0),
     )
-    pd.run_pass(store)
+    pd.run_pass(store, now=t0)
     assert _stale_alerts(store, pin) == []
     _pin_landed(
-        store, pin, want="e" * 40, reason="stale", host="spruce", since=_since(7)
+        store,
+        pin,
+        want="e" * 40,
+        reason="stale",
+        host="spruce",
+        since=_since(7, now=t0),
     )
-    pd.run_pass(store)
+    pd.run_pass(store, now=t0)
     (alert,) = _stale_alerts(store, pin)
     assert "gate image" in alert["detail"]
 
@@ -16811,8 +16858,15 @@ def _stale_alerts(store: Store, pin: int) -> list[dict[str, Any]]:
     return [{**dict(r[0]), "title": r[1], "source": r[2]} for r in rows]
 
 
-def _tagged(store: Store, rel: int, *, hours: float, state: str = "tagged") -> None:
-    at = datetime.now(UTC) - timedelta(hours=hours)
+def _tagged(
+    store: Store,
+    rel: int,
+    *,
+    hours: float,
+    state: str = "tagged",
+    now: datetime | None = None,
+) -> None:
+    at = (now or datetime.now(UTC)) - timedelta(hours=hours)
     store.stamp_ref_meta(
         rel,
         {
@@ -16832,11 +16886,12 @@ def test_stale_open_pin_bump_node_raises_one_warn_alert(
     ``pin_bump``/``stale-open:<todo>`` once (repeat passes dedup) at warn,
     naming the node, the tag and the hours; if this fails a bump that never
     landed goes unnoticed."""
+    t0 = _FIXED_NOW
     mint = _pin_plan(store, ready=False)
     pin, rel = mint.ids["pin"], mint.ids["rel"]
-    _tagged(store, rel, hours=7)
-    res = pd.run_pass(store)
-    pd.run_pass(store)
+    _tagged(store, rel, hours=7, now=t0)
+    res = pd.run_pass(store, now=t0)
+    pd.run_pass(store, now=t0)
     (alert,) = _stale_alerts(store, pin)
     assert alert["severity"] == "warn" and alert["source"] == "pin_bump"
     assert alert["seen_count"] >= 1
@@ -16917,12 +16972,13 @@ def test_stale_open_alert_survives_while_the_node_stays_stale(
     """The resolve feeds on the pass's live fingerprint set: a node still
     stale keeps its alert open (deduped, not re-minted); if this fails the
     sweep resolves the page it just raised."""
+    t0 = _FIXED_NOW
     mint = _pin_plan(store, ready=False)
     pin, rel = mint.ids["pin"], mint.ids["rel"]
-    _tagged(store, rel, hours=7)
-    pd.run_pass(store)
+    _tagged(store, rel, hours=7, now=t0)
+    pd.run_pass(store, now=t0)
     (alert,) = _stale_alerts(store, pin)
-    res = pd.run_pass(store)
+    res = pd.run_pass(store, now=t0)
     (again,) = _stale_alerts(store, pin)
     assert again["title"] == alert["title"]
     assert not [n for n in res.notes if "alert" in n]
