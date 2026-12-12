@@ -1649,6 +1649,10 @@ def test_quick_lint_runs_the_fast_guards() -> None:
     assert targets and len(targets) == len(set(targets))
     assert "tests/test_skill_corpus.py::test_skills_use_seven_verb_surface" in targets
     assert "tests/test_skill_size.py::test_allowlist_is_shrink_only" in targets
+    assert (
+        "tests/test_old_call_form_ratchet.py::test_old_call_form_counts_only_shrink"
+        in targets
+    )
     # Each reddened main through a quick land on 2026-11-12 (gr576324).
     assert {
         "tests/test_plan_dispatch.py::test_every_factory_mint_site_calls_finish_mint",

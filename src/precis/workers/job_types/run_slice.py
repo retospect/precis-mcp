@@ -4037,7 +4037,8 @@ _SHIP_LINT_STEPS: tuple[str, ...] = (
     " tests/test_size_ratchet.py::test_new_fetchable_tables_carry_size_or_are_exempt"
     " tests/test_scheduler_budget_gate.py::test_exactly_the_llm_cadences_are_marked_spending"
     " tests/test_gate_fast.py::test_every_marked_function_is_listed_in_nightly_tests"
-    " tests/test_schema_baseline.py::test_baseline_lag_bounded",
+    " tests/test_schema_baseline.py::test_baseline_lag_bounded"
+    " tests/test_old_call_form_ratchet.py::test_old_call_form_counts_only_shrink",
 )
 
 #: Squawk on the NEW migration files only (``scripts/ship``'s
