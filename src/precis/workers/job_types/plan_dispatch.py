@@ -1357,7 +1357,9 @@ PARAMS_SCHEMA: dict[str, Any] = {
     "properties": {
         # Run the pass read-only: count and report, write nothing.
         "dry_run": {"type": "boolean"},
-        # Load only these plan roots; every step then sees only their trees.
+        # Declared so a roots param is only ever refused with SCOPED_REFUSAL
+        # (SPEC.refuse_params, first on both doors), never "unknown params"
+        # (gr8889465, gr8889497).
         "roots": {"type": "array", "items": {"type": "integer"}, "minItems": 1},
     },
     "additionalProperties": False,
@@ -15910,18 +15912,34 @@ def run_pass(
     return res
 
 
+#: What a ``plan_dispatch`` job whose params carry ``roots`` ends with. A
+#: scoped pass is a different tick (store-wide steps over a partial plan), not
+#: built on the new layout (gr8889497); until it is, the key's PRESENCE, any
+#: value, refuses: at the job door and at the worker, so a queued job too.
+SCOPED_REFUSAL = "scoped plan passes are not on the new layout yet"
+
+
+def _refuse_scoped(params: dict[str, Any]) -> None:
+    """``SPEC.refuse_params``: both job doors refuse a ``roots`` param.
+
+    Pure (the params alone, no store), so the copied door runs it too and the
+    spec carries no store-backed ``validate`` for that door to refuse
+    (gr8889465).
+    """
+    if "roots" in params:
+        raise BadInput(SCOPED_REFUSAL, next="submit plan_dispatch without roots")
+
+
 def _dispatch(ctx: Any, spec: JobTypeSpec) -> None:
     """``job_inproc`` plugin dispatcher: one pass, summary on the job."""
     del spec
     params = dict(ctx.meta.get("params") or {})
+    if "roots" in params:
+        # Never a full pass in its place (gr8889465): nothing is dispatched.
+        ctx.record_failure(SCOPED_REFUSAL, failure_class="input")
+        return
     reason = read_only_reason(ctx.store, params)
-    roots = params.get("roots")
-    res = run_pass(
-        ctx.store,
-        dry_run=reason is not None,
-        reason=reason,
-        roots=[int(r) for r in roots] if roots else None,
-    )
+    res = run_pass(ctx.store, dry_run=reason is not None, reason=reason)
     ctx.set_meta(plan_dispatch=res.counts())
     ctx.append_chunk("job_summary", res.render())
     for line in res.logged:
@@ -15936,6 +15954,7 @@ SPEC = JobTypeSpec(
     requires=frozenset(),
     description=DESCRIPTION,
     dispatch=_dispatch,
+    refuse_params=_refuse_scoped,
     # A whole-graph pass: a second run while one is pending adds nothing.
     dedupe_pending=True,
     # It reads live plan state at claim time; nothing enqueued rots.

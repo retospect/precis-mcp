@@ -193,6 +193,9 @@ class DoorKind(Protocol):
     def tag_rules(self) -> tuple[TagRule, ...]: ...
 
     @property
+    def system_tags(self) -> tuple[str, ...]: ...
+
+    @property
     def read_only_put(self) -> ReadOnlyPut | None: ...
 
     def kept_types(self) -> tuple[str, ...]: ...
@@ -213,6 +216,7 @@ class Door(DoorKind, Protocol):
     * ``owner_private`` — ``_judge_pieces``, ``_judge_comments``,
       ``check_read``, ``nameable``.
     * ``tag_rules`` — ``check_write``.
+    * ``system_tags`` — ``check_write``.
     * ``read_only_put`` — ``read_only_put_of``, ``_read_only_grant``.
     * ``kept_types()`` — ``_claims``, ``_judge_pieces``, ``nameable``.
     * ``_content()`` — ``check_read``, ``nameable``.
@@ -771,13 +775,22 @@ SYSTEM_NAMES = frozenset(
 )
 
 
-def refuse_system_tags(names: Sequence[str]) -> None:
-    """Refuse tag names a detector or provenance writer maintains."""
+def refuse_system_tags(names: Sequence[str], owned: Sequence[str] = ()) -> None:
+    """Refuse tag names a detector, provenance writer or the factory maintains.
+
+    ``owned`` is a kind's own ``system_tags``: a name, or a namespace written
+    with its colon (``"plan:"``).
+    """
     for name in names:
         if not isinstance(name, str):
             continue
         prefix, colon, _ = name.partition(":")
-        if (colon and prefix in SYSTEM_NAMESPACES) or name in SYSTEM_NAMES:
+        if (
+            (colon and prefix in SYSTEM_NAMESPACES)
+            or name in SYSTEM_NAMES
+            or name in owned
+            or (colon and f"{prefix}:" in owned)
+        ):
             raise BadInput(
                 f"{name} is system-owned and not available through tag yet",
                 next="let the owning detector or provenance writer maintain this tag",
@@ -827,7 +840,7 @@ def check_write(
     granted = Granted(list(write.add))
     if who.read_only and write.verb == "put":
         granted = _read_only_grant(write, door, content)
-    refuse_system_tags([*granted.add, *write.remove])
+    refuse_system_tags([*granted.add, *write.remove], door.system_tags)
     judged = replace(write, add=granted.add)
     for rule in door.tag_rules:
         rule(who, content, judged, door)

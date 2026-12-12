@@ -1450,14 +1450,15 @@ class _JobDoor:
     A job is not stored through ContentHandler, so the kind declares here
     what a Content kind declares on its class: a job record is not its
     owner's only, the one tag rule every kind carries (no user_secret tag
-    while the new layout does not enforce it, gr8888969), and no filing
-    channel for a run that may not write.
+    while the new layout does not enforce it, gr8888969), no system tags of
+    its own, and no filing channel for a run that may not write.
     """
 
     type: ClassVar[str] = "job"
     comment_type: ClassVar[str | None] = None
     owner_private: ClassVar[bool] = False
     tag_rules: ClassVar[tuple[gate.TagRule, ...]] = (refuse_user_secret,)
+    system_tags: ClassVar[tuple[str, ...]] = ()
     read_only_put: ClassVar[gate.ReadOnlyPut | None] = None
 
     def __init__(self, content: Content | None = None) -> None:
@@ -1490,7 +1491,7 @@ class _JobDoor:
 
 
 #: _JobDoor structurally satisfies ``gate.Door`` (type, comment_type,
-#: owner_private, tag_rules, read_only_put, kept_types, _content,
+#: owner_private, tag_rules, system_tags, read_only_put, kept_types, _content,
 #: _advisory_lock). This instance carries the declarations only; a judgment
 #: that may read reached records goes through JobHandler._door(conn).
 _JOB_DOOR: gate.Door = _JobDoor()
@@ -4974,6 +4975,12 @@ class JobHandler(NumericRefHandler):
         revert: bool | str | None = None,
         **_kw: Any,
     ) -> Response:
+        # A type's pure params check runs first, on both doors: it reads no
+        # store, so the copied door's refusal of store-backed submit checks
+        # below does not apply to it (gr8889465).
+        typed = get_job_type(job_type) if isinstance(job_type, str) else None
+        if typed is not None and typed.refuse_params is not None:
+            typed.refuse_params(params if isinstance(params, dict) else {})
         if self._copied():
             self._copied_put({"id": id, "mode": mode, "job_type": job_type})
         if isinstance(id, str) and id.strip() == "/settings":

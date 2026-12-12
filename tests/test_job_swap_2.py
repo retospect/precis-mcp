@@ -239,6 +239,35 @@ class TestRunClaim:
         assert any(e.payload == {"text": "dispatcher ran"} for e in events)
         assert store.count_refs(kind="job") == 0
 
+    @pytest.mark.parametrize("roots", [[], None, [4]], ids=repr)
+    def test_a_queued_plan_dispatch_with_roots_ends_refused(
+        self,
+        store: Store,
+        job_store_connection: psycopg.Connection[Any],
+        monkeypatch: pytest.MonkeyPatch,
+        roots: object,
+    ) -> None:
+        """A run queued with ``roots`` before the door refused it: the real
+        executor on job.run claims it, no pass runs, it ends refused
+        (gr8889465)."""
+        from precis.workers.job_types import plan_dispatch as tick
+
+        conn = job_store_connection
+        passes: list[object] = []
+        monkeypatch.setattr(tick, "run_pass", lambda *a, **k: passes.append(k))
+        monkeypatch.setitem(job_types._REGISTRY, tick.NAME, tick.SPEC)
+        monkeypatch.setattr(common, "installed_job_types", lambda: [tick.NAME])
+        store.record_heartbeat(HOLDER.host)
+        run = _mint(store, conn, job_type=tick.NAME, params={"roots": roots})
+        conn.commit()
+        result = job_inproc.run_job_inproc_pass(store, limit=1)
+        assert result["claimed"] == 1, result
+        assert passes == []
+        finished = _get(conn, run.id)
+        assert finished.state == "failed"
+        assert finished.error == tick.SCOPED_REFUSAL
+        assert store.count_refs(kind="job") == 0
+
     @pytest.mark.parametrize("mode", ["none", "record", "record_and_parent"])
     @pytest.mark.parametrize("where", ["record", "parent"])
     @pytest.mark.parametrize(

@@ -779,11 +779,13 @@ def test_scoped_pass_loads_only_its_roots_and_skips_global_sweeps(
     assert res.notes[0].startswith("scoped to roots 7:")
 
 
-def test_tick_job_passes_its_roots_param(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, Any] = {}
+def test_tick_job_refuses_its_roots_param(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A job's roots param is not a scoped pass on the new layout: the job
+    runs no pass at all and ends refused (gr8889465, gr8889497)."""
+    seen: list[dict[str, Any]] = []
 
     def run_pass(store: Any, **kwargs: Any) -> tick.PassResult:
-        seen.update(kwargs)
+        seen.append(kwargs)
         return tick.PassResult(dry_run=False)
 
     monkeypatch.setattr(tick, "run_pass", run_pass)
@@ -791,7 +793,10 @@ def test_tick_job_passes_its_roots_param(monkeypatch: pytest.MonkeyPatch) -> Non
     ctx = Mock()
     ctx.meta = {"params": {"roots": [7, 8]}}
     tick._dispatch(ctx, tick.SPEC)
-    assert seen["roots"] == [7, 8]
+    assert seen == []
+    ctx.record_failure.assert_called_once_with(
+        "scoped plan passes are not on the new layout yet", failure_class="input"
+    )
 
 
 @pytest.mark.parametrize("site", ["dead-close", "dead-reopen", "gripe", "claims"])

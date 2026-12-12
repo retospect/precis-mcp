@@ -3,7 +3,8 @@
 Todos keep prose on the record and discussion in ordered comment pieces.
 The handler owns under so tree scopes reach Content without legacy expansion.
 Execution and plan metadata are excluded here: accepting those keys
-would bypass their domain validation. Closing by done or won't-do releases
+would bypass their domain validation. The plan markers are system tags: only
+the factory makes a tree a plan or takes it out of one. Closing by done or won't-do releases
 claims; auto-timeout hides a todo from open listings without releasing them.
 A worker cannot claim over a live lease another holds, and only the owner
 lifts halt.
@@ -14,6 +15,7 @@ from precis.content.handler import ContentHandler
 from precis.content.user_secret import refuse_user_secret
 from precis.protocol import KindSpec
 from precis.todo import TERMINAL_TODO_STATUSES
+from precis.todocore.plan import ROOT_TAG
 from precis.todocore.tags import CLAIM_NAMESPACE
 
 
@@ -36,6 +38,15 @@ class TodoHandler(ContentHandler):
         ),
         gate.OwnerLifts("halt"),
     )
+    #: The plan markers the factory alone writes: ``plan-root`` makes a tree a
+    #: plan the tick dispatches under factory authority; ``plan:<root>`` is
+    #: the old membership tag (cut by the copy, never read on core).
+    #: ``verdict:moot`` is written only by the tick and the run worker
+    #: (plan_dispatch._step_moot, run_slice.close_todo); it makes the tick
+    #: close the plan. ``release-pass`` marks the release plan the tick's
+    #: ``_open_release_pass`` trusts (oldest open one wins); only
+    #: ``plans.templates.mint_release_pass`` writes it, on raw Content.
+    system_tags = (ROOT_TAG, "plan:", "verdict:moot", "release-pass")
     spec = KindSpec(
         kind=type,
         uses_legacy_content=False,

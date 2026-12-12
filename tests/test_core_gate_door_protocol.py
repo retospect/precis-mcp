@@ -60,6 +60,7 @@ EXPECTED_MEMBERS: frozenset[str] = frozenset(
         "comment_type",
         "owner_private",
         "tag_rules",
+        "system_tags",
         "read_only_put",
         "kept_types",
         "_content",
@@ -98,6 +99,7 @@ class _CompleteDoor:
     comment_type: ClassVar[str | None] = None
     owner_private: ClassVar[bool] = False
     tag_rules: ClassVar[tuple[gate.TagRule, ...]] = ()
+    system_tags: ClassVar[tuple[str, ...]] = ()
     read_only_put: ClassVar[gate.ReadOnlyPut | None] = None
 
     @classmethod
@@ -360,6 +362,7 @@ def test_incomplete_door_fails_protocol_check(missing: str) -> None:
         "comment_type": None,
         "owner_private": False,
         "tag_rules": (),
+        "system_tags": (),
         "read_only_put": None,
         "kept_types": classmethod(lambda cls: (cls.type,)),
         "_content": lambda self: None,

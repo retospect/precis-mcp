@@ -255,6 +255,8 @@ class ContentHandler(Handler):
     # declares its own tag_rules lists that rule too.
     owner_private: ClassVar[bool] = False
     tag_rules: ClassVar[tuple[gate.TagRule, ...]] = (refuse_user_secret,)
+    #: Tag names (or ``"namespace:"``) only the system writer adds or removes.
+    system_tags: ClassVar[tuple[str, ...]] = ()
     read_only_put: ClassVar[gate.ReadOnlyPut | None] = None
     comment_preview_chars: ClassVar[int] = 400
     get_views: ClassVar[tuple[str, ...]] = (

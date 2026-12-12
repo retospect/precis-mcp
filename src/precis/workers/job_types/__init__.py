@@ -275,6 +275,13 @@ class JobTypeSpec:
     #: message, so the refusal carries the check's own recovery hint.
     #: ``None``: no semantic gate beyond the schema.
     validate: Callable[..., None] | None = None
+    #: Optional PURE params check, ``refuse_params(params)``: no store, no
+    #: connection, the params alone. ``JobHandler.put`` calls it first, on
+    #: both doors (a copied database and the old layout), before the copied
+    #: door's refusal of store-backed ``validate``/``validate_submit``
+    #: hooks; it raises ``BadInput`` with its own ``next=``. A check that
+    #: needs the store belongs in ``validate`` instead (gr8889465).
+    refuse_params: Callable[[dict[str, Any]], None] | None = None
     #: Optional per-job dispatcher. When set, the executor
     #: (``claude_inproc._run_one`` / ``coordinator._run_one``) calls
     #: ``dispatch(ctx, spec)`` instead of going through the built-in

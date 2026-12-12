@@ -423,6 +423,99 @@ def _door(runtime: PrecisRuntime) -> job_handler.JobHandler:
     return door
 
 
+SCOPED = "scoped plan passes are not on the new layout yet"
+
+
+def test_a_plan_dispatch_without_roots_queues_on_core(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    job_store_connection: psycopg.Connection[Any],
+) -> None:
+    """The ordinary full pass submits through the copied door: plan_dispatch
+    carries no store-backed submit check for it to refuse (gr8889465)."""
+    from precis.workers.job_types import plan_dispatch as tick
+
+    runtime, recording, parent = copied
+    created = _call(runtime, "put", kind="job", job_type=tick.NAME, parent_id=parent)
+    match = re.search(r"created job id=(\d+) \(STATUS:queued", created)
+    assert match, created
+    runs = jobapi.runs(job_store_connection, jobapi.Where(job_type=tick.NAME), limit=5)
+    assert [run.id for run in runs] == [int(match.group(1))]
+    assert not any(OLD.search(s) for s in recording.statements), [
+        s for s in recording.statements if OLD.search(s)
+    ]
+
+
+@pytest.mark.parametrize("roots", [[], [4]], ids=repr)
+def test_a_plan_dispatch_with_roots_is_refused_on_core(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    job_store_connection: psycopg.Connection[Any],
+    roots: list[int],
+) -> None:
+    """The copied door refuses a roots param with the scoped sentence, not
+    the generic old-store refusal, and queues nothing (gr8889465)."""
+    from precis.workers.job_types import plan_dispatch as tick
+
+    runtime, recording, parent = copied
+    body = _refused(
+        runtime,
+        "put",
+        kind="job",
+        job_type=tick.NAME,
+        parent_id=parent,
+        params={"roots": roots},
+    )
+    assert SCOPED in body, body
+    assert "old store" not in body, body
+    assert not jobapi.runs(
+        job_store_connection, jobapi.Where(job_type=tick.NAME), limit=5
+    )
+    assert not any(OLD.search(s) for s in recording.statements), [
+        s for s in recording.statements if OLD.search(s)
+    ]
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["tracking", "plan-root"])
+def test_a_plan_dispatch_naming_a_tree_writes_nothing_on_core(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    job_store_connection: psycopg.Connection[Any],
+    marked: bool,
+) -> None:
+    """Codex's S3a case through the copied job door: a child sits under an
+    UNMARKED tracking tree and a plan_dispatch job names that tree in roots
+    (the loader would take the tracking parent as a plan root and, factory
+    armed, resolve the child to run_slice). Refused with the scoped sentence,
+    nothing minted, no status written. The control names a real plan root
+    and is refused the same way: any roots key refuses (gr8889465)."""
+    from precis.todocore.plan import ROOT_TAG
+    from precis.workers.job_types import plan_dispatch as tick
+
+    runtime, recording, _ = copied
+    conn = job_store_connection
+    content = bind(conn, actor=ACTOR)
+    tags = ["STATUS:open", ROOT_TAG] if marked else ["STATUS:open"]
+    tree = content.put("todo", title="Tracking", text="t", tags=tags)
+    child = content.put(
+        "todo", title="Child", text="c", parent=tree.id, tags=["STATUS:open"]
+    )
+    before = {i: content.get(i, follow=False)[0].tags for i in (tree.id, child.id)}
+    recording.statements.clear()
+    body = _refused(
+        runtime,
+        "put",
+        kind="job",
+        job_type=tick.NAME,
+        parent_id=tree.id,
+        params={"roots": [tree.id]},
+    )
+    assert SCOPED in body, body
+    assert not jobapi.runs(conn, jobapi.Where(job_type=tick.NAME), limit=5)
+    assert not jobapi.runs(conn, jobapi.Where(job_type="run_slice"), limit=5)
+    writes = re.compile(r"^\s*(?:INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
+    assert not [s for s in recording.statements if writes.search(s)]
+    after = {i: content.get(i, follow=False)[0].tags for i in (tree.id, child.id)}
+    assert after == before
+
+
 def test_a_read_only_run_can_neither_submit_nor_tag_a_job(
     copied: tuple[PrecisRuntime, RecordingConnection, int],
     job_store_connection: psycopg.Connection[Any],
