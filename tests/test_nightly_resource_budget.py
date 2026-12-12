@@ -8,6 +8,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import cast
 
@@ -26,14 +27,16 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _coverage_script() -> str:
+def _coverage_step() -> dict:
     workflow = Path(__file__).resolve().parents[1] / ".github/workflows/check.yml"
     jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
-    script = next(
-        step["run"]
-        for step in jobs["coverage-db"]["steps"]
-        if step.get("id") == "suite"
+    return next(
+        step for step in jobs["coverage-db"]["steps"] if step.get("id") == "suite"
     )
+
+
+def _coverage_script() -> str:
+    script = _coverage_step()["run"]
     assert isinstance(script, str)
     return script
 
@@ -186,3 +189,34 @@ def test_coverage_run_caps_workers_at_two(monkeypatch: pytest.MonkeyPatch) -> No
         finally:
             with pytest.raises(StopIteration):
                 next(gen)
+
+
+def test_coverage_db_states_no_worker_count() -> None:
+    """gr831477: the traced worker count has one source — the
+    PRECIS_COVERAGE_RUN cap in tests/conftest.py. The suite step arms the
+    cap through its env and passes no -n/--numprocesses/--maxprocesses of
+    its own: it still passed `-n 4` after the cap became two, a second
+    spelling that had already drifted. addopts' `-n auto` supplies the
+    parallelism the cap bounds."""
+    step = _coverage_step()
+    assert step.get("env", {}).get("PRECIS_COVERAGE_RUN") == "1", (
+        "the suite step no longer arms tests/conftest.py's worker cap"
+    )
+    argv = shlex.split(step["run"])
+    argv = argv[argv.index("pytest") + 1 :]
+    worker_flags = [
+        arg
+        for arg in argv
+        if (arg.startswith("-n") and not arg.startswith("--"))
+        or arg.startswith(("--numprocesses", "--maxprocesses"))
+    ]
+    assert not worker_flags, (
+        "check.yml states a traced worker count that drifts from "
+        f"tests/conftest.py's cap (gr831477): {worker_flags}"
+    )
+    addopts = tomllib.loads(
+        (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(
+            encoding="utf-8"
+        )
+    )["tool"]["pytest"]["ini_options"]["addopts"]
+    assert "-n auto" in addopts, "the suite needs addopts' -n auto to parallelise"

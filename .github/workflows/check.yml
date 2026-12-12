@@ -794,8 +794,12 @@ jobs:
     # 4 h gives the tail headroom; the timeout is a hang-catcher here,
     # not a budget — the job is off the gate path.
     # Two later runs lost the runner around 40 min at 30–31%, before
-    # this cap (gr564777). Six tracing workers imply memory pressure;
-    # bound them to four and log memory/test names to check that inference.
+    # this cap (gr564777) — tracing workers imply memory pressure, yet
+    # bounds of four (gr647528) and three (gr829660) still lost it.
+    # The bound now lives in tests/conftest.py, which caps xdist under
+    # PRECIS_COVERAGE_RUN (the suite step's env); the step passes no -n
+    # of its own — one source for the worker count (gr831477). The
+    # monitor still logs memory and test names to check that inference.
     # `not nightly` on the suite step below: the job had never finished —
     # 0 green in 35 nightlies (2026-10-15..11-18). In run 44322386479
     # pytest-timeout killed a worker inside a `nightly` pcb anneal test
@@ -868,7 +872,7 @@ jobs:
           resource_monitor_pid=$!
           trap 'kill "$resource_monitor_pid" 2>/dev/null || true; wait "$resource_monitor_pid" 2>/dev/null || true' EXIT
           uv run --all-extras --no-extra catalyst --no-extra catalyst-gpu \
-            pytest -n 4 -v -m 'not no_cov and not nightly' --cov=src --cov-context=test --cov-report= \
+            pytest -v -m 'not no_cov and not nightly' --cov=src --cov-context=test --cov-report= \
             --durations=25 --junitxml=coverage-junit.xml
         env:
           PRECIS_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/precis_test
