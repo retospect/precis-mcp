@@ -204,6 +204,24 @@ class DispatchContext:
             )
         return resp.ref_id
 
+    def cas_meta(self, key: str, expected: Any, new: Any) -> bool:
+        """Compare-and-set ONE key of this job's meta (``expected`` ``None``
+        = absent): :func:`precis.workers.executors._common.cas_meta` on a
+        connection of its own, committed before it returns."""
+        from precis.workers.executors._common import cas_meta
+
+        with self.store.pool.connection() as conn:
+            return cas_meta(conn, self.ref_id, key, expected, new)
+
+    def meta_now(self) -> dict[str, Any] | None:
+        """This job's meta as committed now — the re-read after a
+        :meth:`cas_meta` mismatch (``self.meta`` is the claim-time
+        snapshot). ``None`` when the job row is gone."""
+        from precis.workers.executors._common import meta_now
+
+        with self.store.pool.connection() as conn:
+            return meta_now(conn, self.ref_id)
+
     def budget_exhausted(self) -> bool:
         """True once the claiming pass's wall deadline has passed.
 

@@ -449,6 +449,32 @@ def data_put(connection: Connection[Any], run: int, patch: dict[str, Any]) -> bo
     return bool(_scalar(connection, "SELECT job.data_put(%s, %s)", (run, Jsonb(patch))))
 
 
+def data_cas(
+    connection: Connection[Any], run: int, key: str, expected: Any, new: Any
+) -> bool:
+    """Compare-and-set ONE top-level key of the run's data, in one statement:
+    ``key`` becomes ``new`` only while its current value IS NOT DISTINCT
+    FROM ``expected`` (``None`` = the key is absent; JSON null is never a
+    value here). ``True`` when it was applied. Every other key is left as
+    it is. A concurrent writer of the same row blocks on its lock and then
+    re-checks the condition against the committed row, so of two writers
+    that both expected the same prior value exactly one applies; the other
+    gets ``False`` and re-reads. Data that is not an object (or NULL) and a
+    missing run apply nothing."""
+    if not key or new is None:
+        raise ValueError("Pass a key and a non-null new value")
+    row = connection.execute(
+        "UPDATE job.run AS r SET data = pg_catalog.jsonb_set("
+        "COALESCE(r.data, '{}'::jsonb), ARRAY[%s::text], %s::jsonb, true) "
+        "WHERE r.id = %s "
+        "AND (r.data IS NULL OR pg_catalog.jsonb_typeof(r.data) = 'object') "
+        "AND (r.data -> %s::text) IS NOT DISTINCT FROM %s::jsonb "
+        "RETURNING 1",
+        (key, Jsonb(new), run, key, _json(expected)),
+    ).fetchone()
+    return row is not None
+
+
 def handle_set(connection: Connection[Any], run: int, h: Holder, handle: Any) -> bool:
     """Store and open the executor handle only while held by this holder."""
     return bool(

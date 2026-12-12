@@ -4193,6 +4193,58 @@ def set_meta(conn: Connection, ref_id: int, **fields: Any) -> None:
     )
 
 
+def _canon(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def meta_now(conn: Connection, ref_id: int) -> dict[str, Any] | None:
+    """The job's meta as committed NOW (the claim-time ``ctx.meta`` is a
+    snapshot): :func:`precis.jobapi.get` through the selected layout,
+    rebuilt by :func:`precis.jobapi.run_meta`. ``None``: no such job."""
+    run = jobapi.get(conn, ref_id)
+    return None if run is None else jobapi.run_meta(run)
+
+
+def cas_meta(conn: Connection, ref_id: int, key: str, expected: Any, new: Any) -> bool:
+    """Compare-and-set ONE key of the job's meta: ``key`` becomes ``new``
+    only while its stored value equals ``expected`` (``None`` = the key is
+    absent); ``True`` when applied, ``False`` on a mismatch (the caller
+    re-reads). Nothing else in the meta is read or written.
+
+    On ``job.run`` it is :func:`precis.jobrun.data_cas` (one conditional
+    UPDATE). On the legacy layout it is ONE transaction on ``conn``: the
+    job row locked (``SELECT meta … FOR UPDATE``), the one key compared
+    (as canonical JSON: ``1`` is not ``true``), then only that key merged —
+    a second writer blocks on the row lock until this one commits and then
+    compares against the winner. The values are the caller's own records
+    (nonces, ids): stored as given, never masked, so a later compare
+    matches what was written."""
+    if not key or new is None:
+        raise ValueError("cas_meta needs a key and a non-null new value")
+    if jobapi.on_run():
+        from precis import jobrun
+
+        if key in jobapi.RUN_COLUMN_KEYS:
+            raise ValueError(f"{key} is owned by jobrun.{jobapi.RUN_COLUMN_KEYS[key]}")
+        with conn.transaction():
+            return jobrun.data_cas(conn, ref_id, key, expected, new)
+    with conn.transaction():
+        row = jobrow_held.lock_survey_sibling_meta(conn, job_id=ref_id)
+        if row is None:
+            return False
+        meta = row[0] if isinstance(row[0], dict) else None
+        if meta is None and row[0] is not None:
+            return False
+        meta = meta or {}
+        if expected is None:
+            if key in meta:
+                return False
+        elif key not in meta or _canon(meta[key]) != _canon(expected):
+            return False
+        jobrow_keys.merge_meta(conn, fields=Jsonb({key: new}), job_id=ref_id)
+        return True
+
+
 # ── transient-failure classification (retryable child-failed,
 #    docs/backlog/todo-parked-transient-failures.md) ─────────────────
 
