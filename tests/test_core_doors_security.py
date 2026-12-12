@@ -173,6 +173,44 @@ def test_F1_narrow_credential_cannot_read_core_records_via_a_private_id_in_a_lis
     assert HIDDEN not in body, body
 
 
+@pytest.mark.parametrize("kind", ["memory", "gripe", "todo"])
+@pytest.mark.parametrize("view", [None, "fisheye"])
+@pytest.mark.parametrize("credential", ["oauth-learning-only", "personal-token"])
+def test_F1_route_refuses_a_private_id_in_a_list_under_a_bound_request_credential(
+    core: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    view: str | None,
+    credential: str,
+) -> None:
+    """gr8889733 (a): the test above binds no request credential, so when
+    ``gate.route`` stops working the door's own fail-closed "permissions
+    were not bound" refusal still answers and it stays green. Here the
+    credential is bound as the server's request guard binds it: the personal
+    gate admitted the call, so a door would read the id the call names. Only
+    the route refuses: the call is the private dispatcher's, which rejects
+    the mixed shape and reads nothing."""
+    secret = core.content.put(kind, title=f"Private {kind}", text=f"{HIDDEN} {kind}")
+    monkeypatch.setattr(tools_core, "_get_runtime", lambda: core.runtime)
+    monkeypatch.setattr(user_context, "_require_account", lambda store: (2, "bb"))
+    payload: dict[str, Any] = {"kind": kind, "id": ["learning:none", secret.id]}
+    if view is not None:
+        payload["view"] = view
+    scope = (
+        user_context.user_scope(2, oauth=_oauth(("learning",)))
+        if credential == "oauth-learning-only"
+        else user_context.user_scope(2, 7)
+    )
+    with scope, tools_core.request_credential(None):
+        assert callable(gate._CREDENTIAL.get())
+        assert tools_core._personal_call_allowed("get", payload)
+        result = tools_core._dispatch_as_user("get", payload)
+    assert not isinstance(result, str) and result.isError, result
+    body = result.content[0].text
+    assert "private learning id" in body and "not bound" not in body, body
+    assert HIDDEN not in body, body
+
+
 # ── F2 (HIGH): neighbourhood reads ignore the kind gate and record owners ────
 
 

@@ -11,6 +11,7 @@ Fixture: the core DB pattern of ``tests/test_gripe_validate_core.py``.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 from collections.abc import Awaitable, Callable, Iterator
@@ -389,6 +390,98 @@ def test_a_search_scope_the_caller_may_not_read_answers_as_absent(
         assert failed and body == absent, body
 
 
+def test_a_get_of_a_replaced_record_shows_nothing_of_a_successor_the_credential_hides(
+    core: SimpleNamespace,
+) -> None:
+    """A replaced record answers as its successor, which the read reached and
+    the call did not name. A credential that refuses the successor is refused
+    the get in every view, alone or in a list, and learns nothing of it
+    (gr8889733 c: only edges() and a neighbour's fisheye were tested)."""
+    old = core.content.put("memory", title="Old note", text="old body")
+    new = core.content.put("memory", title=f"Successor {HIDDEN}", text=f"{HIDDEN} new")
+    core.content.retire(old.id, replaced_by=new.id)
+    followed, failed = _call(core, "get", {"kind": "memory", "id": old.id})
+    assert not failed and new.handle in followed and HIDDEN in followed, followed
+    with gate.credential(lambda kind, id: id != new.id):
+        for view in (None, *MemoryHandler.get_views):
+            args: dict[str, Any] = {"kind": "memory", "id": old.id}
+            if view is not None:
+                args["view"] = view
+            alone, failed = _call(core, "get", args)
+            listed, _ = _call(core, "get", {**args, "id": [old.id]})
+            assert failed and "no readable successor" in alone, (view, alone)
+            assert "[NotFound]" in listed, (view, listed)
+            assert HIDDEN not in alone + listed, (view, alone, listed)
+            assert new.handle not in alone + listed, (view, alone, listed)
+
+
+#: A finding of gr8889733 (c): red on main. The fix deletes this mark.
+_HISTORY_UNJUDGED = pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="gr8889733 (c): view=history renders each stored event payload "
+    "unjudged; a removed link's far end and note and a replacement's successor "
+    "name a record the credential hides",
+)
+
+
+@pytest.mark.parametrize("change", ["unlink", "replace"])
+@pytest.mark.parametrize(
+    "admitted", [True, pytest.param(False, marks=_HISTORY_UNJUDGED)]
+)
+def test_a_history_payload_names_another_record_only_to_a_credential_that_admits_it(
+    core: SimpleNamespace, change: str, admitted: bool
+) -> None:
+    """Two stored events name another record: a removed link keeps its far
+    end and its note, a replacement its successor. To a credential that
+    refuses that record they must name nothing, as edges(), the fisheye and
+    view=links mask a live edge (gr8888541, gr8888563) and get refuses a
+    hidden successor; a credential that admits it still reads them."""
+    hub = core.content.put("memory", title="Hub", text="hub note")
+    other = core.content.put("memory", title="Other", text="other note")
+    if change == "unlink":
+        core.content.link(hub.id, "fixes", other.id, note={"why": HIDDEN})
+        core.content.link(hub.id, "fixes", other.id, remove=True)
+    else:
+        core.content.retire(hub.id, replaced_by=other.id)
+        core.content.restore(hub.id)
+    with gate.credential(lambda kind, id: admitted or id != other.id):
+        body, _ = _call(
+            core, "get", {"kind": "memory", "id": hub.id, "view": "history"}
+        )
+    payloads = [event["payload"] or {} for event in json.loads(body)]
+    named = {payload.get(key) for payload in payloads for key in ("dst", "successor")}
+    if admitted:
+        assert other.id in named, body
+    else:
+        assert other.id not in named and HIDDEN not in body, body
+
+
+def test_a_search_over_several_kinds_shows_no_record_of_a_kind_off_this_surface(
+    core: SimpleNamespace,
+) -> None:
+    """A surface disables kinds per turn (the tick context). A search over
+    several kinds, by wildcard or by list, then shows no record of such a
+    kind, and the kind's own door, reached without the runtime, finds none:
+    the gate judges each row a search finds as reached (gr8889733 c)."""
+    core.content.put("memory", title="Zebra note", text="zebra pancake")
+    task = core.content.put("todo", title=f"Task {HIDDEN}", text=f"{HIDDEN} zebra")
+    off = TickContext(disabled_kinds=(("todo", "not on this surface"),))
+    words: dict[str, Any] = {"q": "zebra", "mode": "words"}
+    for kinds in (None, "*", "memory,todo", ["memory", "todo"]):
+        args = words if kinds is None else {**words, "kind": kinds}
+        found, failed = _call(core, "search", dict(args))
+        assert not failed and "Zebra note" in found and task.handle in found, found
+        with tick_context(off):
+            body, _ = _call(core, "search", dict(args))
+        assert HIDDEN not in body and task.handle not in body, (kinds, body)
+    door = core.handlers["todo"]
+    assert [hit.uhandle for hit in door.search_hits(**words)] == [task.handle]
+    with tick_context(off):
+        assert door.search(**words).result_ids == []
+        assert door.search_hits(**words) == []
+
+
 # ── the caller's text ────────────────────────────────────────────────────────
 
 
@@ -589,6 +682,47 @@ def test_the_door_holds_the_read_only_channel_without_the_envelope(
     assert _records(core, "gripe") == [] and _records(core, "memory") == []
     created = core.handlers["gripe"].put(text="the door stuck")
     assert "source:agent_ro" in core.content.get(created.ref_id)[0].tags
+
+
+#: One write per verb as a direct door call: no runtime, no verb deny list.
+_DIRECT_WRITES: dict[str, Callable[[Any, int, int], Any]] = {
+    "tag": lambda door, id, other: door.tag(id=id, add=["topic:mine"]),
+    "edit": lambda door, id, other: door.edit(id=id, title="Mine now"),
+    "link": lambda door, id, other: door.link(
+        id=id, relation="related-to", target=other
+    ),
+    "delete": lambda door, id, other: door.delete(id=id),
+}
+
+#: A finding of gr8889733 (b): red on main. The fix deletes this mark.
+_DOOR_STORES = pytest.mark.xfail(
+    strict=True,
+    raises=pytest.fail.Exception,
+    reason="gr8888562 (gr8889733 b): gate.check_write sends a read-only "
+    "principal through the filing channel for put only and only tag refuses on "
+    "its own, so the door stores edit, link and delete",
+)
+
+
+@pytest.mark.parametrize("kind", ["gripe", "memory"])
+@pytest.mark.parametrize(
+    "verb",
+    ["tag", *(pytest.param(v, marks=_DOOR_STORES) for v in ("edit", "link", "delete"))],
+)
+def test_the_door_refuses_a_read_only_process_each_write_verb_without_the_envelope(
+    core: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, verb: str, kind: str
+) -> None:
+    """PRECIS_MCP_READ_ONLY alone: the fixture unsets PRECIS_MCP_DENY_VERBS
+    and the call goes straight to the door, so only the door can refuse it.
+    A kind with a filing channel (gripe) and one without (memory)."""
+    record = core.content.put(kind, title="Open", text="body", tags=["STATUS:open"])
+    other = core.content.put("memory", title="Other", text="other")
+    monkeypatch.setenv("PRECIS_MCP_READ_ONLY", "1")
+    with pytest.raises(Denied, match=f"{verb} is denied"):
+        _DIRECT_WRITES[verb](core.handlers[kind], record.id, other.id)
+    current = core.content.get(record.id)[0]
+    assert current.title == "Open" and current.tags == ["STATUS:open"]
+    assert current.retired_at is None and not core.content.links(record.id)
 
 
 # ── tag rules ────────────────────────────────────────────────────────────────
@@ -1731,3 +1865,87 @@ def test_a_comment_named_by_id_needs_a_credential_for_its_kind(
     ):
         body, failed = _tool("get", payload)
         assert failed and HIDDEN not in body, (payload, body)
+
+
+# ── slice grants: triage reads; no slice write on this layout (gr8889733 c) ──
+
+
+def _slice_bearer(
+    core: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    own: Any,
+    scope: str | None,
+    *refs: str,
+) -> None:
+    """Stamp the request as a slice grant minted for this todo: plain (its
+    role's write set), or scoped (reader, triage) to these refs."""
+    from precis import slice_tokens
+
+    stamp: dict[str, Any] = {slice_tokens.SCOPE_SLICE_ID: f"{own.handle}j9"}
+    if scope is not None:
+        stamp[slice_tokens.SCOPE_GRANT_SCOPE] = scope
+        stamp[slice_tokens.SCOPE_GRANT_REFS] = refs
+    monkeypatch.setattr(tools_core, "_get_runtime", lambda: core.runtime)
+    monkeypatch.setattr(tools_core, "_asgi_scope", lambda ctx: stamp)
+
+
+def test_a_triage_slice_grant_reads_any_gripe_and_names_only_what_it_may_read(
+    core: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Triage opens the gripe kind and keeps todo bound to the grant's refs:
+    a gripe's neighbourhood names its gripes and the grant's own todo; any
+    other todo and a memory keep their edge and lose their name."""
+    own = core.content.put("todo", title="Own task", text="own work")
+    issue = core.content.put("gripe", title="Claimed", text="bug")
+    near = core.content.put("gripe", title="Neighbour gripe", text="shared bug")
+    task = core.content.put("todo", title=f"Task {HIDDEN}", text=f"{HIDDEN} task")
+    note = core.content.put("memory", title=f"Note {HIDDEN}", text=f"{HIDDEN} note")
+    for other in (own, near, task, note):
+        core.content.link(issue.id, "related-to", other.id)
+    _slice_bearer(core, monkeypatch, own, "triage", own.handle)
+    body, failed = _tool("get", {"kind": "gripe", "id": issue.handle})
+    assert not failed and "Own task" in body and "Neighbour gripe" in body, body
+    assert gate.HIDDEN in body and HIDDEN not in body, body
+    assert task.handle not in body and note.handle not in body, body
+    found, failed = _tool("search", {"kind": "gripe", "mode": "words"})
+    assert not failed and "Claimed" in found and "Neighbour gripe" in found, found
+    refused: list[tuple[str, dict[str, Any]]] = [
+        ("get", {"kind": "todo", "id": task.handle}),
+        ("get", {"kind": "memory", "id": note.handle}),
+        ("search", {"kind": "todo", "mode": "words"}),
+    ]
+    for verb, payload in refused:
+        body, failed = _tool(verb, payload)
+        assert failed and HIDDEN not in body, (verb, payload, body)
+
+
+@pytest.mark.parametrize("scope", [None, "triage"], ids=["plain", "triage"])
+def test_a_slice_grant_writes_nothing_on_the_copied_layout(
+    core: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, scope: str | None
+) -> None:
+    """Slice write grants are not on this layout yet. A plain grant and a
+    triage grant are each refused what every role writes on the legacy
+    layout (a comment on its own todo, a new gripe) and triage's own set (a
+    comment and the claim on its gripe, the fixes link), and nothing is
+    stored; a read is still served."""
+    own = core.content.put("todo", title="Own task", text="own work")
+    issue = core.content.put("gripe", title="Claimed", text="bug", tags=["STATUS:open"])
+    _slice_bearer(core, monkeypatch, own, scope, own.handle, issue.handle)
+    fixes = {"kind": "todo", "id": own.handle, "target": issue.handle, "rel": "fixes"}
+    writes: list[tuple[str, dict[str, Any]]] = [
+        ("put", {"kind": "todo", "id": own.handle, "text": "progress"}),
+        ("put", {"kind": "gripe", "text": "a new gripe"}),
+        ("put", {"kind": "gripe", "id": issue.handle, "text": "seen here too"}),
+        ("tag", {"kind": "gripe", "id": issue.handle, "add": ["claimed-by:me"]}),
+        ("link", fixes),
+    ]
+    for verb, payload in writes:
+        body, failed = _tool(verb, payload)
+        assert failed and "slice write grants: not on the new" in body, (verb, body)
+    assert _records(core, "todo_comment") == [] == _records(core, "gripe_comment")
+    assert [(row.id, row.tags) for row in _records(core, "gripe")] == [
+        (issue.id, ["STATUS:open"])
+    ]
+    assert not core.content.links(own.id)
+    body, failed = _tool("get", {"kind": "gripe", "id": issue.handle})
+    assert not failed and "bug" in body, body
