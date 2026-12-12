@@ -13,9 +13,10 @@ kind's own comments to _comment_delete before the record path.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from mcp_dispatch_pg import Content, Record
+from mcp_dispatch_pg import Content, Link, Record
 
 import precis.content as api
 from precis.content import _comment_delete, _reason, gate
@@ -294,37 +295,78 @@ def _line(
     return f"{source.handle} {relation} {target} — {label}{suffix}"
 
 
+@dataclass(frozen=True)
+class Destinations:
+    """The one judgement of a set of link destinations (the far ends).
+
+    ``records`` holds the readable live destinations by id; ``masks`` the
+    placeholder for each one this caller may not see (including one the read
+    did not return, fail closed); ``retired`` the destinations that are
+    retired with no live successor, which every door omits.
+    """
+
+    records: dict[int, Record]
+    masks: dict[int, str]
+    retired: frozenset[int]
+
+
+def destinations(
+    handler: ContentHandler, content: Content, links: Iterable[Link]
+) -> Destinations:
+    """Judge every destination of ``links`` in one batched keywords-level read.
+
+    Each far end is judged by gate.check_read as a reached record (not asked),
+    as the fisheye judges its neighbours: no body is loaded and the number of
+    statements does not grow with the links. A link to a replaced record
+    already names its successor (content.links follows replacement), so the
+    successor is judged as itself; a destination still retired has no live
+    successor and its plain get answers Gone.
+    """
+    others = sorted({link.dst for link in links if link.dst is not None})
+    found = (
+        content.get(others, view="keywords", follow=False, mark=None) if others else []
+    )
+    verdicts = gate.check_read(handler._principal(), found, door=handler)
+    retired = frozenset(row.id for row in found if row.retired_at is not None)
+    masks: dict[int, str] = {dst: gate.HIDDEN for dst in others}
+    records: dict[int, Record] = {}
+    for row, mask in zip(found, verdicts, strict=True):
+        if mask is None:
+            masks.pop(row.id, None)
+            records[row.id] = row
+        else:
+            masks[row.id] = mask
+    return Destinations(records=records, masks=masks, retired=retired)
+
+
 def render_links(handler: ContentHandler, content: Content, row: Record) -> str:
     """Orient each stored edge once, naming the readable opposite endpoint.
 
-    An endpoint this caller may not read keeps its edge and loses its name.
+    The far ends are judged once, as edges() and the fisheye judge them
+    (destinations): a retired one with no live successor is omitted, one this
+    caller may not read keeps its edge and loses its name, title and note.
     """
     registry = api.link_types(content)
     outgoing = content.links(row.id)
     incoming = content.links(row.id, incoming=True)
-    others = {edge.dst for edge in [*outgoing, *incoming] if edge.dst is not None}
-    found = content.get(sorted(others)) if others else []
-    masks = gate.check_read(handler._principal(), found, door=handler)
-    records = {other.id: other for other in found}
-    hidden = {
-        other.id: mask
-        for other, mask in zip(found, masks, strict=True)
-        if mask is not None
-    }
-    lines, seen = [], set()
+    judged = destinations(handler, content, [*outgoing, *incoming])
+    lines: list[str] = []
+    seen: set[int] = set()
     for reverse, edges in ((False, outgoing), (True, incoming)):
         for edge in edges:
             if edge.id in seen:
                 continue
             seen.add(edge.id)
-            other = records.get(edge.dst) if edge.dst is not None else None
-            if other is None and edge.dst_name is None:
+            if edge.dst is not None and edge.dst in judged.retired:
                 continue
             relation = _reverse(edge.type, registry) if reverse else edge.type
-            if other is not None and other.id in hidden:
-                line = f"{row.handle} {relation} {hidden[other.id]}"
+            if edge.dst is not None and edge.dst in judged.masks:
+                line = f"{row.handle} {relation} {judged.masks[edge.dst]}"
                 if line not in lines:
                     lines.append(line)
+                continue
+            other = judged.records.get(edge.dst) if edge.dst is not None else None
+            if other is None and edge.dst_name is None:
                 continue
             lines.append(
                 _line(

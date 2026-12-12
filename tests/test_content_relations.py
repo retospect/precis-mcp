@@ -136,7 +136,14 @@ def test_link_rendering_orients_inverse_names_deduplicates_and_keeps_notes(
     source = cast(Record, SimpleNamespace(id=1, handle="cn1", title="Source"))
     target = cast(
         Record,
-        SimpleNamespace(id=2, handle="cn2", title="Target", type="memory", owner=None),
+        SimpleNamespace(
+            id=2,
+            handle="cn2",
+            title="Target",
+            type="memory",
+            owner=None,
+            retired_at=None,
+        ),
     )
     handler = MemoryHandler(Mock(), actor=ACTOR)
     symmetric = Link(1, 1, "related-to", 2, None, "Target", None, 1, None)
@@ -162,7 +169,7 @@ def test_link_rendering_orients_inverse_names_deduplicates_and_keeps_notes(
         "cn1 cites cn2 — Target; note: Evidence continued",
         "cn1 incoming see-also cn2 — Target",
     ]
-    content.get.assert_called_once_with([2])
+    content.get.assert_called_once_with([2], view="keywords", follow=False, mark=None)
 
 
 @pytest.mark.db

@@ -593,3 +593,105 @@ def test_gr8888541_replaced_destinations_agree_across_edges_fisheye_and_get(
         assert gate.HIDDEN not in body, body
         with pytest.raises(Gone):
             _plain_get(core, old.id)
+
+
+# ── gr8888563: view=links judges its neighbours like edges() ────────────────
+
+
+def _four_doors(core: SimpleNamespace, hub: int) -> tuple[list[Any], str, str]:
+    """The hub's edges(), its fisheye text and its view=links text."""
+    edges, fisheye = _three_doors(core, hub)
+    links, failed = _call(core, "get", {"kind": "memory", "id": hub, "view": "links"})
+    assert not failed, links
+    return edges, fisheye, links
+
+
+@pytest.mark.parametrize("neighbour", ["live", "replaced", "retired", "hidden"])
+def test_gr8888563_get_fisheye_edges_and_links_agree_on_a_neighbour(
+    core: SimpleNamespace, neighbour: str
+) -> None:
+    """view=links rendered a retired neighbour with no successor by id and
+    title while its plain get answered Gone, the fisheye omitted it and
+    edges() dropped it. The four reads now agree: a live neighbour is named
+    by all; a replaced one is named as its successor by all; a retired one
+    with no successor is Gone to get and absent from the other three; a
+    hidden one (another account's flashcard) is refused by get and masked in
+    the other three."""
+    hub = core.content.put("memory", title="Hub", text="hub note")
+    if neighbour == "hidden":
+        other = core.content.get(_hidden_anki(core), follow=False)[0]
+    else:
+        title = "Neighbour" if neighbour != "retired" else f"Gone {HIDDEN}"
+        other = core.content.put("memory", title=title, text="neighbour")
+    core.content.link(hub.id, "fixes", other.id, note={"why": HIDDEN})
+    named = other
+    if neighbour == "replaced":
+        named = core.content.put("memory", title="Successor", text="new")
+        core.content.retire(other.id, replaced_by=named.id)
+    elif neighbour == "retired":
+        core.content.retire(other.id)
+    edges, fisheye, links = _four_doors(core, hub.id)
+    shown = [(edge.dst, edge.title) for edge in edges]
+    if neighbour in ("live", "replaced"):
+        assert shown == [(named.id, named.title)], edges
+        for body in (fisheye, links):
+            assert named.title in body and named.handle in body, body
+        assert f"{hub.handle} fixes {named.handle}" in links, links
+        assert named.title in repr(_plain_get(core, other.id))
+        return
+    assert HIDDEN not in repr(edges), edges
+    assert HIDDEN not in fisheye and HIDDEN not in links, (fisheye, links)
+    assert other.handle not in fisheye and other.handle not in links
+    if neighbour == "retired":
+        assert shown == [], edges
+        assert gate.HIDDEN not in fisheye and gate.HIDDEN not in links
+        assert links == f"{hub.handle}: no links", links
+        with pytest.raises(Gone):
+            _plain_get(core, other.id)
+        return
+    assert shown == [(None, gate.HIDDEN)], edges
+    assert gate.HIDDEN in fisheye, fisheye
+    assert links == f"{hub.handle} fixes {gate.HIDDEN}", links
+    direct, failed = _call(core, "get", {"id": other.id})
+    assert failed and HIDDEN not in direct, direct
+
+
+def test_gr8888563_links_judge_every_neighbour_in_one_keywords_read(
+    core: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """view=links judges its 1 or 60 neighbours from one keywords-level get
+    (no bodies, no statement per link), the read edges() uses."""
+    lone = core.content.put("memory", title="Lone", text="one link")
+    solo = core.content.put("memory", title="Solo", text="its one neighbour")
+    core.content.link(lone.id, "related-to", solo.id)
+    hub = core.content.put("memory", title="Hub", text="hub note")
+    leaves = []
+    for index in range(60):
+        leaf = core.content.put("memory", title=f"Leaf {index}", text="leaf")
+        core.content.link(hub.id, "related-to", leaf.id)
+        leaves.append(leaf.id)
+    calls: list[tuple[Any, dict[str, Any]]] = []
+    real_get = Content.get
+
+    def get(self: Content, ids: Any, *args: Any, **kwargs: Any) -> Any:
+        calls.append((ids, kwargs))
+        return real_get(self, ids, *args, **kwargs)
+
+    monkeypatch.setattr(Content, "get", get)
+    for source, expected in ((lone.id, [solo.id]), (hub.id, leaves)):
+        calls.clear()
+        body, failed = _call(
+            core, "get", {"kind": "memory", "id": source, "view": "links"}
+        )
+        assert not failed, body
+        assert body.count(" related-to ") == len(expected), body
+        judged = [
+            kwargs
+            for ids, kwargs in calls
+            if isinstance(ids, list) and set(ids) & set(expected)
+        ]
+        assert len(judged) == 1, calls
+        assert judged[0].get("view") == "keywords", judged
+        assert not [
+            ids for ids, _ in calls if isinstance(ids, int) and ids in expected
+        ], calls

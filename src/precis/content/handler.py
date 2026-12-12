@@ -513,7 +513,8 @@ class ContentHandler(Handler):
 
         Every destination (the far end, in either direction) is judged by
         gate.check_read as a reached record, in one batched read (constant
-        statements however many links there are): keywords level, no bodies.
+        statements however many links there are): keywords level, no bodies
+        (``_relations.destinations``, the judgement view=links shares).
         As the fisheye renders it: a link to a replaced record already names
         its live successor, judged as itself; a retired destination with no
         live successor is omitted (its plain get is Gone); a live destination
@@ -527,28 +528,19 @@ class ContentHandler(Handler):
             links = content.links(
                 [row.id for row in rows], incoming=incoming, types=types
             )
-            others = sorted({link.dst for link in links if link.dst is not None})
-            found = (
-                content.get(others, view="keywords", follow=False, mark=None)
-                if others
-                else []
-            )
-            masks = gate.check_read(self._principal(), found, door=self)
-            # Retired with no live successor: gone, as the fisheye drops it.
-            retired = {row.id for row in found if row.retired_at is not None}
-            # A destination the read did not return is hidden, fail closed.
-            verdict: dict[int, str | None] = {dst: gate.HIDDEN for dst in others}
-            verdict.update(
-                (row.id, mask) for row, mask in zip(found, masks, strict=True)
-            )
+            judged = _relations.destinations(self, content, links)
             return [
                 link
-                if link.dst is None or verdict[link.dst] is None
+                if link.dst is None or link.dst not in judged.masks
                 else replace(
-                    link, dst=None, dst_name=None, title=verdict[link.dst], note=None
+                    link,
+                    dst=None,
+                    dst_name=None,
+                    title=judged.masks[link.dst],
+                    note=None,
                 )
                 for link in links
-                if link.dst not in retired
+                if link.dst not in judged.retired
             ]
 
     def find_records(self, **arguments: Any) -> tuple[list[Record], str]:
