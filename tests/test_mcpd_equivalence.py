@@ -39,6 +39,7 @@ and checks the committed file against its base commit.
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import re
 from collections import Counter, defaultdict
@@ -486,6 +487,49 @@ def _compare(case: Case, old: Outcome, new: Outcome, tally: Tally) -> None:
     tally.covered.add(case.method)
 
 
+_DB_SIZE_SQL = "pg_database_size(current_database())"
+
+
+class _FixedDbSize:
+    """A pooled connection whose database-size read answers one fixed value.
+
+    pg_database_size moves under autovacuum tail truncation, so two reads a
+    moment apart can differ by a page with no write at all. The test reads the
+    size once and hands that one reading to the old call and to the new call
+    through the same patch; the "db size" line is still produced and compared."""
+
+    def __init__(self, conn: Any, reading: tuple[int, str]) -> None:
+        self._conn, self._reading = conn, reading
+
+    def execute(self, query: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(query, str) and _DB_SIZE_SQL in query:
+            return self._conn.execute("SELECT %s::bigint, %s::text", self._reading)
+        return self._conn.execute(query, *args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+
+@contextlib.contextmanager
+def _one_db_size_reading(store: Store) -> Iterator[None]:
+    with store.pool.connection() as conn:
+        row = conn.execute(
+            f"SELECT {_DB_SIZE_SQL}, pg_size_pretty({_DB_SIZE_SQL})"
+        ).fetchone()
+    if row is None:
+        raise RuntimeError("db size query returned no row")
+    reading = (int(row[0]), str(row[1]))
+    real = store.pool.connection
+
+    @contextlib.contextmanager
+    def connection(*args: Any, **kwargs: Any) -> Iterator[Any]:
+        with real(*args, **kwargs) as conn:
+            yield _FixedDbSize(conn, reading)
+
+    with patch.object(store.pool, "connection", connection):
+        yield
+
+
 def run_kind(kind: str, store: Store, runtime: PrecisRuntime) -> Tally:
     """Run every case of one kind on the seeded store, old then new.
 
@@ -525,7 +569,8 @@ def run_kind(kind: str, store: Store, runtime: PrecisRuntime) -> Tally:
 def test_old_and_new_calls_return_the_same_thing(
     kind: str, store: Store, runtime_with_store: PrecisRuntime
 ) -> None:
-    tally = run_kind(kind, store, runtime_with_store)
+    with _one_db_size_reading(store):
+        tally = run_kind(kind, store, runtime_with_store)
     print(
         "EQUIV-STATS "
         + json.dumps(
