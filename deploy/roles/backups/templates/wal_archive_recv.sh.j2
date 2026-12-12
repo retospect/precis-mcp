@@ -1,0 +1,200 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# WAL archive receiver: the forced command of the loopback archive key
+# (authorized_keys command=…, docs/runbooks/wal-archiving.md).
+#
+# Postgres' archive_command is `ssh <loopback, this key> %f < %p`. The server
+# is a LaunchDaemon on macOS and its children cannot open the NAS mount (TCC);
+# an SSH session can. So the archiver hands each finished WAL file to this
+# script over a loopback ssh, and this script is the only thing that writes
+# the archive. The client cannot pick a command: SSH_ORIGINAL_COMMAND is only
+# the WAL file name, checked against the shapes Postgres archives.
+#
+# Exit 0 tells Postgres the file is safe on the NAS and its local copy may be
+# recycled; anything else makes the archiver retry, keeping the WAL. So every
+# doubt exits 1:
+#   - the sentinel file is missing from the archive root (NAS not mounted, or
+#     the operator has not armed it);
+#   - the WAL dir is on a local device (/ or the local data volume: an
+#     unmounted mount point is a plain local directory);
+#   - the bytes received are not a whole file: a WAL segment must be exactly
+#     SEGMENT_BYTES (a cut ssh stream ends in a clean EOF, and `zstd -t` on
+#     the compressed copy would pass a truncated segment); history, backup
+#     history and .partial files must be non-empty;
+#   - a file of that name already exists with DIFFERENT content (never
+#     overwritten; the same content exits 0, so a retry after a lost reply is
+#     safe);
+#   - compress, flush or verify fails, or the work outlasts the watchdog.
+#
+# Order: the stream is spooled to a LOCAL temp file and its size checked
+# before anything is written to the NAS. Then it is compressed into a hidden
+# temp name on the NAS, flushed, checked with `zstd -t`, moved into place with
+# `mv -n` (no overwrite) and the directory flushed. A refused or cut transfer
+# never leaves a final file, so Postgres' retry with the whole segment
+# succeeds. zstd only ever sees stdin/stdout: the shell opens the NAS files
+# (macOS TCC denies the ad-hoc-signed Homebrew zstd network-volume access,
+# gripe 496659).
+#
+# Every step that touches the NAS or the stream runs in one background job
+# in its own process group, stdout to /dev/null and stderr to a local file;
+# on the deadline the whole group is killed and the script answers 1. No
+# child can then hold this ssh session open, so a hung NAS costs Postgres
+# one failed attempt, not a hung archiver.
+set -euo pipefail
+{% if os_family == 'darwin' %}
+export PATH="/opt/homebrew/bin:${PATH}"
+{% endif %}
+
+ARCHIVE_ROOT="{{ wal_archive_root | default(nas_root ~ '/backups/postgres/pitr') }}"
+WAL_DIR="${ARCHIVE_ROOT}/wal"
+SENTINEL="${ARCHIVE_ROOT}/{{ wal_archive_sentinel | default('.precis-pitr-sentinel') }}"
+WATCHDOG_S={{ wal_archive_recv_timeout_s | default(120) }}
+# The cluster's wal_segment_size (Postgres 17 default; initdb fixes it).
+SEGMENT_BYTES={{ wal_archive_segment_bytes | default(16777216) }}
+# Devices the archive must NOT be on: the root device and the local data
+# volume an unmounted mount point falls through to.
+LOCAL_REFS=({% for ref in (wal_archive_local_devices | default(['/'])) %}"{{ ref }}" {% endfor %})
+
+deny() {
+  echo "wal_archive_recv: refused: $1" >&2
+  exit 1
+}
+
+dev_of() {
+{% if os_family == 'darwin' %}
+  stat -f %d "$1"
+{% else %}
+  stat -c %d "$1"
+{% endif %}
+}
+
+flush() {
+{% if os_family == 'darwin' %}
+  # macOS sync(8) takes no path: it flushes every mounted filesystem.
+  sync
+{% else %}
+  sync -- "$@"
+{% endif %}
+}
+
+name="${SSH_ORIGINAL_COMMAND:-}"
+# Postgres archives segments, timeline history files and backup history
+# files; pg_receivewal writes partial segments. Nothing else, no path parts.
+# Only a full segment has a known size.
+HEX24='[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]'
+HEX8='[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]'
+# shellcheck disable=SC2254  # the patterns are the point
+case "$name" in
+  $HEX24) kind=segment ;;
+  $HEX24.partial) kind=partial ;;
+  $HEX24.$HEX8.backup) kind=backup-history ;;
+  $HEX8.history) kind=history ;;
+  "") deny "no file name (this key has no interactive shell)" ;;
+  *) deny "not a WAL file name: $name" ;;
+esac
+
+final="${WAL_DIR}/${name}.zst"
+tmp="${WAL_DIR}/.${name}.zst.tmp.$$"
+errlog=$(mktemp "${TMPDIR:-/tmp}/wal_archive_recv.XXXXXX")
+spool=$(mktemp "${TMPDIR:-/tmp}/wal_archive_spool.XXXXXX")
+cleanup_local() { rm -f "$errlog" "$spool"; }
+
+# The archived file decompresses to exactly the spooled bytes.
+same_content() {
+  zstd -dcq < "$1" | cmp -s - "$spool"
+}
+
+receive() {
+  # Runs in a background job started after `set +e`: re-arm errexit so any
+  # failed step ends the job with its status.
+  set -eo pipefail
+  # 1. The whole stream, locally, then its size: nothing short reaches the NAS.
+  cat > "$spool"
+  bytes=$(wc -c < "$spool" | tr -d ' ')
+  if [ "$kind" = segment ]; then
+    if [ "$bytes" -ne "$SEGMENT_BYTES" ]; then
+      echo "wal_archive_recv: refused: $name is $bytes bytes, a segment is $SEGMENT_BYTES (stream cut?)" >&2
+      return 1
+    fi
+  elif [ "$bytes" -eq 0 ]; then
+    echo "wal_archive_recv: refused: $name ($kind) is empty" >&2
+    return 1
+  fi
+  # 2. The NAS guards: inside the job, so a hung mount is under the watchdog.
+  if [ ! -f "$SENTINEL" ]; then
+    echo "wal_archive_recv: refused: sentinel $SENTINEL missing (NAS not mounted or archive not armed)" >&2
+    return 1
+  fi
+  if [ ! -d "$WAL_DIR" ]; then
+    echo "wal_archive_recv: refused: no archive directory $WAL_DIR" >&2
+    return 1
+  fi
+  wal_dev=$(dev_of "$WAL_DIR")
+  for ref in "${LOCAL_REFS[@]}"; do
+    ref_dev=$(dev_of "$ref")
+    if [ "$wal_dev" = "$ref_dev" ]; then
+      echo "wal_archive_recv: refused: $WAL_DIR is on the local device of $ref (mount missing?)" >&2
+      return 1
+    fi
+  done
+  # 3. Already there: the same bytes are success, other bytes never replace it.
+  if [ -e "$final" ]; then
+    if same_content "$final"; then
+      echo "wal_archive_recv: $name already archived with the same content" >&2
+      return 0
+    fi
+    echo "wal_archive_recv: refused: $final exists with DIFFERENT content" >&2
+    return 1
+  fi
+  # 4. Compress to a hidden temp, flush, verify, publish without overwriting.
+  zstd -3 -q < "$spool" > "$tmp"
+  flush "$tmp"
+  zstd -tq < "$tmp"
+  # GNU mv >= 9.3 exits 1 when -n skips; BSD mv exits 0. Either way the temp
+  # file still being there is the signal.
+  mv -n "$tmp" "$final" || true
+  if [ -e "$tmp" ]; then
+    rm -f "$tmp"
+    # Another delivery of the same name won the rename: same bytes only.
+    if same_content "$final"; then
+      return 0
+    fi
+    echo "wal_archive_recv: refused: $final appeared with DIFFERENT content" >&2
+    return 1
+  fi
+  flush "$WAL_DIR"
+}
+
+# Job control gives the job its own process group, so the deadline can kill
+# every child (zstd, cmp, stat, sync), not only the subshell. The explicit
+# `<&0` passes the WAL bytes on; a background job otherwise reads /dev/null.
+# On the deadline nothing touches the NAS again (an rm there could hang too);
+# wal_expire.sh sweeps a stale temp file later.
+set +e
+set -m
+receive <&0 >/dev/null 2>"$errlog" &
+worker=$!
+set +m
+ticks=0
+while kill -0 "$worker" 2>/dev/null; do
+  if [ "$ticks" -ge $((WATCHDOG_S * 10)) ]; then
+    kill -KILL -- "-$worker" 2>/dev/null
+    kill -KILL "$worker" 2>/dev/null
+    cat "$errlog" >&2
+    cleanup_local
+    echo "wal_archive_recv: refused: $name not archived within ${WATCHDOG_S}s (NAS hung?)" >&2
+    exit 1
+  fi
+  sleep 0.1
+  ticks=$((ticks + 1))
+done
+wait "$worker"
+status=$?
+cat "$errlog" >&2
+cleanup_local
+if [ "$status" -ne 0 ]; then
+  rm -f "$tmp" 2>/dev/null
+  echo "wal_archive_recv: refused: $name not archived (exit $status)" >&2
+  exit 1
+fi
+exit 0

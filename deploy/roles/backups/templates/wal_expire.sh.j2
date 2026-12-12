@@ -1,0 +1,129 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# WAL archive expiry (docs/runbooks/wal-archiving.md). Run by pg_basebackup.sh
+# after a base verifies; safe to run by hand.
+#
+# WAL is deleted only behind a NEWER verified base. The KEEP_BASES newest
+# verified bases (dirs base_<UTC> holding VERIFIED and start_wal) are kept;
+# the oldest of them bounds the window: an archived WAL file is deleted only
+# when its segment precedes that base's start segment AND it is older than
+# MIN_DAYS (Reto: keep 7+ days). Fewer than KEEP_BASES verified bases →
+# nothing is deleted. Bases older than the kept ones go too. Timeline
+# history files are never deleted. Segment order ignores the timeline, as
+# pg_archivecleanup does (it compares the last 16 hex digits).
+#
+# pg_archivecleanup itself is not used: it is a Homebrew binary and would open
+# the NAS directory, which macOS TCC denies it (gripe 496659). Only bash,
+# find and rm touch the NAS here.
+set -euo pipefail
+
+ARCHIVE_ROOT="{{ wal_archive_root | default(nas_root ~ '/backups/postgres/pitr') }}"
+WAL_DIR="${ARCHIVE_ROOT}/wal"
+BASE_DIR="${ARCHIVE_ROOT}/base"
+SENTINEL="${ARCHIVE_ROOT}/{{ wal_archive_sentinel | default('.precis-pitr-sentinel') }}"
+LOCAL_REFS=({% for ref in (wal_archive_local_devices | default(['/'])) %}"{{ ref }}" {% endfor %})
+KEEP_BASES={{ wal_archive_keep_bases | default(2) }}
+MIN_DAYS={{ wal_archive_min_days | default(7) }}
+
+BACKUP_LEG="wal-expire"
+BACKUP_PROM_DIR="{{ backup_prom_dir | default('/opt/homebrew/var/node_exporter/textfile') }}"
+BACKUP_PROM_FILE="${BACKUP_PROM_DIR}/pg_backup_${BACKUP_LEG}.prom"
+
+prom_write() {
+  local tmp="${BACKUP_PROM_FILE}.tmp.$$"
+  [ -d "${BACKUP_PROM_DIR}" ] || return 0
+  if printf 'precis_pg_backup_failed{leg="%s"} %s\n' "${BACKUP_LEG}" "$1" > "${tmp}" 2>/dev/null \
+    && mv -f "${tmp}" "${BACKUP_PROM_FILE}" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "${tmp}" 2>/dev/null || true
+  return 0
+}
+on_exit() {
+  local status=$?
+  set +e
+  if [ "${status}" -ne 0 ]; then
+    echo "[$(date -u)] [ERROR] WAL expiry failed (exit ${status}); nothing more deleted" >&2
+    prom_write 1
+  fi
+}
+trap on_exit EXIT
+
+fail() {
+  echo "[$(date -u)] [ERROR] $1" >&2
+  exit 1
+}
+
+dev_of() {
+{% if os_family == 'darwin' %}
+  stat -f %d "$1"
+{% else %}
+  stat -c %d "$1"
+{% endif %}
+}
+
+is_segment() {
+  case "$1" in
+    [0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+[ "${KEEP_BASES}" -ge 1 ] || fail "KEEP_BASES must be at least 1"
+[ -f "${SENTINEL}" ] || fail "sentinel ${SENTINEL} missing (NAS not mounted or archive not armed)"
+[ -d "${WAL_DIR}" ] && [ -d "${BASE_DIR}" ] || fail "no ${WAL_DIR} or ${BASE_DIR}"
+for dir in "${WAL_DIR}" "${BASE_DIR}"; do
+  dir_dev=$(dev_of "${dir}") || fail "cannot read the device of ${dir}"
+  for ref in "${LOCAL_REFS[@]}"; do
+    ref_dev=$(dev_of "${ref}") || fail "cannot read the device of ${ref}"
+    [ "${dir_dev}" != "${ref_dev}" ] || fail "${dir} is on the local device of ${ref} (mount missing?)"
+  done
+done
+
+# Verified bases, oldest first (the fixed-width UTC names sort by age).
+bases=()
+n=0
+for d in "${BASE_DIR}"/base_[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z; do
+  if [ -d "${d}" ] && [ ! -L "${d}" ] && [ -s "${d}/VERIFIED" ] && [ -s "${d}/start_wal" ]; then
+    bases+=("${d}")
+    n=$((n + 1))
+  fi
+done
+if [ "${n}" -lt "${KEEP_BASES}" ]; then
+  echo "[$(date -u)] ${n} verified base(s), fewer than ${KEEP_BASES}: deleting nothing"
+  prom_write 0
+  exit 0
+fi
+
+oldest_kept="${bases[$((n - KEEP_BASES))]}"
+cutoff=$(head -n 1 "${oldest_kept}/start_wal")
+is_segment "${cutoff}" || fail "${oldest_kept}/start_wal does not hold a WAL segment name"
+echo "[$(date -u)] keeping ${KEEP_BASES} base(s) from ${oldest_kept##*/}; WAL before ${cutoff} and older than ${MIN_DAYS} days goes"
+
+deleted=0
+while IFS= read -r f; do
+  b="${f##*/}"
+  seg="${b:0:24}"
+  case "${b}" in
+    *.history.zst) continue ;;
+  esac
+  is_segment "${seg}" || continue
+  if [[ "${seg:8:16}" < "${cutoff:8:16}" ]]; then
+    rm -f "${f}"
+    deleted=$((deleted + 1))
+  fi
+done < <(find "${WAL_DIR}" -maxdepth 1 -type f -name '[0-9A-F]*.zst' -mtime "+${MIN_DAYS}")
+echo "[$(date -u)] deleted ${deleted} archived WAL file(s)"
+
+i=0
+while [ "${i}" -lt $((n - KEEP_BASES)) ]; do
+  echo "[$(date -u)] deleting base ${bases[${i}]##*/} (older than the ${KEEP_BASES} kept)"
+  rm -rf "${bases[${i}]}"
+  i=$((i + 1))
+done
+
+# Leftovers of killed runs: receiver temp files and partial bases.
+find "${WAL_DIR}" -maxdepth 1 -type f -name '.*.zst.tmp.*' -mmin +1440 -delete
+find "${BASE_DIR}" -maxdepth 1 -type d -name '.base_*.partial.*' -mmin +2880 -exec rm -rf {} +
+
+prom_write 0

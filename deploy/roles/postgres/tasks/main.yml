@@ -44,6 +44,10 @@
   become: true
   become_user: "{{ pg_user }}"
 
+# pg_hba.conf is read again on a reload; a restart was never needed for it.
+# The reload handler then fails the play on any rule Postgres rejects
+# (pg_hba_file_rules.error), where a restart with a bad file would leave
+# the server refusing logins.
 - name: Deploy pg_hba.conf
   ansible.builtin.template:
     src: pg_hba.conf.j2
@@ -51,7 +55,7 @@
     owner: "{{ pg_user }}"
     mode: "0600"
   become: true
-  notify: restart postgresql
+  notify: reload postgresql
 
 - name: Deploy postgresql.conf overrides
   ansible.builtin.template:
@@ -61,6 +65,23 @@
     mode: "0600"
   become: true
   notify: restart postgresql
+
+# WAL archiving, the reloadable half (docs/runbooks/wal-archiving.md):
+# archive_command, archive_timeout, wal_keep_size. Its own conf.d file with a
+# RELOAD handler, so deploying or pausing it never restarts the server. Inert
+# until archive_mode is on, which is postgres_archive_mode in cluster.conf
+# above: the one restart, on Reto's line. Not removed when the flag goes off:
+# with archive_mode on, an empty archive_command keeps every WAL file and fills
+# the disk. Pause with wal_archive_paused instead.
+- name: Deploy WAL archiving settings (reload only)
+  when: wal_archive_enabled | default(false) | bool
+  ansible.builtin.template:
+    src: archive.conf.j2
+    dest: "{{ postgres_data_dir }}/conf.d/archive.conf"
+    owner: "{{ pg_user }}"
+    mode: "0600"
+  become: true
+  notify: reload postgresql
 
 # The server writes one log file a day (log_filename in postgresql.conf.j2)
 # and never removes one. At 300-700 MB a day that was 12 GiB of the data
@@ -172,6 +193,34 @@
   delay: 2
   changed_when: false
   tags: [roles]
+
+# wal_archive_recv.sh refuses any WAL segment that is not exactly
+# wal_archive_segment_bytes (a cut ssh stream must never be published). On a
+# cluster initdb'd with another segment size it would refuse every segment
+# and archiving would stall: fail the play instead, before archiving is on.
+# The default repeats the backups role's; keep the two in step.
+- name: Read the server's WAL segment size (WAL archiving)
+  when: wal_archive_enabled | default(false) | bool
+  community.postgresql.postgresql_query:
+    login_db: postgres
+    query: "SELECT pg_size_bytes(current_setting('wal_segment_size')) AS bytes"
+    login_user: "{{ pg_user }}"
+    login_unix_socket: /tmp
+  become: true
+  become_user: "{{ pg_user }}"
+  changed_when: false
+  check_mode: false
+  register: pg_wal_segment_size
+
+- name: Assert the WAL segment size matches the archive receiver's
+  when: wal_archive_enabled | default(false) | bool
+  ansible.builtin.assert:
+    that:
+      - (pg_wal_segment_size.query_result[0].bytes | int) == (wal_archive_segment_bytes | default(16777216) | int)
+    fail_msg: >-
+      wal_segment_size is {{ pg_wal_segment_size.query_result[0].bytes }} bytes but
+      wal_archive_segment_bytes is {{ wal_archive_segment_bytes | default(16777216) }}:
+      the receiver would refuse every segment. Set wal_archive_segment_bytes to the server's size.
 
 - name: Create precis_prod database
   community.postgresql.postgresql_db:

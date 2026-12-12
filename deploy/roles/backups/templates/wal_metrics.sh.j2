@@ -1,0 +1,101 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# WAL archiving textfile metrics (docs/runbooks/wal-archiving.md), every few
+# minutes from cron. No worker, no precis code in the path: Postgres →
+# this file → node_exporter → the Pg*Wal*/PgBaseBackup* rules → Alertmanager.
+#
+# Written whole to a temp name and renamed, so the collector never reads half
+# a file. A run that hangs (a hung NAS mount on the sentinel test) leaves the
+# file's mtime old: PgWalArchiveMetricStale fires on that.
+set -uo pipefail
+{% if os_family == 'darwin' %}
+export PATH="/opt/homebrew/opt/postgresql@17/bin:/opt/homebrew/bin:${PATH}"
+{% endif %}
+
+ARCHIVE_ROOT="{{ wal_archive_root | default(nas_root ~ '/backups/postgres/pitr') }}"
+WAL_DIR="${ARCHIVE_ROOT}/wal"
+BASE_DIR="${ARCHIVE_ROOT}/base"
+SENTINEL="${ARCHIVE_ROOT}/{{ wal_archive_sentinel | default('.precis-pitr-sentinel') }}"
+STATE_DIR="{{ wal_archive_state_dir | default((host_local_root | default(shared_mount)) ~ '/wal-archive') }}"
+PROM_DIR="{{ backup_prom_dir | default('/opt/homebrew/var/node_exporter/textfile') }}"
+OUT="${PROM_DIR}/pg_wal_archive.prom"
+TMP="${OUT}.tmp.$$"
+# du over thousands of NAS files is slow: refresh the archive size hourly.
+ARCHIVE_KB_CACHE="${STATE_DIR}/archive_kb"
+
+[ -d "${PROM_DIR}" ] || { echo "[$(date -u)] [WARN] ${PROM_DIR} missing" >&2; exit 1; }
+
+# One run at a time: on a hung NAS each run blocks on the sentinel test, and
+# cron would stack one more every 5 min. The stale file is the alert.
+LOCK="${STATE_DIR}/metrics.lock"
+mkdir -p "${STATE_DIR}"
+if ! mkdir "${LOCK}" 2>/dev/null; then
+  holder=$(cat "${LOCK}/pid" 2>/dev/null)
+  if [ -n "${holder}" ] && kill -0 "${holder}" 2>/dev/null; then
+    exit 0
+  fi
+  rm -rf "${LOCK}"
+  mkdir "${LOCK}" || exit 1
+fi
+echo $$ > "${LOCK}/pid"
+trap 'rm -rf "${LOCK}"' EXIT
+
+up=0
+row=$(psql -U {{ pg_user }} -d postgres -AtX -F ' ' -c "
+SELECT (current_setting('archive_mode') IN ('on', 'always'))::int,
+       a.archived_count,
+       a.failed_count,
+       coalesce(extract(epoch FROM a.last_archived_time), 0)::bigint,
+       coalesce(extract(epoch FROM a.last_failed_time), 0)::bigint,
+       (SELECT coalesce(sum(size), 0) FROM pg_ls_waldir()),
+       (SELECT count(*) FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready')
+  FROM pg_stat_archiver a" 2>/dev/null) && up=1
+read -r mode archived failed last_ok last_fail wal_bytes ready <<< "${row:-}"
+# A short or garbled row must not reach the collector: one bad line turns
+# every metric in the directory into a scrape error.
+for v in "${mode:-}" "${archived:-}" "${failed:-}" "${last_ok:-}" "${last_fail:-}" "${wal_bytes:-}" "${ready:-}"; do
+  case "${v}" in ''|*[!0-9]*) up=0 ;; esac
+done
+
+sentinel=0
+[ -f "${SENTINEL}" ] && sentinel=1
+
+# Newest verified base: its VERIFIED file holds the epoch it verified at.
+base_ts=0
+for d in "${BASE_DIR}"/base_[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z; do
+  if [ -s "${d}/VERIFIED" ]; then
+    v=$(head -n 1 "${d}/VERIFIED" 2>/dev/null)
+    case "${v}" in ''|*[!0-9]*) ;; *) base_ts="${v}" ;; esac
+  fi
+done
+
+archive_kb=""
+if [ "${sentinel}" -eq 1 ]; then
+  if [ ! -f "${ARCHIVE_KB_CACHE}" ] || [ -n "$(find "${ARCHIVE_KB_CACHE}" -mmin +60 2>/dev/null)" ]; then
+    kb=$(du -sk "${WAL_DIR}" 2>/dev/null | awk '{print $1+0}')
+    [ -n "${kb}" ] && mkdir -p "${STATE_DIR}" && echo "${kb}" > "${ARCHIVE_KB_CACHE}"
+  fi
+  archive_kb=$(head -n 1 "${ARCHIVE_KB_CACHE}" 2>/dev/null)
+fi
+
+{
+  echo "precis_pg_wal_archiver_up ${up}"
+  if [ "${up}" -eq 1 ]; then
+    echo "precis_pg_archive_mode ${mode}"
+    echo "precis_pg_archiver_archived_count ${archived}"
+    echo "precis_pg_archiver_failed_count ${failed}"
+    echo "precis_pg_archiver_last_archived_timestamp_seconds ${last_ok}"
+    echo "precis_pg_archiver_last_failed_timestamp_seconds ${last_fail}"
+    echo "precis_pg_wal_bytes ${wal_bytes}"
+    echo "precis_pg_wal_ready_files ${ready}"
+  fi
+  echo "precis_pg_wal_archive_sentinel ${sentinel}"
+  echo "precis_pg_basebackup_last_verified_timestamp_seconds ${base_ts}"
+  case "${archive_kb}" in
+    ''|*[!0-9]*) ;;
+    *) echo "precis_pg_wal_archive_bytes $((archive_kb * 1024))" ;;
+  esac
+} > "${TMP}" && mv -f "${TMP}" "${OUT}"
+status=$?
+rm -f "${TMP}" 2>/dev/null
+exit "${status}"

@@ -95,3 +95,12 @@ shared_preload_libraries = 'pg_stat_statements'
 compute_query_id = on
 pg_stat_statements.max = 10000
 pg_stat_statements.track = top
+{% if postgres_archive_mode is defined %}
+
+# WAL archiving switch (docs/runbooks/wal-archiving.md). Restart-only: setting
+# postgres_archive_mode in the overlay changes this file, and a change here
+# RESTARTS Postgres (the role's restart handler) — only on Reto's line. The
+# reloadable settings live in conf.d/archive.conf. Undefined (the default)
+# renders nothing: this file stays byte-identical to the one before archiving.
+archive_mode = {{ 'on' if postgres_archive_mode | bool else 'off' }}
+{% endif -%}

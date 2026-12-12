@@ -17,6 +17,7 @@ one HNSW index build. Budget 5 h.
 | Restore host cannot read a dump at speed | cleared for hosts that mount the NAS (2026-12-09, ~118 MB/s) | use such a host; the pull key below is only for one without the mount |
 | `/mnt/cluster` NFS hangs on the DGX nodes | open | `ls` times out at 60 s; the database host lockd wedge is the candidate |
 | DGX nodes cannot pull from Docker Hub | worked around | TLS handshake timeout to registry-1.docker.io; `docker save` on an operator Mac → `docker load` on the node |
+| No point-in-time recovery (only nightly dumps) | repo side ready, dark | WAL archiving + weekly base backup: [wal-archiving.md](./wal-archiving.md); the restart and the proof need Reto |
 | Restore spends ~3h30m on one HNSW index build | open | the build is mostly serial; `maintenance_work_mem` 4GB and 6 parallel maintenance workers did not shorten it measurably |
 | Offsite copy | the plaintext `b2 sync` path is removed from the repo (gr460347); the encrypted restic leg is role-managed (`deploy/roles/backups/tasks/restic_nas.yml`) but **not yet applied by this change** | Reto applies `deploy/playbooks/11-backups.yml` to the `nas_restic_hosts` group, then the first run is checked by hand; see "Restore from the off-site copy" |
 

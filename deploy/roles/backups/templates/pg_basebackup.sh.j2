@@ -1,0 +1,160 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# Weekly physical base backup for point-in-time recovery
+# (docs/runbooks/wal-archiving.md).
+#
+# pg_basebackup streams one tar (one tablespace, so stdout is allowed) with
+# the WAL it needs (-X fetch), zstd'd straight onto the NAS under a hidden
+# partial name. It counts as a base only once it verifies:
+#   1. `zstd -t` and a full tar listing read the archive end to end, and the
+#      listing holds backup_label and global/pg_control;
+#   2. the start WAL segment named in backup_label has reached the WAL
+#      archive (the forward chain from this base exists);
+#   3. then VERIFIED (epoch seconds) and start_wal are written and the dir is
+#      renamed to base_<UTC timestamp>.
+# Checksums are off on this cluster, so the restore proof is the real
+# verification; this proves the artifact is whole. Only a verified base lets
+# wal_expire.sh (run at the end) delete older WAL.
+#
+# Physical restore target: an Apple-silicon Mac with the same Homebrew
+# Postgres 17 only. Linux restores from the logical dump.
+#
+# Like the other legs, a failed run drops precis_pg_backup_failed{leg=…} 1 in
+# node_exporter's textfile dir (PgBackupLegFailed) and the next completed run
+# writes 0. zstd and tar only see stdin/stdout: the shell opens NAS files
+# (macOS TCC, gripe 496659).
+set -euo pipefail
+{% if os_family == 'darwin' %}
+export PATH="/opt/homebrew/opt/postgresql@17/bin:/opt/homebrew/bin:${PATH}"
+{% endif %}
+
+ARCHIVE_ROOT="{{ wal_archive_root | default(nas_root ~ '/backups/postgres/pitr') }}"
+WAL_DIR="${ARCHIVE_ROOT}/wal"
+BASE_DIR="${ARCHIVE_ROOT}/base"
+SENTINEL="${ARCHIVE_ROOT}/{{ wal_archive_sentinel | default('.precis-pitr-sentinel') }}"
+LOCAL_REFS=({% for ref in (wal_archive_local_devices | default(['/'])) %}"{{ ref }}" {% endfor %})
+STATE_DIR="{{ wal_archive_state_dir | default((host_local_root | default(shared_mount)) ~ '/wal-archive') }}"
+SCRIPTS_DIR="{{ host_local_root | default(shared_mount) }}/scripts"
+# How long the start segment may take to reach the archive (archive_timeout
+# is 5 min; pg_basebackup's own switch completes the end segment).
+WAL_WAIT_S={{ wal_archive_base_wal_wait_s | default(900) }}
+
+BACKUP_LEG="pg-basebackup"
+BACKUP_PROM_DIR="{{ backup_prom_dir | default('/opt/homebrew/var/node_exporter/textfile') }}"
+BACKUP_PROM_FILE="${BACKUP_PROM_DIR}/pg_backup_${BACKUP_LEG}.prom"
+
+TS=$(date -u +%Y%m%dT%H%M%SZ)
+NAME="base_${TS}"
+PART="${BASE_DIR}/.${NAME}.partial.$$"
+LOCK="${STATE_DIR}/basebackup.lock"
+STEP="startup"
+HAVE_LOCK=0
+
+prom_write() {
+  local tmp="${BACKUP_PROM_FILE}.tmp.$$"
+  if [ ! -d "${BACKUP_PROM_DIR}" ]; then
+    echo "[$(date -u)] [WARN] ${BACKUP_PROM_DIR} is missing — PgBackupLegFailed stays dark" >&2 || true
+    return 0
+  fi
+  if printf 'precis_pg_backup_failed{leg="%s"} %s\n' "${BACKUP_LEG}" "$1" > "${tmp}" 2>/dev/null \
+    && mv -f "${tmp}" "${BACKUP_PROM_FILE}" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "${tmp}" 2>/dev/null || true
+  echo "[$(date -u)] [WARN] could not write ${BACKUP_PROM_FILE}" >&2 || true
+  return 0
+}
+
+on_exit() {
+  local status=$?
+  set +e
+  if [ "${status}" -ne 0 ]; then
+    echo "[$(date -u)] [ERROR] base backup failed (exit ${status}) during ${STEP}" >&2
+    [ -d "${PART}" ] && rm -rf "${PART}"
+    prom_write 1
+  fi
+  [ "${HAVE_LOCK}" -eq 1 ] && rm -rf "${LOCK}"
+}
+trap on_exit EXIT
+
+fail() {
+  echo "[$(date -u)] [ERROR] $1" >&2
+  exit 1
+}
+
+dev_of() {
+{% if os_family == 'darwin' %}
+  stat -f %d "$1"
+{% else %}
+  stat -c %d "$1"
+{% endif %}
+}
+
+STEP="guard"
+[ -f "${SENTINEL}" ] || fail "sentinel ${SENTINEL} missing (NAS not mounted or archive not armed)"
+[ -d "${BASE_DIR}" ] || fail "no base directory ${BASE_DIR}"
+[ -d "${WAL_DIR}" ] || fail "no WAL directory ${WAL_DIR}"
+base_dev=$(dev_of "${BASE_DIR}") || fail "cannot read the device of ${BASE_DIR}"
+for ref in "${LOCAL_REFS[@]}"; do
+  ref_dev=$(dev_of "${ref}") || fail "cannot read the device of ${ref}"
+  [ "${base_dev}" != "${ref_dev}" ] || fail "${BASE_DIR} is on the local device of ${ref} (mount missing?)"
+done
+
+STEP="lock"
+mkdir -p "${STATE_DIR}"
+if ! mkdir "${LOCK}" 2>/dev/null; then
+  holder=$(cat "${LOCK}/pid" 2>/dev/null || true)
+  if [ -n "${holder}" ] && kill -0 "${holder}" 2>/dev/null; then
+    fail "another base backup is running (pid ${holder})"
+  fi
+  echo "[$(date -u)] taking over a stale lock (pid ${holder:-unknown})"
+  rm -rf "${LOCK}"
+  mkdir "${LOCK}"
+fi
+HAVE_LOCK=1
+echo $$ > "${LOCK}/pid"
+
+STEP="archive_mode check"
+# A base without archiving has no forward chain; expiry would then trust a
+# start segment that never reaches the archive.
+mode=$(psql -U {{ pg_user }} -d postgres -AtX -c "SHOW archive_mode")
+[ "${mode}" = "on" ] || [ "${mode}" = "always" ] || fail "archive_mode is '${mode}', not on: no base backup"
+
+STEP="pg_basebackup"
+mkdir "${PART}"
+echo "[$(date -u)] pg_basebackup → ${PART}"
+pg_basebackup -U {{ pg_user }} -D - -Ft -X fetch --label="precis-pitr-${TS}" \
+  | zstd -T0 -3 -q > "${PART}/base.tar.zst"
+
+STEP="verify archive"
+zstd -tq < "${PART}/base.tar.zst"
+zstd -dcq < "${PART}/base.tar.zst" | tar -tf - > "${PART}/listing"
+grep -qx 'backup_label' "${PART}/listing" || fail "no backup_label in the base"
+grep -qx 'global/pg_control' "${PART}/listing" || fail "no global/pg_control in the base"
+zstd -dcq < "${PART}/base.tar.zst" | tar -xOf - backup_label > "${PART}/backup_label"
+start=$(sed -n 's/^START WAL LOCATION: .*(file \([0-9A-F]\{24\}\)).*$/\1/p' "${PART}/backup_label")
+case "${start}" in
+  [0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]) : ;;
+  *) fail "no start WAL file in backup_label" ;;
+esac
+
+STEP="start segment archived"
+waited=0
+until [ -s "${WAL_DIR}/${start}.zst" ]; do
+  [ "${waited}" -lt "${WAL_WAIT_S}" ] || fail "start segment ${start} not in ${WAL_DIR} after ${WAL_WAIT_S}s"
+  sleep 10
+  waited=$((waited + 10))
+done
+
+STEP="publish"
+printf '%s\n' "${start}" > "${PART}/start_wal"
+date -u +%s > "${PART}/VERIFIED"
+mv "${PART}" "${BASE_DIR}/${NAME}"
+size=$(du -sh "${BASE_DIR}/${NAME}/base.tar.zst" | cut -f1)
+echo "[$(date -u)] base ${NAME} verified (${size}, starts at WAL ${start})"
+prom_write 0
+
+STEP="expire"
+# Its own leg and its own failure metric: a failed expiry keeps WAL, it does
+# not un-verify this base.
+"${SCRIPTS_DIR}/wal_expire.sh" || echo "[$(date -u)] [WARN] wal_expire.sh failed (see its log lines above)" >&2

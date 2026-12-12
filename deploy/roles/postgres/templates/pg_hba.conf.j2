@@ -16,3 +16,12 @@ host    all             all             {{ tailscale_subnet }}               md5
 
 # Replication (if needed later)
 # host  replication     replicator      {{ lan_subnet }}            md5
+{% if postgres_archive_mode is defined %}
+
+# Weekly base backup (pg_basebackup.sh, docs/runbooks/wal-archiving.md): a
+# replication connection over the local socket, for the server user only;
+# `all` never matches replication. Gated like archive_mode in cluster.conf,
+# so this file changes only in the play that sets postgres_archive_mode, and
+# that change is a reload.
+local   replication     {{ pg_user }}                               trust
+{% endif -%}

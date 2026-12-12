@@ -242,3 +242,42 @@ restore_host_script_path: /usr/local/sbin/precis-restore-test.sh
 restore_host_unit_name: precis-restore-test
 restore_host_unit_dir: /etc/systemd/system
 restore_host_prom_dir: "{{ backup_prom_dir }}"
+
+# ── WAL archiving / point-in-time recovery (docs/runbooks/wal-archiving.md) ──
+# Dark until the overlay sets wal_archive_enabled: true. That deploys the four
+# scripts, the loopback key (generated on the host, never in the vault), the
+# metrics cron and, in the postgres role, conf.d/archive.conf (reload only).
+# archive_mode itself is postgres_archive_mode in the postgres role: the one
+# restart, on Reto's line. The NAS directories and the sentinel are made by
+# hand (an unmounted NAS must not get them on the local disk).
+wal_archive_enabled: false
+# Rollback: renders archive_command = /usr/bin/true (reload). Breaks the
+# chain; archiving again needs a new base backup.
+wal_archive_paused: false
+wal_archive_root: "{{ nas_root }}/backups/postgres/pitr"
+wal_archive_sentinel: ".precis-pitr-sentinel"
+# Local: key, known_hosts, lock, cached archive size. The postgres role's
+# archive.conf.j2 repeats this default; keep the two in step.
+wal_archive_state_dir: "{{ host_local_root | default(shared_mount) }}/wal-archive"
+# The loopback ssh login that runs the receiver: the server user.
+wal_archive_ssh_user: "{{ pg_user }}"
+# The archive must not sit on these devices: an unmounted mount point is a
+# plain directory on the local data volume (on macOS not the / device).
+wal_archive_local_devices: "{{ ['/', '/System/Volumes/Data'] if os_family == 'darwin' else ['/'] }}"
+wal_archive_recv_timeout_s: 120
+# The cluster's wal_segment_size (fixed at initdb; 16 MiB is Postgres 17's
+# default). The receiver refuses a segment of any other size: a cut ssh
+# stream must not be published.
+wal_archive_segment_bytes: 16777216
+# Expiry: the newest N verified bases are kept, WAL behind the oldest of them
+# goes once it is also older than min_days (Reto: keep 7+ days).
+wal_archive_keep_bases: 2
+wal_archive_min_days: 7
+# Weekly base backup, Sunday 06:15 UTC: after the nightly dump (in production
+# it starts 01:00 UTC and ended ~03:47 on 2026-12-09) and the NAS off-site
+# restic run (05:30 UTC), clear of the 21:30 dir-dump window. pg_basebackup takes no table locks, so
+# it has no deploy no-go window. Present only once archive_mode is on.
+wal_archive_base_cron_weekday: "0"
+wal_archive_base_cron_hour: "6"
+wal_archive_base_cron_minute: "15"
+wal_archive_base_wal_wait_s: 900

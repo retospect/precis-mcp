@@ -286,6 +286,88 @@ groups:
         annotations:
           summary: "PostgreSQL is down on the data node"
 {% endif %}
+      # WAL archiving / point-in-time recovery (docs/runbooks/wal-archiving.md).
+      # Fed by wal_metrics.sh (cron, every 5 min) through node_exporter's
+      # textfile dir on the DB node: no worker or precis code in the path.
+      # Every rule but the backlog and staleness ones is scoped to
+      # archive_mode = on, so the rules stay quiet until the restart. A failed
+      # base backup or expiry run is PgBackupLegFailed (legs pg-basebackup,
+      # wal-expire). Thresholds are first guesses: WAL volume is unmeasured in
+      # normal operation (174 GB/day during the port's bulk load, 0.4 GB/day
+      # with the scheduler off); revisit after 7 days of data.
+      - alert: PgWalArchiveFailing
+        expr: increase(precis_pg_archiver_failed_count[10m]) > 0 and on(instance) precis_pg_archive_mode == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}WAL archive_command keeps failing on {{ $labels.instance }} (WAL is kept locally; see the server log){% endraw %}"
+
+      # Ready files waiting and nothing archived for 15 min. Gated on ready
+      # files so a quiet server (no new segment) does not fire.
+      - alert: PgWalArchiveStale
+        expr: >-
+          precis_pg_archive_mode == 1
+          and on(instance) precis_pg_wal_ready_files > 0
+          and on(instance) (time() - precis_pg_archiver_last_archived_timestamp_seconds) > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}No WAL archived for over 15 min with segments waiting on {{ $labels.instance }}{% endraw %}"
+
+      # pg_wal grows while archiving fails; HighDiskUsage alone fires late
+      # (about 11 h of headroom at the 14 GB/h burst rate).
+      - alert: PgWalBacklog
+        expr: precis_pg_wal_bytes > 20 * 1024 * 1024 * 1024
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}pg_wal holds {{ $value | humanize1024 }}B on {{ $labels.instance }} (archiving behind?){% endraw %}"
+
+      - alert: PgWalBacklogCritical
+        expr: precis_pg_wal_bytes > 60 * 1024 * 1024 * 1024
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{% raw %}pg_wal holds {{ $value | humanize1024 }}B on {{ $labels.instance }}: pause archiving (wal_archive_paused) before the disk fills{% endraw %}"
+
+      - alert: PgBaseBackupOld
+        expr: precis_pg_archive_mode == 1 and on(instance) (time() - precis_pg_basebackup_last_verified_timestamp_seconds) > 8 * 86400
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}No verified base backup for over 8 days on {{ $labels.instance }}: point-in-time recovery window is shrinking{% endraw %}"
+
+      - alert: PgWalArchiveSentinelMissing
+        expr: precis_pg_wal_archive_sentinel == 0 and on(instance) precis_pg_archive_mode == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}WAL archive sentinel not visible on {{ $labels.instance }} (NAS unmounted? the receiver refuses every file){% endraw %}"
+
+      # The metrics file is fresh but its psql read failed (PATH, auth,
+      # socket): every rule above is blind while archiver_up is 0.
+      - alert: PgWalArchiveMetricDown
+        expr: precis_pg_wal_archiver_up == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}WAL archive metrics cannot read Postgres on {{ $labels.instance }} (the WAL archive rules are blind){% endraw %}"
+
+      - alert: PgWalArchiveMetricStale
+        expr: time() - node_textfile_mtime_seconds{file=~"(.*/)?pg_wal_archive[.]prom"} > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}WAL archive metrics not refreshed for 15 min on {{ $labels.instance }} (cron dead or NAS hung){% endraw %}"
+
       # Mount health, two failure shapes per mount (2026-09-30: /mnt/cluster hung
       # on every client for days, nothing alerted):
       #  - full/empty: avail == 0 (the *FullOrEmpty rules; statfs still answers).

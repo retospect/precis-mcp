@@ -1,0 +1,32 @@
+# {{ ansible_managed }}
+# WAL archiving, the reloadable half (docs/runbooks/wal-archiving.md).
+# Deployed to conf.d/archive.conf only when wal_archive_enabled is true, and
+# a change here RELOADS Postgres, never restarts it. archive_mode itself is
+# restart-only and lives in cluster.conf behind postgres_archive_mode; until
+# that is set these lines are inert (no archiver runs).
+#
+# The server is a LaunchDaemon on macOS and its children cannot open the NAS
+# mount (TCC), so each WAL file goes over a loopback ssh whose key may only
+# run wal_archive_recv.sh (deploy/roles/backups). BatchMode never prompts;
+# the timeouts turn a dead sshd into a failed attempt Postgres retries (WAL
+# is kept, never lost). -F /dev/null ignores the user's ssh config.
+# wal_archive_paused renders /usr/bin/true: the rollback. The backlog then
+# drains at the next checkpoint and the chain is broken, so archiving again
+# needs a new base backup.
+{% set _state_dir = wal_archive_state_dir | default((host_local_root | default(shared_mount)) ~ '/wal-archive') %}
+{% if wal_archive_paused | default(false) | bool %}
+archive_command = '/usr/bin/true'
+{% else %}
+archive_command = '/usr/bin/ssh -F /dev/null -i {{ _state_dir }}/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile={{ _state_dir }}/known_hosts {{ wal_archive_ssh_user | default(pg_user) }}@127.0.0.1 %f < %p'
+{% endif %}
+{% if postgres_archive_mode | default(false) | bool %}
+# Only with archive_mode on: archive_timeout switches segments even without
+# archiving, and wal_keep_size holds local disk; before the restart neither
+# buys anything.
+# Force a segment switch after 5 min with writes, so a quiet hour still
+# reaches the archive (bounded data loss).
+archive_timeout = {{ postgres_archive_timeout | default(300) }}
+# Keep this much WAL locally regardless of archiving: protects
+# pg_basebackup -X fetch and a short archive outage.
+wal_keep_size = '{{ postgres_wal_keep_size | default("8GB") }}'
+{% endif %}

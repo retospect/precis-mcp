@@ -288,3 +288,101 @@
     state: present
     exclusive: false
   become: true
+
+# ── WAL archiving / point-in-time recovery ──
+# docs/runbooks/wal-archiving.md. Dark until the overlay sets
+# wal_archive_enabled. Nothing here restarts Postgres: archive_mode is
+# postgres_archive_mode in the postgres role, flipped on Reto's line. The NAS
+# side (pitr/wal, pitr/base, the sentinel) is made by hand: if Ansible made it
+# while the NAS was unmounted, the guard would have a local directory to
+# accept.
+- name: WAL archive local state dir (key, known_hosts, lock)
+  when: wal_archive_enabled | bool
+  ansible.builtin.file:
+    path: "{{ wal_archive_state_dir }}"
+    state: directory
+    owner: "{{ pg_user }}"
+    mode: "0700"
+  become: true
+
+# A dedicated keypair made on the host: the private half never leaves it and
+# never enters the vault. The public half is authorised below for one
+# forced command on loopback only.
+- name: Generate the loopback WAL archive key
+  when: wal_archive_enabled | bool
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/ssh-keygen
+      - -q
+      - -t
+      - ed25519
+      - -N
+      - ""
+      - -C
+      - precis-wal-archive-loopback
+      - -f
+      - "{{ wal_archive_state_dir }}/id_ed25519"
+    creates: "{{ wal_archive_state_dir }}/id_ed25519"
+  become: true
+  become_user: "{{ pg_user }}"
+
+- name: Deploy the WAL archive scripts
+  when: wal_archive_enabled | bool
+  ansible.builtin.template:
+    src: "{{ item }}.sh.j2"
+    dest: "{{ host_local_root | default(shared_mount) }}/scripts/{{ item }}.sh"
+    mode: "0750"
+    owner: "{{ pg_user }}"
+  become: true
+  loop:
+    - wal_archive_recv
+    - pg_basebackup
+    - wal_expire
+    - wal_metrics
+
+- name: Read the loopback WAL archive public key
+  when:
+    - wal_archive_enabled | bool
+    - not ansible_check_mode
+  ansible.builtin.slurp:
+    src: "{{ wal_archive_state_dir }}/id_ed25519.pub"
+  become: true
+  register: wal_archive_pubkey
+
+# restrict: no pty, forwarding or agent; from=: loopback only; command=: the
+# receiver, which reads only a WAL file name and refuses everything else.
+- name: Authorise the loopback WAL archive key (forced command)
+  when:
+    - wal_archive_enabled | bool
+    - not ansible_check_mode
+  ansible.posix.authorized_key:
+    user: "{{ wal_archive_ssh_user }}"
+    key: "{{ wal_archive_pubkey.content | b64decode }}"
+    comment: "precis WAL archive (loopback, forced command)"
+    key_options: 'restrict,from="127.0.0.1,::1",command="{{ host_local_root | default(shared_mount) }}/scripts/wal_archive_recv.sh"'
+    state: present
+    exclusive: false
+  become: true
+
+- name: Schedule the WAL archive metrics
+  ansible.builtin.cron:
+    name: "wal archive metrics"
+    state: "{{ 'present' if wal_archive_enabled | bool else 'absent' }}"
+    minute: "*/5"
+    job: "{{ host_local_root | default(shared_mount) }}/scripts/wal_metrics.sh >> {{ host_local_root | default(shared_mount) }}/logs/wal-metrics.log 2>&1"
+    user: "{{ pg_user }}"
+  become: true
+
+# Present only once archive_mode is on: a base without archiving has no
+# forward chain (the script refuses one anyway). The first base is taken by
+# hand right after the restart (runbook step 5).
+- name: Schedule the weekly base backup
+  ansible.builtin.cron:
+    name: "pg_basebackup weekly (pitr)"
+    state: "{{ 'present' if (wal_archive_enabled | bool and postgres_archive_mode | default(false) | bool) else 'absent' }}"
+    weekday: "{{ wal_archive_base_cron_weekday }}"
+    hour: "{{ wal_archive_base_cron_hour }}"
+    minute: "{{ wal_archive_base_cron_minute }}"
+    job: "{{ host_local_root | default(shared_mount) }}/scripts/pg_basebackup.sh >> {{ host_local_root | default(shared_mount) }}/logs/backup-pg-base.log 2>&1"
+    user: "{{ pg_user }}"
+  become: true

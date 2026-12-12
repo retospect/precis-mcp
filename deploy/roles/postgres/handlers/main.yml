@@ -12,3 +12,52 @@
     name: postgresql
     state: restarted
   become: true
+
+# pg_hba.conf and conf.d/archive.conf (WAL archiving) carry only reloadable
+# settings, so they notify this, never a restart. Retried: when a restart was notified in the
+# same play it runs first and returns before the socket is back.
+- name: reload postgresql
+  ansible.builtin.command:
+    argv:
+      - "{{ pg_bin }}/psql"
+      - -h
+      - /tmp
+      - -p
+      - "{{ postgres_port }}"
+      - -d
+      - postgres
+      - -AtX
+      - -c
+      - SELECT pg_reload_conf()
+  become: true
+  become_user: "{{ pg_user }}"
+  register: pg_reload
+  until: pg_reload.rc == 0
+  retries: 30
+  delay: 2
+
+# A reload with a bad line keeps the old value and only logs it; fail the
+# play instead. pg_file_settings and pg_hba_file_rules re-read the files, so
+# this sees what the reload saw. A restart-only line changed without its
+# restart also shows here ("setting could not be applied").
+- name: check postgresql config after reload
+  listen: reload postgresql
+  ansible.builtin.command:
+    argv:
+      - "{{ pg_bin }}/psql"
+      - -h
+      - /tmp
+      - -p
+      - "{{ postgres_port }}"
+      - -d
+      - postgres
+      - -AtX
+      - -c
+      - >-
+        SELECT (SELECT count(*) FROM pg_file_settings WHERE error IS NOT NULL)
+        + (SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL)
+  become: true
+  become_user: "{{ pg_user }}"
+  register: pg_conf_errors
+  changed_when: false
+  failed_when: pg_conf_errors.rc != 0 or pg_conf_errors.stdout | trim != "0"
