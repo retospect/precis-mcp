@@ -380,6 +380,9 @@ SELECTED=0
 # .coverage.precis.json — a sha256-per-measured-file manifest the python
 # `tests` view verifies against indexed bytes before trusting the DB.
 COVERAGE=0
+COV_RUN_DB=""
+COV_JUNIT=""
+COV_JUNIT_OWNED=0
 RANDOM_ORDER=0
 SERIAL=0
 LIST_ONLY=0
@@ -453,7 +456,7 @@ if [[ "${1:-}" != "--typecheck" ]]; then
                 *=*) ;;  # --flag=value carries its own argument
                 -k|-m|-n|-p|-o|-c|-r|-W|\
                 --deselect|--ignore|--ignore-glob|--collect-glob|--rootdir|\
-                --basetemp|--confcutdir|--junitxml|--junit-prefix|--resultlog|\
+                --basetemp|--confcutdir|--junitxml|--junit-xml|--junit-prefix|--resultlog|\
                 --lfnames|--maxfail|--durations|--durations-min|--tb|--capture|\
                 --color|--code-highlight|--pastebin|--verbosity|--doctest-report|\
                 --doctest-glob|--timeout|--timeout-method|--timeout_method|\
@@ -706,13 +709,32 @@ cleanup() {
         fi
         rm -f "$RUN_BG_PID_FILE"
     fi
-    # --coverage: fingerprint the measured bytes alongside the DB so the
-    # python `tests` view can verify the DB against its index. Best-effort,
-    # host-side (stdlib only); a failed write just means the view reports
-    # the DB as unverifiable instead of measured.
-    if [[ "$COVERAGE" == "1" && -f .coverage ]]; then
-        python3 "${HARNESS}/scripts/lib/coverage_manifest.py" .coverage \
-            || echo "WARNING: .coverage.precis.json not written — the tests view will report the DB as unverified" >&2
+    # --coverage: fingerprint the measured bytes beside this invocation's
+    # private DB using its private outcome receipt, then publish the finished
+    # (.coverage, .coverage.precis.json) pair atomically. Never certify a
+    # pre-existing `.coverage` left behind before a setup failure, and never
+    # mutate a shared `.coverage` before its manifest is written.
+    if [[ "$COVERAGE" == "1" ]]; then
+        if [[ "${PYTEST_RAN:-0}" == 1 && -n "${COV_RUN_DB:-}" && -f "$COV_RUN_DB" ]]; then
+            local _cov_flags=()
+            if [[ -n "${RUN_INTERRUPTED:-}" || "$_incomplete" == 1 ]]; then
+                _cov_flags=(--suite-outcome cancelled)
+            else
+                _cov_flags=(--pytest-exit "$rc")
+            fi
+            if [[ -n "${COV_OUTCOME:-}" && -f "$COV_OUTCOME" ]]; then
+                _cov_flags+=(--outcome "$COV_OUTCOME")
+            fi
+            if ! uv run --project "$HARNESS" python "${HARNESS}/scripts/lib/coverage_manifest.py" "$COV_RUN_DB" \
+                --root "$WORKTREE" \
+                --publish-dir "$WORKTREE" \
+                ${_cov_flags[@]+"${_cov_flags[@]}"}; then
+                echo "WARNING: .coverage.precis.json not written — the tests view will report the DB as unverified" >&2
+            fi
+        fi
+        if [[ -n "${COV_RUN_DIR:-}" && -d "$COV_RUN_DIR" ]]; then
+            rm -rf "$COV_RUN_DIR"
+        fi
     fi
     gate_slot_release
     # `if`, not `[[ ]] && …`: an EXIT trap's own exit status becomes the
@@ -1115,10 +1137,30 @@ done
 # steady-state runs pay nothing for it.
 UV_WITH="${UV_WITH:-}"
 AUTOBRIDGE="${PRECIS_TEST_AUTOBRIDGE:-1}"
-# --coverage: no report artifacts (just the sqlite DB + manifest); pytest-cov
-# is a baked dev dep. Works with or without --impacted.
+# --coverage: isolate this invocation's SQLite DB (`COVERAGE_FILE`) and
+# private outcome receipt (`PRECIS_COVERAGE_OUTCOME_FILE`) inside a unique
+# staging directory under `.coverage.runs/`, and opt into conftest's
+# `_CoverageOutcomePlugin` via `PRECIS_COVERAGE_RUN=1`. Keeping the receipt
+# independent of pytest's JUnit options lets callers pass any `--junitxml` /
+# `--junit-xml` / `--junit-prefix` spelling freely, and generating the manifest
+# beside the private DB before publishing the finished pair atomically prevents
+# concurrent `--fast --coverage` runs from certifying each other's DBs.
 COV_ARGS=()
+COV_ENV=()
+COV_RUN_DIR=""
+COV_RUN_DB=""
+COV_OUTCOME=""
 if [[ "$COVERAGE" == "1" ]]; then
+    mkdir -p ".coverage.runs"
+    COV_RUN_DIR="$(mktemp -d ".coverage.runs/.stage-XXXXXX")"
+    chmod 755 "$COV_RUN_DIR"
+    COV_RUN_DB="${COV_RUN_DIR}/.coverage"
+    COV_OUTCOME="${COV_RUN_DIR}/outcome.json"
+    COV_ENV=(
+        -e "COVERAGE_FILE=/app/${COV_RUN_DB}"
+        -e "PRECIS_COVERAGE_RUN=1"
+        -e "PRECIS_COVERAGE_OUTCOME_FILE=/app/${COV_OUTCOME}"
+    )
     COV_ARGS=(--cov=src "--cov-context=test" "--cov-report=")
 fi
 TESTMON_ARGS=()
@@ -1353,6 +1395,7 @@ run_pytest() {
         "${GIT_DIR_MOUNT[@]+"${GIT_DIR_MOUNT[@]}"}" \
         "${THREAD_CAP_ENV[@]}" \
         "${TEST_DB_ENV[@]+"${TEST_DB_ENV[@]}"}" "${TESTMON_ENV[@]+"${TESTMON_ENV[@]}"}" \
+        "${COV_ENV[@]+"${COV_ENV[@]}"}" \
         "${ARTIFACT_ENV[@]+"${ARTIFACT_ENV[@]}"}" \
         "${PASSENV[@]+"${PASSENV[@]}"}" \
         "${TREE_RO_ENV[@]+"${TREE_RO_ENV[@]}"}" \

@@ -104,10 +104,11 @@ import os
 import re
 import stat
 import sys
+import tempfile
 import time
 import uuid
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -335,6 +336,125 @@ def _hang_redact_file(path: Path) -> None:
             path.write_text(redacted, encoding="utf-8")
     except OSError:
         pass
+
+
+_COVERAGE_OUTCOME_ENV = "PRECIS_COVERAGE_OUTCOME_FILE"
+
+
+class _CoverageOutcomePlugin:
+    """Record post-selection collection, terminal test outcomes, exact failed
+    node ids, collection errors, and xdist worker crashes so
+    ``scripts/lib/coverage_manifest.py`` decides run completeness from a
+    private structured receipt independent of JUnit formatting."""
+
+    def __init__(self, config: pytest.Config) -> None:
+        self.config = config
+        self.collected_ids: set[str] = set()
+        self.reported_ids: set[str] = set()
+        self.failed_ids: set[str] = set()
+        self.collection_errors = 0
+        self.worker_crashes = 0
+        self.crash_items = 0
+
+    def pytest_collection_finish(self, session: pytest.Session) -> None:
+        if session.items:
+            self.collected_ids.update(item.nodeid for item in session.items)
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_xdist_node_collection_finished(
+        self, node: Any, ids: Sequence[str]
+    ) -> None:
+        self.collected_ids.update(ids)
+
+    def pytest_collectreport(self, report: pytest.CollectReport) -> None:
+        if report.failed:
+            self.collection_errors += 1
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        # xdist's handle_crashitem emits a synthetic report with when="???".
+        # That signals a worker crash, not a completed test outcome.
+        if report.when == "???":
+            return
+        if report.when == "call" or (report.when == "setup" and not report.passed):
+            self.reported_ids.add(report.nodeid)
+        if report.when in ("setup", "call", "teardown") and report.failed:
+            self.failed_ids.add(report.nodeid)
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_testnodedown(self, node: Any, error: object | None) -> None:
+        if error is not None:
+            self.worker_crashes += 1
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_handlecrashitem(self, crashitem: str, report: Any, sched: Any) -> None:
+        self.crash_items += 1
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_sessionfinish(self, session: pytest.Session) -> None:
+        collected = (
+            len(self.collected_ids)
+            if self.collected_ids
+            else int(getattr(session, "testscollected", 0))
+        )
+        reported = (
+            len(self.reported_ids & self.collected_ids)
+            if self.collected_ids
+            else len(self.reported_ids)
+        )
+        dsession = self.config.pluginmanager.get_plugin("dsession")
+        failed_nodes = (
+            int(getattr(dsession, "_failed_nodes_count", 0))
+            if dsession is not None
+            else 0
+        )
+        worker_crashes = max(self.worker_crashes, self.crash_items, failed_nodes)
+        interrupted = bool(
+            session.shouldstop
+            or session.shouldfail
+            or (dsession is not None and getattr(dsession, "shouldstop", False))
+        )
+        failed_tests = sorted(self.failed_ids)
+
+        outcome_file = os.environ.get(_COVERAGE_OUTCOME_ENV)
+        if outcome_file:
+            out_path = Path(outcome_file)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = (
+                json.dumps(
+                    {
+                        "version": 1,
+                        "collected": collected,
+                        "reported": reported,
+                        "collection_errors": self.collection_errors,
+                        "worker_crashes": worker_crashes,
+                        "interrupted": interrupted,
+                        "failed_tests": failed_tests,
+                    },
+                    indent=1,
+                    sort_keys=True,
+                )
+                + "\n"
+            )
+            fd, tmp_name = tempfile.mkstemp(
+                dir=out_path.parent, prefix=".coverage-outcome.tmp-"
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(payload)
+                os.replace(tmp_name, out_path)
+            except BaseException:
+                Path(tmp_name).unlink(missing_ok=True)
+                raise
+
+        xml = self.config.stash.get(xml_key, None)
+        if xml is not None:
+            xml.add_global_property("precis_collected", str(collected))
+            xml.add_global_property("precis_reported", str(reported))
+            xml.add_global_property(
+                "precis_collection_errors", str(self.collection_errors)
+            )
+            xml.add_global_property("precis_worker_crashes", str(worker_crashes))
+            xml.add_global_property("precis_interrupted", "1" if interrupted else "0")
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -827,6 +947,17 @@ def pytest_configure(config: pytest.Config) -> None:
     )
     # gr558530: testmon crashes on extensionless files; no-op without testmon.
     _testmon_shim.install()
+    # Register structured JUnit completeness tracking ONLY on coverage-producer
+    # runs (PRECIS_COVERAGE_RUN=1, set by scripts/test --coverage and
+    # check.yml's coverage-db-shard); every other run registers nothing new.
+    if (
+        os.environ.get(COVERAGE_ENV) == "1"
+        and getattr(config, "workerinput", None) is None
+        and not config.pluginmanager.has_plugin("_precis_coverage_outcome")
+    ):
+        config.pluginmanager.register(
+            _CoverageOutcomePlugin(config), "_precis_coverage_outcome"
+        )
     config.addinivalue_line(
         "markers",
         "db: test requires a reachable PostgreSQL server at "

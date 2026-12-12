@@ -33,10 +33,17 @@ Evidence, strongest first:
   measured   the per-test-context coverage DB (``.coverage`` + the
              ``.coverage.precis.json`` manifest that ``scripts/test
              --coverage`` or the nightly coverage job leave). Used only
-             when the DB is fresh (manifest ``created_at`` within
-             MAX_DB_AGE_HOURS and not older than the base commit) AND a
-             changed file's manifest hash matches its BASE blob —
-             coverage speaks base-side line numbers. Each diff hunk is
+             when the manifest explicitly declares COMPLETE
+             (``complete: true``, ``partial: false`` — every collected
+             test across every shard ran to an outcome; partial DBs are
+             NEVER used and fall back to static rules), the DB is fresh
+             (manifest ``created_at`` within MAX_DB_AGE_HOURS and not
+             older than the base commit), AND a changed file's manifest
+             hash matches its BASE blob — coverage speaks base-side line
+             numbers. Tests recorded in the manifest's ``failed_tests``
+             list are treated as UNKNOWN: their contexts are excluded
+             from measured evidence (a failed test's coverage is not
+             evidence) so static rules decide for them. Each diff hunk is
              widened to its enclosing base-side symbol before lookup.
   static     the python index's call graph + imports: for each changed
              .py module, ``discover_tests`` per changed symbol; test
@@ -92,9 +99,12 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cache
@@ -437,60 +447,206 @@ def _commit_time(root: Path, rev: str) -> datetime | None:
 class CoverageDB:
     """A usable per-test-context DB, or why it wasn't used."""
 
-    state: str  # ok | absent | stale | no-contexts | unreadable | unverified
+    state: str  # ok | absent | partial | stale | no-contexts | unreadable | unverified
     note: str
     data: Any = None  # coverage.CoverageData once state == 'ok'
     manifest: dict[str, str] = field(default_factory=dict)
+    failed_tests: frozenset[str] = field(default_factory=frozenset)
 
 
-def _load_manifest(db: Path) -> tuple[dict[str, str], datetime | None, str | None]:
-    """(files map, created_at, partial-note) from the manifest beside ``db``.
+#: Pytest-cov dynamic context phase suffixes (``<nodeid>|setup|run|teardown``).
+_COV_PHASES = frozenset({"setup", "run", "teardown"})
 
-    The coverage-db job uploads the map even when its suite was red — the
-    manifest then carries ``partial: true`` (+ ``failed_tests``), which the
-    caller prints: a partial map's missing edges widen statically, they do
-    not corrupt — but a caller should know it is holding one.
+#: GitHub REST pagination bounds for ``precis-coverage-db`` artifact search.
+_ARTIFACT_PER_PAGE = 100
+_ARTIFACT_MAX_PAGES = 20
+
+#: Keep the newest N immutable run directories under ``cache/runs/`` so an
+#: in-flight reader pinned to the prior ``current`` target finishes cleanly.
+_KEEP_RUN_DIRS = 2
+
+
+def _context_nodeid(ctx: str) -> str:
+    """Strip pytest-cov's trailing ``|setup``/``|run``/``|teardown`` suffix.
+
+    Pytest node ids can legitimately contain ``|`` inside parametrized values
+    (e.g. ``test_caption_dressings_bind[FIGURE 3 | Atomic structure...]``), so
+    splitting on the first ``|`` truncates the node id and breaks
+    ``failed_tests`` matching.
     """
-    man = db.parent / ".coverage.precis.json"
+    head, sep, tail = ctx.rpartition("|")
+    if sep and tail in _COV_PHASES:
+        return head
+    return ctx
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _resolve_db_snapshot(db: Path) -> tuple[Path, Path]:
+    """Resolve ``db`` once so DB and manifest come from one immutable directory.
+
+    Supports both the atomic cache layout (``cache/current -> runs/run-...``
+    and compatibility symlink ``cache/.coverage -> current/.coverage``) and
+    flat ``.coverage`` + ``.coverage.precis.json`` pairs.
+    """
+    if db.is_dir():
+        current = db / "current"
+        snap_dir = current.resolve() if current.exists() else db.resolve()
+        return snap_dir / ".coverage", snap_dir / ".coverage.precis.json"
+    resolved_db = db.resolve()
+    return resolved_db, resolved_db.parent / ".coverage.precis.json"
+
+
+@dataclass(frozen=True, slots=True)
+class ManifestInfo:
+    """Parsed ``.coverage.precis.json`` alongside a ``.coverage`` DB."""
+
+    files: dict[str, str]
+    created_at: datetime | None
+    complete: bool
+    explicit_partial: bool
+    partial_reason: str | None = None
+    failed_tests: tuple[str, ...] = ()
+    failed_count: int = 0
+    db_sha256: str | None = None
+
+
+def _load_manifest(
+    db: Path, *, manifest_path: Path | None = None
+) -> ManifestInfo | None:
+    """Read and classify the ``.coverage.precis.json`` manifest beside ``db``.
+
+    Policy (gr8889226):
+    - Partial DBs (``partial: true``, ``complete: false``, or missing explicit
+      completeness flags) are NEVER used — the selector falls back to static
+      rules and ``--fetch-db`` skips them in favour of an older complete run.
+    - A manifest is COMPLETE when it explicitly declares ``complete: true``
+      and ``partial: false`` (every collected test across every expected shard
+      ran to an outcome). All-green is NOT required: failed/errored test node
+      ids recorded in ``failed_tests`` are treated as UNKNOWN by
+      ``measured_tests`` so static rules decide for them.
+    """
+    man = (
+        manifest_path
+        if manifest_path is not None
+        else db.parent / ".coverage.precis.json"
+    )
     try:
         raw = json.loads(man.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}, None, None
+        return None
+    if not isinstance(raw, dict):
+        return None
     files = raw.get("files")
     if not isinstance(files, dict):
-        return {}, None, None
+        return None
     try:
         created = datetime.fromisoformat(
             str(raw.get("created_at")).replace("Z", "+00:00")
         )
     except ValueError:
         created = None
-    partial = None
-    if raw.get("partial"):
-        n = raw.get("failed_tests")
-        partial = (
-            f"partial map — suite had {n} failed test(s)"
-            if isinstance(n, int)
-            else "partial map — suite did not finish green"
-        )
-    return {str(k): str(v) for k, v in files.items()}, created, partial
+
+    failed_raw = raw.get("failed_tests")
+    failed_tests: tuple[str, ...] = ()
+    failed_count = 0
+    if isinstance(failed_raw, list):
+        failed_tests = tuple(str(x) for x in failed_raw if isinstance(x, str) and x)
+        failed_count = len(failed_tests)
+    elif isinstance(failed_raw, int) and not isinstance(failed_raw, bool):
+        failed_count = failed_raw
+
+    db_sha_raw = raw.get("db_sha256")
+    db_sha256 = (
+        db_sha_raw.strip()
+        if isinstance(db_sha_raw, str) and db_sha_raw.strip()
+        else None
+    )
+
+    complete = raw.get("complete") is True and raw.get("partial") is False
+    explicit_partial = raw.get("partial") is True or raw.get("complete") is False
+
+    partial_reason: str | None = None
+    if explicit_partial:
+        raw_reason = raw.get("partial_reason")
+        shards = raw.get("shards")
+        if isinstance(raw_reason, str) and raw_reason.strip():
+            partial_reason = f"partial map — {raw_reason.strip()}"
+        elif isinstance(shards, dict) and isinstance(shards.get("expected"), int):
+            done = len(shards.get("completed") or [])
+            inc = shards.get("incomplete") or []
+            suffix = f"; incomplete shards {inc}" if inc else ""
+            partial_reason = (
+                f"partial map — {done}/{shards['expected']} shards completed{suffix}"
+            )
+        elif failed_count:
+            partial_reason = f"partial map — suite had {failed_count} failed test(s)"
+        else:
+            partial_reason = "partial map — run did not finish"
+    elif not complete:
+        partial_reason = "manifest missing explicit complete: true / partial: false"
+
+    return ManifestInfo(
+        files={str(k): str(v) for k, v in files.items()},
+        created_at=created,
+        complete=complete,
+        explicit_partial=explicit_partial,
+        partial_reason=partial_reason,
+        failed_tests=failed_tests,
+        failed_count=failed_count,
+        db_sha256=db_sha256,
+    )
 
 
 def load_coverage(root: Path, db: Path | None, base: str) -> CoverageDB:
-    """Open ``db`` if it is fresh and has per-test contexts.
+    """Open ``db`` iff it is COMPLETE, fresh, and has per-test contexts.
+
+    Policy (gr8889226):
+    - Partial DBs are NEVER used — a DB whose manifest does not explicitly
+      declare ``complete: true`` and ``partial: false`` returns
+      ``state='partial'`` and the selector relies on static rules instead.
+    - Any test node id listed in the manifest's ``failed_tests`` is carried on
+      ``CoverageDB.failed_tests`` so ``measured_tests`` excludes its contexts
+      (treated as UNKNOWN — static rules decide for it).
 
     Fresh: manifest ``created_at`` within MAX_DB_AGE_HOURS and not older
     than the base commit's timestamp. Per-file verification (manifest hash
     vs the BASE blob, not the worktree — the DB measured base bytes) is
     lazy: ``verify_file`` answers it per changed file.
     """
-    if db is None or not db.is_file():
+    if db is None:
         return CoverageDB("absent", "no usable coverage DB found")
-    manifest, created, partial = _load_manifest(db)
-    if not manifest:
+    resolved_db, manifest_path = _resolve_db_snapshot(db)
+    if not resolved_db.is_file():
+        return CoverageDB("absent", "no usable coverage DB found")
+    info = _load_manifest(resolved_db, manifest_path=manifest_path)
+    if info is None or not info.files:
         return CoverageDB(
-            "unverified", f"{db.name} has no readable .coverage.precis.json manifest"
+            "unverified",
+            f"{resolved_db.name} has no readable .coverage.precis.json manifest",
         )
+    if info.db_sha256 is not None:
+        try:
+            actual_sha = _sha256_file(resolved_db)
+        except OSError as exc:
+            return CoverageDB("unreadable", f"{resolved_db.name} unreadable: {exc}")
+        if actual_sha != info.db_sha256:
+            return CoverageDB(
+                "unverified",
+                f"{resolved_db.name} sha256 does not match manifest (mixed DB/manifest pair)",
+            )
+    if info.explicit_partial:
+        return CoverageDB(
+            "partial",
+            f"{resolved_db.name} refused — {info.partial_reason}; falling back to static rules",
+        )
+    created = info.created_at
     if created is None:
         return CoverageDB(
             "stale", "manifest has no created_at — cannot prove freshness"
@@ -503,23 +659,37 @@ def load_coverage(root: Path, db: Path | None, base: str) -> CoverageDB:
     base_time = _commit_time(root, base)
     if base_time is not None and created < base_time:
         return CoverageDB("stale", "coverage DB predates the base commit")
+    if not info.complete:
+        return CoverageDB(
+            "partial",
+            f"{resolved_db.name} refused — {info.partial_reason}; falling back to static rules",
+        )
     try:
         import coverage  # dev dep (pytest-cov); lazy by design
     except ImportError:
         return CoverageDB("unreadable", "coverage package not importable here")
     try:
-        data = coverage.CoverageData(basename=str(db))
+        data = coverage.CoverageData(basename=str(resolved_db))
         data.read()
     except Exception as exc:
         return CoverageDB(
-            "unreadable", f"{db.name} unreadable: {type(exc).__name__}: {exc}"
+            "unreadable", f"{resolved_db.name} unreadable: {type(exc).__name__}: {exc}"
         )
-    if not any(ctx.split("|", 1)[0] for ctx in data.measured_contexts()):
-        return CoverageDB("no-contexts", f"{db.name} has no per-test contexts")
+    if not any(_context_nodeid(ctx) for ctx in data.measured_contexts()):
+        return CoverageDB("no-contexts", f"{resolved_db.name} has no per-test contexts")
     note = f"coverage DB verified ({age_h:.0f}h old)"
-    if partial:
-        note += f"; {partial}"
-    return CoverageDB("ok", note, data=data, manifest=manifest)
+    if info.failed_tests:
+        note += (
+            f"; {len(info.failed_tests)} failed/errored test(s) treated as unknown "
+            "(static rules decide)"
+        )
+    return CoverageDB(
+        "ok",
+        note,
+        data=data,
+        manifest=info.files,
+        failed_tests=frozenset(info.failed_tests),
+    )
 
 
 def verify_file(cdb: CoverageDB, root: Path, base: str, rel: str) -> str | None:
@@ -534,15 +704,20 @@ def verify_file(cdb: CoverageDB, root: Path, base: str, rel: str) -> str | None:
 
 
 def measured_tests(cdb: CoverageDB, db_key: str, lines: set[int] | None) -> set[str]:
-    """Test files whose context covered any of ``lines`` (None = the file)."""
+    """Test files whose passing context covered any of ``lines`` (None = the file).
+
+    Tests in ``cdb.failed_tests`` are treated as UNKNOWN (excluded from
+    measured evidence — a failed test's coverage is not evidence, so static
+    rules decide for those tests).
+    """
     by_line = cdb.data.contexts_by_lineno(db_key)
     out: set[str] = set()
     for lineno, ctxs in by_line.items():
         if lines is not None and lineno not in lines:
             continue
         for ctx in ctxs:
-            nodeid = ctx.split("|", 1)[0]
-            if nodeid:
+            nodeid = _context_nodeid(ctx)
+            if nodeid and nodeid not in cdb.failed_tests:
                 out.add(nodeid.split("::", 1)[0])
     return out
 
@@ -1463,81 +1638,273 @@ def select_worktree(root: Path, db: Path | None = None) -> dict[str, Any]:
 
 
 def _default_db(root: Path) -> Path | None:
-    for cand in (
-        root / ".coverage",
-        Path(
-            os.environ.get("PRECIS_COVERAGE_DB_DIR", "~/.cache/precis/coverage-db")
-        ).expanduser()
-        / ".coverage",
-    ):
-        if cand.is_file():
-            return cand
+    local = root / ".coverage"
+    if local.is_file():
+        return local
+    cache_dir = Path(
+        os.environ.get("PRECIS_COVERAGE_DB_DIR", "~/.cache/precis/coverage-db")
+    ).expanduser()
+    resolved, _ = _resolve_db_snapshot(cache_dir)
+    if resolved.is_file():
+        return resolved
     return None
 
 
-def _fetch_db(cache: Path) -> int:
-    """Download the newest scheduled-run coverage artifact into ``cache``."""
-    cache.mkdir(parents=True, exist_ok=True)
-    listed = subprocess.run(
-        [
-            "gh",
-            "run",
-            "list",
-            "--workflow",
-            "check.yml",
-            "--branch",
-            "main",
-            "--status",
-            "success",
-            "--limit",
-            "8",
-            "--json",
-            "databaseId",
-            "--jq",
-            ".[].databaseId",
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
+def _compact_err(raw: str | None) -> str:
+    text = re.sub(r"\s+", " ", (raw or "").strip())
+    return text[:200] if text else "no diagnostic output"
+
+
+def _fetch_artifact_page(
+    page: int,
+) -> tuple[list[dict[str, Any]], int | None, str | None]:
+    """Fetch one page of ``precis-coverage-db`` artifacts via ``gh api``.
+
+    Enumerating repository artifacts filtered by ``name=precis-coverage-db``
+    ensures any number of newer non-full ``workflow_dispatch`` or ``push`` runs
+    cannot hide the newest run that produced a complete coverage artifact.
+    """
+    endpoint = (
+        "repos/{owner}/{repo}/actions/artifacts"
+        f"?name=precis-coverage-db&per_page={_ARTIFACT_PER_PAGE}&page={page}"
     )
-    run_ids = listed.stdout.split()
-    if listed.returncode != 0 or not run_ids:
-        print(
-            "impacted-tests: no successful check.yml run found "
-            f"({listed.stderr.strip()[:200]})",
-            file=sys.stderr,
-        )
-        return 1
-    for run_id in run_ids:
-        # Only schedule / dispatch-full runs carry the artifact; try each.
-        dl = subprocess.run(
-            [
-                "gh",
-                "run",
-                "download",
-                run_id,
-                "-n",
-                "precis-coverage-db",
-                "-D",
-                str(cache),
-                "--clobber",
-            ],
+    try:
+        listed = subprocess.run(
+            ["gh", "api", endpoint],
             capture_output=True,
             text=True,
             encoding="utf-8",
+            timeout=60,
             check=False,
         )
-        if dl.returncode == 0 and (cache / ".coverage").is_file():
-            print(f"coverage DB for run {run_id} -> {cache}")
-            _f, _c, partial = _load_manifest(cache / ".coverage")
-            if partial:
-                print(f"coverage DB is a {partial}")
-            return 0
-    print(
-        "impacted-tests: no recent run carried a precis-coverage-db artifact",
-        file=sys.stderr,
-    )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return [], None, f"gh api page {page}: {exc}"
+    if listed.returncode != 0:
+        return (
+            [],
+            None,
+            f"gh api page {page} (exit {listed.returncode}): "
+            f"{_compact_err(listed.stderr or listed.stdout)}",
+        )
+    try:
+        payload = json.loads(listed.stdout or "{}")
+    except ValueError:
+        return [], None, f"gh api page {page}: invalid json from gh"
+    if not isinstance(payload, dict) or not isinstance(payload.get("artifacts"), list):
+        return [], None, f"gh api page {page}: unexpected artifacts payload"
+    items = [a for a in payload["artifacts"] if isinstance(a, dict)]
+    total = payload.get("total_count")
+    return items, total if isinstance(total, int) else None, None
+
+
+def _publish_cache_run(cache: Path, run_id: str, staging: Path) -> Path:
+    """Publish a staged ``(.coverage, .coverage.precis.json)`` directory as ONE
+    immutable unit via a single atomic ``os.replace`` on ``cache/current``.
+
+    Two concurrent fetchers each move their staging directory to a unique
+    immutable ``cache/runs/run-<id>-<nonce>/`` directory and swap ``current``
+    atomically; they can never interleave into one run's DB paired with
+    another run's manifest. Compatibility symlinks ``cache/.coverage`` and
+    ``cache/.coverage.precis.json`` point through ``current/`` so external
+    callers (Ansible ``coverage_map.yml``) keep working unchanged.
+    """
+    runs_dir = cache / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    run_dir = runs_dir / f"run-{run_id}-{uuid.uuid4().hex[:8]}"
+    staging.rename(run_dir)
+
+    tmp_link = cache / f".current.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    os.symlink(f"runs/{run_dir.name}", tmp_link)
+    try:
+        os.replace(tmp_link, cache / "current")
+    except BaseException:
+        tmp_link.unlink(missing_ok=True)
+        raise
+
+    for name in (".coverage", ".coverage.precis.json"):
+        link = cache / name
+        want = f"current/{name}"
+        try:
+            if link.is_symlink() and os.readlink(link) == want:
+                continue
+        except OSError:
+            pass
+        tmp_compat = cache / f".{name.lstrip('.')}.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+        os.symlink(want, tmp_compat)
+        try:
+            os.replace(tmp_compat, link)
+        except BaseException:
+            tmp_compat.unlink(missing_ok=True)
+            raise
+
+    # Prune older immutable run directories while keeping the current target
+    # and the previous one so an in-flight reader pinned to the old snapshot
+    # finishes without ENOENT.
+    keep_names = {run_dir.name}
+    try:
+        cur_resolved = (cache / "current").resolve()
+        if cur_resolved.parent == runs_dir.resolve():
+            keep_names.add(cur_resolved.name)
+    except OSError:
+        pass
+    try:
+        existing = [
+            p
+            for p in runs_dir.iterdir()
+            if p.is_dir() and not p.name.startswith(".") and p.name not in keep_names
+        ]
+        existing.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        existing = []
+    for stale in existing[max(0, _KEEP_RUN_DIRS - len(keep_names)) :]:
+        shutil.rmtree(stale, ignore_errors=True)
+    return run_dir
+
+
+def _fetch_db(cache: Path) -> int:
+    """Download the NEWEST COMPLETE coverage DB artifact into ``cache``.
+
+    Policy (gr8889226): partial DBs are NEVER installed. Unexpired
+    ``precis-coverage-db`` artifacts on ``main`` are paged newest-first via
+    ``gh api``; each candidate is downloaded into a fresh staging directory
+    and published atomically via ``cache/current`` only if its
+    ``.coverage.precis.json`` manifest explicitly declares ``complete: true``
+    and ``partial: false`` (and matches ``db_sha256`` when present).
+    """
+    cache.mkdir(parents=True, exist_ok=True)
+    runs_dir = cache / "runs"
+
+    seen_runs: set[str] = set()
+    seen_total = 0
+    any_candidates = False
+    skipped_partial: list[str] = []
+    download_errors: list[str] = []
+    list_errors: list[str] = []
+
+    for page in range(1, _ARTIFACT_MAX_PAGES + 1):
+        raw_items, total_count, list_err = _fetch_artifact_page(page)
+        if list_err is not None:
+            list_errors.append(list_err)
+            break
+        seen_total += len(raw_items)
+
+        eligible: list[tuple[str, int, str]] = []
+        for art in raw_items:
+            if art.get("name") != "precis-coverage-db" or art.get("expired"):
+                continue
+            wf_run = art.get("workflow_run")
+            if not isinstance(wf_run, dict):
+                continue
+            if wf_run.get("head_branch") != "main":
+                continue
+            rid = wf_run.get("id")
+            if rid is None:
+                continue
+            try:
+                rid_int = int(rid)
+            except (TypeError, ValueError):
+                continue
+            eligible.append((str(art.get("created_at") or ""), rid_int, str(rid_int)))
+
+        eligible.sort(key=lambda item: (item[0], item[1]), reverse=True)
+
+        for _, _, run_id in eligible:
+            if run_id in seen_runs:
+                continue
+            seen_runs.add(run_id)
+            any_candidates = True
+            runs_dir.mkdir(parents=True, exist_ok=True)
+            staging = Path(tempfile.mkdtemp(dir=runs_dir, prefix=f".stage-{run_id}-"))
+            try:
+                try:
+                    dl = subprocess.run(
+                        [
+                            "gh",
+                            "run",
+                            "download",
+                            run_id,
+                            "-n",
+                            "precis-coverage-db",
+                            "-D",
+                            str(staging),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        timeout=120,
+                        check=False,
+                    )
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    err_msg = f"{run_id} ({exc})"
+                    download_errors.append(err_msg)
+                    print(
+                        f"impacted-tests: download failed for run {run_id}: {exc}",
+                        file=sys.stderr,
+                    )
+                    continue
+                if dl.returncode != 0:
+                    detail = _compact_err(dl.stderr or dl.stdout)
+                    download_errors.append(f"{run_id} (exit {dl.returncode}: {detail})")
+                    print(
+                        f"impacted-tests: download failed for run {run_id} "
+                        f"(exit {dl.returncode}): {detail}",
+                        file=sys.stderr,
+                    )
+                    continue
+                staged_db = staging / ".coverage"
+                if not staged_db.is_file():
+                    skipped_partial.append(f"{run_id} (artifact missing .coverage)")
+                    continue
+                info = _load_manifest(staged_db)
+                if info is None:
+                    skipped_partial.append(f"{run_id} (missing/unreadable manifest)")
+                    continue
+                if not info.complete:
+                    skipped_partial.append(f"{run_id} ({info.partial_reason})")
+                    continue
+                if (
+                    info.db_sha256 is not None
+                    and _sha256_file(staged_db) != info.db_sha256
+                ):
+                    skipped_partial.append(f"{run_id} (db_sha256 mismatch)")
+                    continue
+                _publish_cache_run(cache, run_id, staging)
+                msg = f"coverage DB for run {run_id} -> {cache} (complete)"
+                if info.failed_count:
+                    msg += f" [{info.failed_count} failed/errored test(s) recorded as unknown]"
+                print(msg)
+                return 0
+            finally:
+                if staging.exists():
+                    shutil.rmtree(staging, ignore_errors=True)
+
+        if not raw_items:
+            break
+        if total_count is not None:
+            if seen_total >= total_count:
+                break
+        elif len(raw_items) < _ARTIFACT_PER_PAGE:
+            break
+
+    notes: list[str] = []
+    if list_errors:
+        notes.append(f"list error: {'; '.join(list_errors)}")
+    if download_errors:
+        notes.append(f"download errors: {', '.join(download_errors)}")
+    if skipped_partial:
+        notes.append(f"skipped partial: {', '.join(skipped_partial)}")
+    suffix = f" ({'; '.join(notes)})" if notes else ""
+    if not any_candidates:
+        print(
+            f"impacted-tests: no unexpired main precis-coverage-db artifact found{suffix}",
+            file=sys.stderr,
+        )
+    else:
+        print(
+            "impacted-tests: no unexpired main run carried a complete "
+            f"precis-coverage-db artifact{suffix}",
+            file=sys.stderr,
+        )
     return 1
 
 
@@ -1623,7 +1990,7 @@ def main(argv: list[str]) -> int:
 
     db = args.db
     if db is not None and db.is_dir():
-        db = db / ".coverage"
+        db = _resolve_db_snapshot(db)[0]
     db = db or _default_db(root)
 
     t0 = time.monotonic()

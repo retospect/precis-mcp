@@ -763,17 +763,33 @@ def test_job_budget_fits_the_cap() -> None:
     gate = 2 + _PLAN.SHARDS
     assert gate == 12
     soak_parallel = 5
-    # plan + lint + coverage-db + test-other (2 Pythons x
-    # 2 macOS shards) + test-linux (2 Pythons x 10 shards) = 27.
-    nightly = 1 + 1 + 1 + 2 * 2 + 2 * _PLAN.SHARDS
-    assert nightly == 27
+    # Nightly runs in three concurrency phases (gr8889226):
+    # - Phase 1: plan + lint + test-other (2 Pythons x 2 macOS shards) +
+    #   test-linux (2 Pythons x 10 shards) = 26.
+    # - Phase 2 (after test-linux finishes): test-other (4) +
+    #   coverage-db-shard (10 shards, max-parallel 10) = 14.
+    # - Phase 3 (after coverage-db-shard finishes): test-other (4) +
+    #   coverage-db combine (1) = 5.
+    wf = yaml.safe_load(WORKFLOW)
+    cov_shard = wf["jobs"]["coverage-db-shard"]
+    cov_combine = wf["jobs"]["coverage-db"]
+    assert "test-linux" in cov_shard["needs"]
+    assert "coverage-db-shard" in cov_combine["needs"]
+    cov_parallel = cov_shard["strategy"]["max-parallel"]
+    assert cov_parallel == _PLAN.SHARDS
+
+    phase1 = 1 + 1 + 2 * 2 + 2 * _PLAN.SHARDS
+    phase2 = 2 * 2 + cov_parallel
+    phase3 = 2 * 2 + 1
+    nightly_peak = max(phase1, phase2, phase3)
+    assert nightly_peak == 26
     # A main push runs the lint_only lane = plan + lint only; grounded by
     # test-linux's `if` skipping lint_only rather than a bare literal.
     assert "needs.plan.outputs.lint_only != 'true'" in WORKFLOW
     # Two concurrent gates with both soaks live: 2 x (12 + 5) = 34.
     assert 2 * (gate + soak_parallel) == 34 <= CAP
-    # nightly (27) + one gate's blocking leg (12) = 39: one under the cap.
-    assert nightly + gate == 39 <= CAP
+    # nightly peak (26) + one gate's blocking leg (12) = 38 <= 40.
+    assert nightly_peak + gate == 38 <= CAP
     # Three gates' blocking legs at once is the max; a fourth queues.
     assert 3 * gate <= CAP < 4 * gate
 

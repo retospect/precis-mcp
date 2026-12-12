@@ -1468,23 +1468,47 @@ def test_check_yml_main_push_takes_the_slim_lane() -> None:
 
 
 def test_check_yml_nightly_produces_the_coverage_db() -> None:
-    """The measured tier's producer: a scheduled job runs the suite with
-    per-test contexts, writes the manifest, uploads `precis-coverage-db`."""
+    """The measured tier's producer (gr8889226): a sharded nightly matrix runs
+    the suite with per-test contexts and records per-shard receipts, then a
+    final `coverage-db` job combines them and uploads `precis-coverage-db`
+    ONLY when complete (`precis-coverage-db-partial` otherwise)."""
     wf = _check_yml()
+    shard_job = wf["jobs"]["coverage-db-shard"]
+    assert "needs.plan.outputs.full == 'true'" in str(shard_job["if"])
+    assert shard_job["strategy"]["fail-fast"] is False
+    shard_runs = "\n".join(
+        s.get("run", "") for s in shard_job["steps"] if isinstance(s, dict)
+    )
+    assert "--cov-context=test" in shard_runs
+    assert "--write-shard-meta" in shard_runs
+    shard_upload = next(
+        s
+        for s in shard_job["steps"]
+        if str(s.get("uses", "")).startswith("actions/upload-artifact")
+    )
+    assert shard_upload["with"]["name"].startswith("coverage-db-shard-")
+    assert shard_upload["with"]["include-hidden-files"] is True
+
     job = wf["jobs"]["coverage-db"]
-    assert "schedule" in str(job["if"])
+    assert "coverage-db-shard" in job["needs"]
+    assert "needs.plan.outputs.full == 'true'" in str(job["if"])
     runs = "\n".join(s.get("run", "") for s in job["steps"] if isinstance(s, dict))
-    assert "--cov-context=test" in runs
-    assert "coverage_manifest.py" in runs
-    upload = next(
+    assert "coverage_manifest.py" in runs and "--combine" in runs
+    uploads = [
         s
         for s in job["steps"]
         if str(s.get("uses", "")).startswith("actions/upload-artifact")
-    )
-    assert upload["with"]["name"] == "precis-coverage-db"
-    assert ".coverage.precis.json" in upload["with"]["path"]
-    # Both paths are dotfiles: without this the upload finds nothing.
-    assert upload["with"]["include-hidden-files"] is True
+    ]
+    by_name = {u["with"]["name"]: u for u in uploads}
+    assert {"precis-coverage-db", "precis-coverage-db-partial"} <= set(by_name)
+    usable = by_name["precis-coverage-db"]
+    partial = by_name["precis-coverage-db-partial"]
+    assert "steps.combine.outputs.complete == 'true'" in str(usable["if"])
+    assert "steps.combine.outputs.complete != 'true'" in str(partial["if"])
+    for u in (usable, partial):
+        assert ".coverage.precis.json" in u["with"]["path"]
+        # Both paths are dotfiles: without this the upload finds nothing.
+        assert u["with"]["include-hidden-files"] is True
 
 
 # -- real git: the window and --start --------------------------------------

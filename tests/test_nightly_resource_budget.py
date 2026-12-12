@@ -31,7 +31,7 @@ def _coverage_step() -> dict:
     workflow = Path(__file__).resolve().parents[1] / ".github/workflows/check.yml"
     jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
     return next(
-        step for step in jobs["coverage-db"]["steps"] if step.get("id") == "suite"
+        step for step in jobs["coverage-db-shard"]["steps"] if step.get("id") == "suite"
     )
 
 
@@ -60,6 +60,11 @@ if command == "vmstat":
     ready.replace(state / "monitor.pid")
     while True:
         signal.pause()
+elif command == "jq":
+    data = json.loads(sys.stdin.read())
+    key = sys.argv[sys.argv.index("--arg") + 2]
+    for item in data[key]:
+        print(item)
 elif command == "uv":
     deadline = time.monotonic() + 5
     while not (state / "monitor.pid").exists():
@@ -71,7 +76,7 @@ elif command == "uv":
 """,
         encoding="utf-8",
     )
-    for command in ("free", "df", "vmstat", "uv"):
+    for command in ("free", "df", "vmstat", "jq", "uv"):
         executable = directory / command
         executable.write_text(
             f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(fake))} {command} "$@"\n',
@@ -81,6 +86,9 @@ elif command == "uv":
     return os.environ | {
         "PATH": f"{directory}{os.pathsep}{os.environ['PATH']}",
         "NIGHTLY_TEST_STATE": str(directory),
+        "SHARD": "2",
+        "TOTAL_SHARDS": "10",
+        "SHARD_FILES": json.dumps({"2": ["tests/test_alpha.py", "tests/test_beta.py"]}),
     }
 
 
@@ -88,7 +96,9 @@ elif command == "uv":
 def test_coverage_monitor_preserves_suite_result_and_reaps_child(
     tmp_path: Path, suite_exit: int
 ) -> None:
-    environment = _fake_commands(tmp_path) | {"NIGHTLY_TEST_EXIT": str(suite_exit)}
+    environment = _fake_commands(tmp_path) | {
+        "NIGHTLY_TEST_EXIT": str(suite_exit),
+    }
     monitor_pid = tmp_path / "monitor.pid"
     try:
         result = subprocess.run(
@@ -111,6 +121,9 @@ def test_coverage_monitor_preserves_suite_result_and_reaps_child(
             check=False,
         )
         assert result.returncode == suite_exit, result.stderr
+        assert (tmp_path / ".coverage-suite-exit").read_text(
+            encoding="utf-8"
+        ).strip() == str(suite_exit)
         pid = int(monitor_pid.read_text(encoding="utf-8"))
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
@@ -147,8 +160,12 @@ def test_coverage_monitor_preserves_suite_result_and_reaps_child(
         assert "--cov=src" in arguments
         assert "--cov-context=test" in arguments
         assert "--junitxml=coverage-junit.xml" in arguments
+        shard_idx = arguments.index("--shard")
+        assert arguments[shard_idx + 1] == "2/10"
+        assert "tests/test_alpha.py" in arguments
+        assert "tests/test_beta.py" in arguments
         assert not any(
-            argument.startswith(("--ignore", "--deselect", "--shard", "--timeout"))
+            argument.startswith(("--ignore", "--deselect", "--timeout"))
             or argument in {"-k", "--lf", "--last-failed"}
             for argument in arguments
         )
