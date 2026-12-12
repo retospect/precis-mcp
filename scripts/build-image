@@ -93,6 +93,8 @@ fi
 # PRECIS_BUILD_MIN_FREE_GB overrides the floor; 0 skips the check.
 # shellcheck source=scripts/lib/docker-disk.sh
 source scripts/lib/docker-disk.sh
+# shellcheck source=scripts/lib/dev-image-hash.sh
+source scripts/lib/dev-image-hash.sh
 MIN_FREE_GB="${PRECIS_BUILD_MIN_FREE_GB:-60}"
 case "${MIN_FREE_GB}" in '' | *[!0-9]*) MIN_FREE_GB=60 ;; esac
 if [[ "${MIN_FREE_GB}" -gt 0 ]]; then
@@ -151,7 +153,8 @@ GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 BUILD_HOST="$(hostname -f 2>/dev/null || hostname)"
 BUILD_USER="${USER:-unknown}"
-UV_LOCK_SHA256="$(shasum -a 256 uv.lock | cut -d ' ' -f1)"
+UV_LOCK_SHA256="$(dev_image_sha256_file uv.lock)"
+DEV_INPUTS_SHA256="$(dev_image_inputs_sha256 .)"
 
 # Build the dev image's autocatpath layer from the commit uv.lock pins — the
 # same engine the cluster wheelhouse is built from (scripts/deploy reads the
@@ -199,6 +202,7 @@ printf 'services:\n  %s:\n    image: "%s"\n' "${SERVICE}" "${TEMP_TAG}" >"${OVER
 build_rc=0
 docker compose -f "${INFRA_COMPOSE}" -f "${OVERRIDE_FILE}" build \
     --build-arg "PRECIS_UV_LOCK_SHA256=${UV_LOCK_SHA256}" \
+    --build-arg "PRECIS_DEV_INPUTS_SHA256=${DEV_INPUTS_SHA256}" \
     --build-arg "AUTOCATPATH_REV=${AUTOCATPATH_REV}" \
     --build-arg "PRECIS_GIT_LAST_TAG=${GIT_LAST_TAG}" \
     --build-arg "PRECIS_GIT_SHA=${GIT_SHA}" \
@@ -234,6 +238,21 @@ if [[ "${smoke_rc}" != 0 ]]; then
     echo "[build-image] ${IMAGE} left untouched. Inspect the build with: docker run --rm -it --entrypoint python ${TEMP_TAG}" >&2
     echo "[build-image] once done, drop it with: docker rmi ${TEMP_TAG}" >&2
     exit 1
+fi
+
+if [[ "${SERVICE}" == precis-dev ]]; then
+    echo "[build-image] verifying ${TEMP_TAG} dev-tool versions (uv.lock + git >= 2.43.0 + pinned rg + sshd)" >&2
+    ver_rc=0
+    # admission: exempt — sub-second version probe on freshly built temp image before retag
+    docker run --rm -i --pull=never --entrypoint sh "${TEMP_TAG}" \
+        -eu -c 'for k in /etc/ssh/ssh_host_*; do [ ! -e "$k" ] || { echo "ERR: baked SSH host key: $k" >&2; exit 1; }; done; git_ver="$(git --version)"; rg_ver="$(rg --version)"; sshd_bin="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"; sshd_ver="$("$sshd_bin" -V 2>&1)"; /opt/venv/bin/python -B /app/scripts/lib/check-dev-tool-versions.py --git-version="$git_ver" --rg-version="$rg_ver" --sshd-version="$sshd_ver" -' \
+        < uv.lock || ver_rc=$?
+    if [[ "${ver_rc}" != 0 ]]; then
+        echo "[build-image] dev-tool version check failed (exit ${ver_rc}): ${TEMP_TAG} does not match uv.lock, git >= 2.43.0, pinned rg, or sshd." >&2
+        echo "[build-image] ${IMAGE} left untouched. Inspect the build with: docker run --rm -it --entrypoint bash ${TEMP_TAG}" >&2
+        echo "[build-image] once done, drop it with: docker rmi ${TEMP_TAG}" >&2
+        exit 1
+    fi
 fi
 
 if [[ -z "${OUTPUT_TAGS[0]+set}" ]]; then

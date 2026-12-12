@@ -681,6 +681,11 @@ dev = [
     # runs the produced crate through the real RO-Crate 1.3 / Process Run
     # profiles — the writer/validator proof the spec asks for.
     "roc-validator==0.13.1",
+    # Shell script linter: pinned to match .github/workflows/check.yml so the
+    # four shellcheck gate tests (test_scripts_lib, test_host_ops,
+    # test_overlay_sync, test_deploy_hardening_role) run in precis-dev from
+    # uv.lock (single pin source) instead of skipping.
+    "shellcheck-py==0.11.0.1",
 ]
 
 # autocatpath is release-gated off PyPI past 0.13.0; resolve it from the

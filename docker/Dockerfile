@@ -62,6 +62,25 @@ ARG PYTHON_DIGEST=sha256:d193c6f51a7dbd10395d6328de3a7edb0516fb0608ca138036576f5
 ARG PGCLIENT_IMAGE=pgvector/pgvector:pg17-bookworm
 ARG PGCLIENT_DIGEST=sha256:0a878d7e36210c23fc5a08d526a399a0c27726ac33e739e3dbfc78f5dea106ba
 ARG UV_VERSION=0.11.14
+# Git source for the dev image (stage `git-build`): Debian bookworm ships
+# git 2.39.5 (< 2.40, missing `git merge-tree --merge-base`, which skips ~38
+# tests in tests/test_ship_release.py), bookworm-backports carries no `git`
+# package, and Debian trixie's `git` requires libc6 >= 2.38 (bookworm has
+# 2.36). Floor is 2.43.0 (oldest git on any production worker); build the
+# pinned upstream kernel.org tarball (sha256-verified) against the bookworm
+# base so libc and runtime libraries match on both amd64 and aarch64.
+ARG GIT_VERSION=2.47.3
+ARG GIT_SHA256=9c2eb1250781b3e5bfef098572d07fdf132d67e6c065e4307332ade9819a1501
+# Ripgrep source for the dev image (stage `dev-system`): Debian bookworm ships
+# ripgrep 13.0.0 (< 15.0.0), which does not apply the repo root `.rgignore`
+# when passed a subdirectory path argument (`rg --files src/precis_web/static`,
+# fixed in ripgrep 15.0.0 / BUG #829), failing tests/test_rgignore.py. Install
+# the sha256-verified static musl release archive from BurntSushi/ripgrep
+# (15.2.0 ships official musl archives for both x86_64 and aarch64, so glibc
+# 2.36 in bookworm is never a constraint).
+ARG RIPGREP_VERSION=15.2.0
+ARG RIPGREP_SHA256_AMD64=33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c
+ARG RIPGREP_SHA256_ARM64=800b1e7206afe799dfb5a6901f23147cfaabe0e52210538100f61e86e1740915
 
 # Default empty stage for `premodels`. Override at build time with
 # --build-context premodels=docker-image://precis-mcp:premodels
@@ -306,6 +325,45 @@ CMD ["precis", "serve"]
 # The suite (bookworm) must equal the base's, test_dockerfile_pg_client.py.
 FROM ${PGCLIENT_IMAGE}@${PGCLIENT_DIGEST} AS pgclient
 
+# Git build stage: compile pinned upstream git (>= 2.43.0) against the same
+# bookworm base image as dev-system so glibc and shared libraries match while
+# keeping gcc/make/dev headers out of dev-system.
+FROM ${PYTHON_IMAGE}@${PYTHON_DIGEST} AS git-build
+ARG GIT_VERSION
+ARG GIT_SHA256
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        curl \
+        libcurl4-openssl-dev \
+        libexpat1-dev \
+        libpcre2-dev \
+        libssl-dev \
+        perl \
+        xz-utils \
+        zlib1g-dev
+RUN set -eu; \
+    url="https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz"; \
+    curl -fsSL "$url" -o /tmp/git.tar.xz; \
+    echo "${GIT_SHA256}  /tmp/git.tar.xz" | sha256sum -c -; \
+    tar -xJf /tmp/git.tar.xz -C /tmp; \
+    make -C "/tmp/git-${GIT_VERSION}" -j"$(nproc)" \
+        prefix=/usr/local \
+        NO_TCLTK=1 \
+        NO_GETTEXT=1 \
+        USE_LIBPCRE2=YesPlease \
+        all; \
+    make -C "/tmp/git-${GIT_VERSION}" \
+        prefix=/usr/local \
+        NO_TCLTK=1 \
+        NO_GETTEXT=1 \
+        USE_LIBPCRE2=YesPlease \
+        DESTDIR=/out \
+        install; \
+    rm -rf /tmp/git.tar.xz "/tmp/git-${GIT_VERSION}"
+
 # =============================================================================
 # Stage: dev-system — system-base + dev apt + node + claude-code + uv.
 # Source-independent: cached unless the dev apt list, NODE_MAJOR, or
@@ -321,17 +379,77 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv
 # espeak-ng renders the speech fixture the cast-length test measures —
 # tests/test_briefing_cast.py::test_segmented_compose_hits_the_minute_target
 # asserts the composed brief within ±15% of its minute target (gr690199 A1).
+# Gate test CLI tools (added in gate-tool-pins Step A so release gates run
+# these suites instead of skipping or falling back):
+#   tmux           — private tmux server tests (test_fleet_verbs, test_fleet_watch)
+#   openssh-client — ssh-keygen/ssh-agent/ssh-add (test_remote_ssh_credentials)
+#   openssh-server — /usr/sbin/sshd binary only for test_remote_ssh_credentials's
+#                    loopback fixture (test_loopback_pins_and_auth); package-generated
+#                    host keys and service autostart links are removed in the same
+#                    RUN layer so no host key is baked and no daemon is enabled or
+#                    started (each test generates ephemeral host keys in tmp_path)
+#   sudo           — /usr/sbin/visudo -cf syntax check (test_deploy_claude_run_user;
+#                    runs unprivileged as precis, which holds no sudoers grant)
+#   lsof           — real Linux lsof lock proof (test_index_lock_reap)
+#   libexpat1 / libpcre2-8-0 — runtime libs for git built in stage `git-build`
+#                    (apt's bookworm `git` 2.39.5 is omitted in favour of
+#                    /usr/local/bin/git >= 2.43.0 copied from `git-build`, and
+#                    bookworm `ripgrep` 13.0.0 is omitted in favour of pinned
+#                    /usr/local/bin/rg installed below).
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
-    apt-get update && apt-get install -y --no-install-recommends \
-        git \
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         curl \
         jq \
+        libexpat1 \
+        libpcre2-8-0 \
         postgresql-client \
         graphviz \
         plantuml \
         default-jre-headless \
-        espeak-ng
+        espeak-ng \
+        tmux \
+        openssh-client \
+        openssh-server \
+        sudo \
+        lsof && \
+    rm -f /etc/ssh/ssh_host_* /etc/rc*.d/*ssh \
+        /etc/systemd/system/ssh.service \
+        /etc/systemd/system/sshd.service \
+        /etc/systemd/system/multi-user.target.wants/ssh.service \
+        /etc/systemd/system/sockets.target.wants/ssh.socket && \
+    if command -v update-rc.d >/dev/null 2>&1; then update-rc.d -f ssh remove; fi && \
+    install -d -m 0755 -o root -g root /run/sshd && \
+    test -x /usr/sbin/sshd && \
+    for k in /etc/ssh/ssh_host_*; do [ ! -e "$k" ] || { echo "ERR: baked SSH host key: $k" >&2; exit 1; }; done
+
+# Install git >= 2.43.0 built from pinned upstream source in `git-build`
+# (Debian bookworm ships git 2.39.5, which lacks `git merge-tree --merge-base`
+# and skips ~38 tests in tests/test_ship_release.py). Build-time guard verifies
+# git runs against dev-system's shared libs and includes git-remote-https.
+COPY --from=git-build /out/usr/local/ /usr/local/
+RUN git --version && test -x "$(git --exec-path)/git-remote-https"
+
+# Install pinned ripgrep (>= 15.0.0) from BurntSushi/ripgrep's sha256-verified
+# static musl release archive (Debian bookworm ships ripgrep 13.0.0, which does
+# not apply the repo root `.rgignore` when passed a path argument).
+ARG RIPGREP_VERSION
+ARG RIPGREP_SHA256_AMD64
+ARG RIPGREP_SHA256_ARM64
+RUN set -eu; \
+    arch="$(uname -m)"; \
+    case "$arch" in \
+        x86_64)  target="x86_64-unknown-linux-musl";  sha="${RIPGREP_SHA256_AMD64}" ;; \
+        aarch64) target="aarch64-unknown-linux-musl"; sha="${RIPGREP_SHA256_ARM64}" ;; \
+        *) echo "ERR: unsupported arch for ripgrep: $arch" >&2; exit 1 ;; \
+    esac; \
+    url="https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_VERSION}/ripgrep-${RIPGREP_VERSION}-${target}.tar.gz"; \
+    curl -fsSL "$url" -o /tmp/ripgrep.tar.gz; \
+    echo "${sha}  /tmp/ripgrep.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/ripgrep.tar.gz -C /tmp "ripgrep-${RIPGREP_VERSION}-${target}/rg"; \
+    install -m 0755 -o root -g root "/tmp/ripgrep-${RIPGREP_VERSION}-${target}/rg" /usr/local/bin/rg; \
+    rm -rf /tmp/ripgrep.tar.gz "/tmp/ripgrep-${RIPGREP_VERSION}-${target}"; \
+    rg --version | grep -qE "^ripgrep ${RIPGREP_VERSION}([[:space:]]|$)"
 
 # TeX toolchain (gr53208): the ship gate must compile the shipped draft
 # preamble — two prod PDF-export breaks were preamble-only errors invisible
@@ -403,25 +521,20 @@ RUN --mount=type=cache,id=uv,target=/root/.cache/uv \
 # =============================================================================
 FROM deps AS dev-venv
 
-# ruff/mypy/pytest are pinned to the versions in uv.lock so the
-# container's linter/formatter/test runner match `uv run` on the host
-# and CI's `ruff format --check`. Keep these in sync with uv.lock
-# (grep -A1 '^name = "ruff"' uv.lock); a mismatch silently reformats
-# differently in-container than the pre-commit hook (rev v0.15.16).
+# Dev Python tools: install extra interactive/audit packages not declared in
+# pyproject.toml, then sync the locked `dev` group from uv.lock
+# (`--frozen --inexact --only-group dev`) so pytest, ruff, mypy, shellcheck-py,
+# pytest-cov, pytest-xdist, etc. always come from uv.lock — one source of truth,
+# with no tool version spelled in this Dockerfile (tests/test_dockerfile_tool_pins.py).
 RUN --mount=type=cache,id=uv,target=/root/.cache/uv \
     uv pip install --python /opt/venv \
-        pytest==9.0.3 \
-        pytest-cov \
-        pytest-xdist \
         hypothesis \
-        ruff==0.15.16 \
-        mypy==2.1.0 \
         pylint \
         bandit \
         pip-audit \
         ipython \
-        ipdb \
-        rich
+        ipdb && \
+    uv sync --frozen --no-install-project --inexact --only-group dev
 
 # autocatpath — the pure reaction-pathway ENGINE the in-tree `precis_pathway`
 # plugin imports (the `pathway` kind, catalyst-discovery quest; ADR 0069). Its
@@ -514,15 +627,43 @@ ENV PRECIS_GIT_LAST_TAG=$PRECIS_GIT_LAST_TAG \
     PRECIS_BUILD_HOST=$PRECIS_BUILD_HOST \
     PRECIS_BUILD_USER=$PRECIS_BUILD_USER
 
-# Labels (not env) so scripts/mcp-image-refresh can read exactly these
-# values with `docker image inspect --format` without touching the env.
+# Labels (not env) so scripts/mcp-image-refresh, scripts/image-dist-check,
+# deploy/roles/precis_builder_host/tasks/gate_images.yml and
+# src/precis/workers/capability_probe.py can read `precis.uv_lock_sha256`
+# with `docker image inspect --format` without touching the env.
+# `precis.dev_inputs_sha256` hashes uv.lock + docker/Dockerfile together
+# (scripts/lib/dev-image-hash.sh) so Dockerfile-only changes move the label
+# even when uv.lock did not change.
 ARG AUTOCATPATH_REV=unknown
 ARG PRECIS_UV_LOCK_SHA256=unknown
+ARG PRECIS_DEV_INPUTS_SHA256=unknown
 LABEL precis.autocatpath_rev=$AUTOCATPATH_REV \
       precis.git_sha=$PRECIS_GIT_SHA \
-      precis.uv_lock_sha256=$PRECIS_UV_LOCK_SHA256
+      precis.uv_lock_sha256=$PRECIS_UV_LOCK_SHA256 \
+      precis.dev_inputs_sha256=$PRECIS_DEV_INPUTS_SHA256
 
 USER precis
+
+# Build-time guard (last step of the dev image build): fail the build if
+# installed pytest, ruff, mypy, or shellcheck-py differs from uv.lock, if
+# git < 2.43.0 (the oldest git across production workers), if rg differs from
+# the pinned ripgrep version, if sshd is missing or unreadable, or if any SSH
+# host key was baked into /etc/ssh. The shell passes `git --version`,
+# `rg --version`, and `sshd -V` in so the Python checker needs no subprocess
+# launch.
+RUN set -eu; \
+    for k in /etc/ssh/ssh_host_*; do \
+        [ ! -e "$k" ] || { echo "ERR: baked SSH host key: $k" >&2; exit 1; }; \
+    done; \
+    git_ver="$(git --version)"; \
+    rg_ver="$(rg --version)"; \
+    sshd_bin="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"; \
+    sshd_ver="$("$sshd_bin" -V 2>&1)"; \
+    /opt/venv/bin/python -B /app/scripts/lib/check-dev-tool-versions.py \
+        --git-version="$git_ver" \
+        --rg-version="$rg_ver" \
+        --sshd-version="$sshd_ver" \
+        /app/uv.lock
 
 # Drop into a shell by default. Override with `--command pytest` etc.
 ENTRYPOINT ["/usr/bin/tini", "--"]
@@ -803,13 +944,14 @@ RUN curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - \
     && rm -rf /var/lib/apt/lists/*
 
 # uv (project + tool runner) + the test/lint trio the harvest contract runs
-# (pinned to uv.lock's versions so in-container checks match the host).
+# (versions read from uv.lock at build time via a bind mount so nothing from
+# the repo is baked into the image and no tool version is spelled here;
+# tests/test_dockerfile_tool_pins.py keeps this invariant).
 ARG UV_VERSION
-RUN pip install --no-cache-dir \
-        "uv==${UV_VERSION}" \
-        ruff==0.15.16 \
-        mypy==2.1.0 \
-        pytest==9.0.3
+RUN --mount=type=bind,source=uv.lock,target=/tmp/uv.lock \
+    set -eu; \
+    DEV_TOOLS="$(python3 -c 'import tomllib; f = open("/tmp/uv.lock", "rb"); p = {x["name"]: x["version"] for x in tomllib.load(f).get("package", []) if "version" in x}; f.close(); print(" ".join(f"{n}=={p[n]}" for n in ("ruff", "mypy", "pytest")))')"; \
+    pip install --no-cache-dir "uv==${UV_VERSION}" ${DEV_TOOLS}
 
 # Non-root task user + the mode:build run wrapper (the slice-1 exit
 # criterion's missing half — the executor passes NO command, so the old
@@ -835,6 +977,12 @@ RUN useradd --create-home --uid 1000 sandbox \
 
 WORKDIR /work
 USER sandbox
+
+# Build-time guard (last step of the code-task image build): fail the build
+# if installed pytest, ruff, or mypy differs from bind-mounted uv.lock.
+RUN --mount=type=bind,source=uv.lock,target=/tmp/uv.lock \
+    python3 -B -c 'import importlib.metadata as m, pathlib, sys, tomllib; p = {}; [p.setdefault(x["name"].lower(), set()).add(x["version"]) for x in tomllib.loads(pathlib.Path("/tmp/uv.lock").read_text(encoding="utf-8")).get("package", []) if "version" in x]; bad = [f"{n}: installed {m.version(n)} != uv.lock {sorted(p.get(n, set()))}" for n in ("pytest", "ruff", "mypy") if m.version(n) not in p.get(n, set())]; sys.exit("dev-tool version mismatch: " + "; ".join(bad)) if bad else print("dev-tool versions match uv.lock:", ", ".join(f"{n} {m.version(n)}" for n in ("pytest", "ruff", "mypy")))'
+
 ENTRYPOINT ["tini", "--"]
 CMD ["code-task-run"]
 
