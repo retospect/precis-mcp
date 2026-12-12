@@ -1,20 +1,20 @@
 #!/usr/bin/env -S uv run python
-"""``scripts/ship --quick``'s mypy leg: type-check the changed files only.
+"""``scripts/ship --quick`` checks changed files and direct importers in src/tests.
 
-``mypy <files>`` follows imports, so it also reports errors in modules the
-files merely import. A quick land must not be blocked by a red it did not
-write (those wait for the release gate's full ``mypy src tests``), so this
-runs mypy with the project config as-is and fails only on diagnostics whose
-path is one of the files named on the command line.
+A changed source signature can type-check on its own and break an unchanged
+caller. Ruff's static import graph supplies the reverse edges that mypy
+doesn't follow. Use the same target set for mypy and its diagnostic filter
+so errors in unrelated dependencies can still wait for the release gate.
 
 Usage: ``python scripts/lib/mypy_changed.py FILE...`` (run from the repo
-root, as the gate does). Exit 0: no error in the named files. Exit 1: at
+root, as the gate does). Exit 0: no error in the selected files. Exit 1: at
 least one (printed, with its ``note:`` / source-context lines). Exit 2: mypy
-itself failed (crash / usage error / timeout) -- not a verdict, never swallowed.
+or import discovery failed.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -33,16 +33,39 @@ def _norm(path: str) -> str:
     return os.path.normpath(path)
 
 
-def filter_diagnostics(output: str, changed: Iterable[str]) -> list[str]:
-    """The mypy output lines that belong to ``changed`` files.
+def _direct_importers(sources: list[str]) -> set[str]:
+    proc = subprocess.run(
+        [
+            "ruff",
+            "analyze",
+            "graph",
+            "--direction",
+            "dependents",
+            "--type-checking-imports",
+            "src",
+            "tests",
+        ],
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+        timeout=60,
+    )
+    graph: dict[str, list[str]] = json.loads(proc.stdout)
+    return {
+        caller
+        for source in sources
+        for caller in graph[source]
+        if caller.endswith((".py", ".pyi"))
+    }
 
-    A diagnostic line is kept when its path is in ``changed``, with the
-    indented continuation lines under it. Errors (and their notes) in
-    imported, unchanged modules and the ``Found N errors`` summary are
-    dropped. Returns lines only when at least one ``error:`` survives; a
-    stray note alone is not a red.
+
+def filter_diagnostics(output: str, targets: Iterable[str]) -> list[str]:
+    """The mypy output lines that belong to the selected targets.
+
+    Keep each matching diagnostic with its indented continuation lines.
+    Return them only when at least one target has an error.
     """
-    want = {_norm(p) for p in changed}
+    want = {_norm(p) for p in targets}
     kept: list[str] = []
     errors = 0
     keeping = False
@@ -60,13 +83,25 @@ def filter_diagnostics(output: str, changed: Iterable[str]) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    files = argv[1:]
+    files = [_norm(path) for path in argv[1:]]
     if not files:
         print("mypy_changed: no files given -- nothing to check")
         return 0
+    sources = [path for path in files if path.startswith("src/")]
+    importers: set[str] = set()
+    if sources:
+        try:
+            importers = _direct_importers(sources).difference(files)
+        except subprocess.CalledProcessError as exc:
+            print(f"mypy_changed: Ruff import graph failed: {exc.stderr}")
+            return 2
+        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
+            print(f"mypy_changed: could not read Ruff import graph: {exc}")
+            return 2
+    targets = [*files, *sorted(importers)]
     try:
         proc = subprocess.run(
-            [sys.executable, "-m", "mypy", *files],
+            [sys.executable, "-m", "mypy", *targets],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -81,17 +116,19 @@ def main(argv: list[str]) -> int:
         sys.stdout.write(out)
         print(f"mypy_changed: mypy itself failed (exit {proc.returncode})")
         return 2
-    mine = filter_diagnostics(out, files)
+    mine = filter_diagnostics(out, targets)
     if mine:
         print("\n".join(mine))
         print(
-            "mypy_changed: type errors in the changed files -- reproduce: "
-            f"uv run mypy {' '.join(files)}"
+            "mypy_changed: type errors in selected files -- reproduce: "
+            f"uv run mypy {' '.join(targets)}"
         )
         return 1
     others = sum(1 for ln in out.splitlines() if ": error:" in ln)
     note = f"; {others} error(s) in unchanged imported files ignored" if others else ""
-    print(f"mypy_changed: {len(files)} changed file(s) clean{note}")
+    print(
+        f"mypy_changed: {len(files)} changed file(s), {len(importers)} importer(s) clean{note}"
+    )
     return 0
 
 

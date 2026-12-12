@@ -1,4 +1,4 @@
-"""``scripts/ship --quick`` type-checks the changed python files (gr579772).
+"""``scripts/ship --quick`` type-checks changed files and source importers.
 
 Three quick lands reddened main on ``mypy src tests`` on 2026-11-09/10
 because the quick lane skipped mypy. Two halves:
@@ -8,9 +8,9 @@ because the quick lane skipped mypy. Two halves:
   ``PRECIS_SHIP_QUICK_MYPY=0`` drops it. Driven through the real ship script
   on the test_ship_narrow_lock rig; the fake gate records the command ship
   would have run (``PRECIS_SHIP_TEST_GATE_ARG``).
-* ``scripts/lib/mypy_changed.py`` fails on a type error in a changed file
-  and ignores one that only surfaces in an unchanged imported module. Real
-  mypy on a throwaway tree.
+* ``scripts/lib/mypy_changed.py`` fails on errors in changed files and direct
+  importers of changed source modules (gr8887971). Errors in other imported
+  modules stay outside the gate. Real mypy on a throwaway tree.
 """
 
 from __future__ import annotations
@@ -111,6 +111,40 @@ def test_changed_file_with_a_type_error_fails(tmp_path: Path) -> None:
     assert r.returncode == 1, r.stdout + r.stderr
     assert "bad.py:2: error:" in r.stdout, r.stdout
     assert "reproduce: uv run mypy bad.py" in r.stdout, r.stdout
+
+
+@pytest.mark.parametrize(
+    ("module", "contents"),
+    [
+        ("api.py", "def f() -> str:\n    return 'new'\n"),
+        ("api.pyi", "def f() -> str: ...\n"),
+    ],
+)
+def test_changed_return_type_fails_in_unchanged_source_and_test_importers(
+    tmp_path: Path,
+    module: str,
+    contents: str,
+) -> None:
+    pkg = tmp_path / "src/pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").touch()
+    (pkg / module).write_text(contents, encoding="utf-8")
+    (pkg / "unrelated.py").write_text(_BAD, encoding="utf-8")
+    (pkg / "caller.py").write_text(
+        "from . import api, unrelated\n\nx: int = api.f()\n", encoding="utf-8"
+    )
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_api.py").write_text(
+        "from pkg.api import f\n\nx: int = f()\n", encoding="utf-8"
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.mypy]\nmypy_path = "src"\n', encoding="utf-8"
+    )
+    r = _run_helper(tmp_path, f"src/pkg/{module}")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "src/pkg/caller.py:3: error:" in r.stdout
+    assert "tests/test_api.py:3: error:" in r.stdout
+    assert "unrelated.py" not in r.stdout
 
 
 def test_error_only_in_an_unchanged_imported_file_passes(tmp_path: Path) -> None:

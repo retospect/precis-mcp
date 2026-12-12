@@ -3063,11 +3063,9 @@ for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
                 QLAND_MYPY=""
                 QLAND_TAIL="$SECRET_SCAN && $QUICK_GUARDS"
                 QLAND_WHAT="ruff autofix · secret-scan · fast DB-free guards; full mypy, import contracts and the other tests run at the release gate"
-                # mypy on the CHANGED python files only (gr579772): quick lands
-                # of a type error reddened main three times in one day. The
-                # list is computed here (the warm gate has no .git); the helper
-                # reports only errors in these files, so a pre-existing red in
-                # an imported module never blocks an unrelated land. Opt out:
+                # Pass the diff here because the warm gate has no .git. The
+                # helper also checks direct importers of changed src modules
+                # for call-site errors (gr8887971). Opt out:
                 # PRECIS_SHIP_QUICK_MYPY=0. An --onto land's own files are the
                 # ones since B (the preflight's merge-base), not since main's.
                 if [[ "$FULL_LINT" != 1 && "${PRECIS_SHIP_QUICK_MYPY:-1}" != 0 ]]; then
@@ -3086,7 +3084,7 @@ for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
                     done <<< "$(git diff --name-only --diff-filter=AMR "$qm_base" HEAD)"
                     if [[ -n "$qm_files" ]]; then
                         QLAND_MYPY="uv run python scripts/lib/mypy_changed.py${qm_files} && "
-                        QLAND_WHAT="ruff autofix · secret-scan · mypy on the changed files · fast DB-free guards; full mypy, import contracts and the other tests run at the release gate"
+                        QLAND_WHAT="ruff autofix · secret-scan · mypy on changed files and direct importers of changed src modules · fast DB-free guards; full mypy, import contracts and the other tests run at the release gate"
                     fi
                 fi
                 if [[ "$FULL_LINT" == 1 ]]; then
