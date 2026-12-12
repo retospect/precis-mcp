@@ -31,6 +31,7 @@ from precis.testing.content import (
     registry_rows,
     seed_age,
     seed_copied,
+    seed_created_at,
 )
 from precis.testing.db import connection_dsn
 from precis.testing.jobrun import job_run_enabled as job_run_enabled
@@ -230,8 +231,8 @@ def test_an_open_previous_tick_follows_the_old_rule(
     case: str,
     blocks: bool,
 ) -> None:
-    now = datetime.now(UTC)
-    tick = now.replace(minute=now.minute - now.minute % 10, second=0, microsecond=0)
+    tick = datetime(2026, 6, 14, 12, 10, tzinfo=UTC)
+    now = tick + timedelta(minutes=5)
     rec = content.put(
         "todo",
         title="every ten minutes",
@@ -247,7 +248,7 @@ def test_an_open_previous_tick_follows_the_old_rule(
     )
     # Minted a minute before this tick: inside the stuck bound, and the
     # current tick is the next one due.
-    seed_age(content_db, record=previous.id, by=now - tick + timedelta(minutes=1))
+    seed_created_at(content_db, previous.id, tick - timedelta(minutes=1))
     if case == "cancelled run":
         _run(content_db, previous.id, "cancelled")
     elif case.startswith("succeeded run"):
@@ -263,8 +264,8 @@ def test_an_open_previous_tick_follows_the_old_rule(
     elif case == "done":
         content.tag(previous.id, add=["STATUS:done"])
     elif case == "older than the stuck bound":
-        seed_age(
-            content_db, record=previous.id, by=timedelta(hours=STUCK_JOB_HOURS + 1)
+        seed_created_at(
+            content_db, previous.id, now - timedelta(hours=STUCK_JOB_HOURS + 1)
         )
     result = worker.run_schedule_pass(store, now=now)
     assert (result.ok, result.failed) == ((0, 1) if blocks else (1, 0))
@@ -386,7 +387,9 @@ def test_a_late_backfill_mint_does_not_bring_skipped_ticks_due(
     (11:00 and 12:00 skipped behind it) and settled. The old pass's last tick
     was the 12:05 spawn, so nothing is due before 13:00; the stamp 10:00 would
     bring 11:00 and 12:00 due again."""
-    now, tick = _now()
+    tick = datetime(2026, 6, 14, 12, 0, tzinfo=UTC)
+    minted_at = tick + timedelta(minutes=5)
+    now = tick + timedelta(minutes=10)
     rec = content.put(
         "todo",
         title="backfill",
@@ -400,7 +403,8 @@ def test_a_late_backfill_mint_does_not_bring_skipped_ticks_due(
         data={"spawned_for_tick": _stamp(tick - timedelta(hours=2))},
         tags=["STATUS:done"],
     )
-    assert core_schedule.last_fired(content, rec.id) == late.created_at
+    seed_created_at(content_db, late.id, minted_at)
+    assert core_schedule.last_fired(content, rec.id) == minted_at
     result = worker.run_schedule_pass(store, now=now)
     assert (result.ok, result.failed) == (0, 0)
     assert [row.id for row in _children(content, rec.id)] == [late.id]
@@ -412,7 +416,7 @@ def test_the_last_mint_is_found_behind_a_hundred_ordinary_children(
     """Review repro: a daily tick minted a day ago, then more than a page of
     ordinary children. The last tick must still be that mint, or the daily
     tick three hours ago falls outside the one-hour first-fire window."""
-    now, _ = _now()
+    now = datetime(2026, 6, 14, 12, 30, tzinfo=UTC)
     due = now - timedelta(hours=3)
     rec = content.put(
         "todo",
@@ -427,7 +431,7 @@ def test_the_last_mint_is_found_behind_a_hundred_ordinary_children(
         data={"spawned_for_tick": _stamp(due - timedelta(days=1))},
         tags=["STATUS:done"],
     )
-    seed_age(content_db, record=minted.id, by=timedelta(days=1))
+    seed_created_at(content_db, minted.id, now - timedelta(days=1))
     for index in range(core_schedule._LAST_TICK_PAGE * 2 + 1):
         content.put("todo", title=f"note {index}", parent=rec.id, tags=["STATUS:done"])
     result = worker.run_schedule_pass(store, now=now)
@@ -575,8 +579,8 @@ def test_a_copied_tick_whose_child_failed_tag_was_cut_does_not_hold_the_next(
     child-failed:<job>, a failed run and an open follow-up todo let the next
     tick mint. The copy cut the tag; migration 0005 puts the plain
     child-failed back, so the guard reads as before."""
-    now = datetime.now(UTC)
-    tick = now.replace(minute=now.minute - now.minute % 10, second=0, microsecond=0)
+    tick = datetime(2026, 6, 14, 12, 10, tzinfo=UTC)
+    now = tick + timedelta(minutes=5)
     rec = content.put(
         "todo",
         title="every ten minutes",
@@ -590,7 +594,7 @@ def test_a_copied_tick_whose_child_failed_tag_was_cut_does_not_hold_the_next(
         data={"spawned_for_tick": _stamp(tick - timedelta(minutes=10))},
         tags=["STATUS:open"],
     )
-    seed_age(content_db, record=previous.id, by=now - tick + timedelta(minutes=1))
+    seed_created_at(content_db, previous.id, tick - timedelta(minutes=1))
     _run(content_db, previous.id, "failed")
     content.put("todo", title="follow-up", parent=previous.id, tags=["STATUS:open"])
     seed_copied(

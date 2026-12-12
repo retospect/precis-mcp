@@ -565,15 +565,16 @@ def _set_last_tick(store: Store, ref_id: int, when: datetime) -> None:
 
 def test_schedule_pass_spawns_one_child(handler: TodoHandler, store: Store) -> None:
     # Daily at 00:00, no backfill, last tick 25h ago → mints today's.
+    now = datetime(2026, 6, 14, 12, 30, tzinfo=UTC)
     resp = handler.put(
         text="Daily",
         meta={"schedule": {"cron": "0 0 * * *"}},
     )
     rid = _id_of(resp.body)
-    yesterday_tick = datetime.now(UTC) - timedelta(hours=25)
+    yesterday_tick = now - timedelta(hours=25)
     _set_last_tick(store, rid, yesterday_tick)
 
-    result = run_schedule_pass(store, limit=50)
+    result = run_schedule_pass(store, limit=50, now=now)
     assert result.claimed >= 1
     assert result.ok >= 1
 
@@ -593,15 +594,16 @@ def test_schedule_pass_spawns_one_child(handler: TodoHandler, store: Store) -> N
 def test_schedule_pass_is_idempotent_same_minute(
     handler: TodoHandler, store: Store
 ) -> None:
+    now = datetime(2026, 6, 14, 12, 30, tzinfo=UTC)
     resp = handler.put(
         text="Daily",
         meta={"schedule": {"cron": "0 0 * * *"}},
     )
     rid = _id_of(resp.body)
-    yesterday_tick = datetime.now(UTC) - timedelta(hours=25)
+    yesterday_tick = now - timedelta(hours=25)
     _set_last_tick(store, rid, yesterday_tick)
-    run_schedule_pass(store, limit=50)
-    run_schedule_pass(store, limit=50)
+    run_schedule_pass(store, limit=50, now=now)
+    run_schedule_pass(store, limit=50, now=now)
     with store.pool.connection() as conn:
         rows = conn.execute(
             "SELECT count(*) FROM refs WHERE parent_id = %s AND retired_at IS NULL",
@@ -614,6 +616,7 @@ def test_schedule_pass_is_idempotent_same_minute(
 def test_schedule_pass_skips_when_previous_still_open(
     handler: TodoHandler, store: Store
 ) -> None:
+    now = datetime(2026, 6, 14, 12, 30, tzinfo=UTC)
     resp = handler.put(
         text="Hourly",
         meta={"schedule": {"cron": "0 * * * *", "backfill_missed": True}},
@@ -622,9 +625,9 @@ def test_schedule_pass_skips_when_previous_still_open(
     # Two hours back so two ticks are due if backfill kicks in. The
     # first tick mints; the second tick observes the first still open
     # and skips.
-    two_hours_back = datetime.now(UTC) - timedelta(hours=2, minutes=5)
+    two_hours_back = now - timedelta(hours=2, minutes=5)
     _set_last_tick(store, rid, two_hours_back)
-    result = run_schedule_pass(store, limit=50)
+    result = run_schedule_pass(store, limit=50, now=now)
     assert result.ok == 1
     assert result.failed >= 1  # the second tick was skipped
 
@@ -641,6 +644,7 @@ def test_schedule_pass_failed_previous_tick_does_not_wedge(
     tick — silently freezing the whole recurring. A failed tick is
     terminal-for-scheduling, so the next tick must still fire.
     """
+    now = datetime(2026, 6, 14, 12, 30, tzinfo=UTC)
     resp = handler.put(
         text="Hourly",
         meta={"schedule": {"cron": "0 * * * *"}},
@@ -650,7 +654,7 @@ def test_schedule_pass_failed_previous_tick_does_not_wedge(
     # Hand-build a *previous* spawned tick that failed: STATUS:open +
     # a ``child-failed:*`` bubble, with an old ``spawned_for_tick`` stamp
     # so it can't collide with the tick this pass will mint.
-    old_stamp = (datetime.now(UTC) - timedelta(hours=3)).isoformat(timespec="minutes")
+    old_stamp = (now - timedelta(hours=3)).isoformat(timespec="minutes")
     child = store.insert_ref(
         kind="todo",
         slug=None,
@@ -664,8 +668,8 @@ def test_schedule_pass_failed_previous_tick_does_not_wedge(
 
     # Make one tick due and run: it must mint despite the failed-but-open
     # previous child (which used to wedge the recurring forever).
-    _set_last_tick(store, rid, datetime.now(UTC) - timedelta(hours=1, minutes=5))
-    result = run_schedule_pass(store, limit=50)
+    _set_last_tick(store, rid, now - timedelta(hours=1, minutes=5))
+    result = run_schedule_pass(store, limit=50, now=now)
     assert result.ok == 1, "failed previous tick should not block the next one"
     with store.pool.connection() as conn:
         row = conn.execute(
@@ -685,6 +689,7 @@ def test_schedule_pass_copies_params_verbatim_onto_child(
     the seam a fenced tick's ``params.envelope`` (td573740) relies on:
     a scout recurring declares its box once on the root and every tick
     it mints carries the pin."""
+    now = datetime(2026, 6, 14, 12, 30, tzinfo=UTC)
     params = {
         "model": "haiku",
         "envelope": "scout",
@@ -695,9 +700,9 @@ def test_schedule_pass_copies_params_verbatim_onto_child(
         meta={"schedule": {"cron": "0 * * * *"}, "params": params},
     )
     rid = _id_of(resp.body)
-    _set_last_tick(store, rid, datetime.now(UTC) - timedelta(hours=1, minutes=5))
+    _set_last_tick(store, rid, now - timedelta(hours=1, minutes=5))
 
-    result = run_schedule_pass(store, limit=50)
+    result = run_schedule_pass(store, limit=50, now=now)
     assert result.ok == 1
 
     with store.pool.connection() as conn:
@@ -711,12 +716,22 @@ def test_schedule_pass_copies_params_verbatim_onto_child(
 
 
 def _spawn_open_child(
-    store: Store, rid: int, *, status: str, created_at: datetime
+    store: Store,
+    rid: int,
+    *,
+    status: str,
+    created_at: datetime | None = None,
+    stamp: str | None = None,
 ) -> int:
     """Hand-mint a spawned tick-child under ``rid`` with a given STATUS and
-    ``created_at`` (mint time), for :func:`_has_open_previous_tick_conn`
-    unit tests. Returns the child's ref id."""
-    stamp = created_at.isoformat(timespec="minutes")
+    optional ``created_at`` (mint time) / ``stamp`` (``spawned_for_tick``),
+    for :func:`_has_open_previous_tick_conn` and pass tests. Leaving
+    ``created_at`` unset keeps the DB's ``now()`` so the SQL ``stuck_hours``
+    guard still treats the child as recent under a fixed schedule clock.
+    Returns the child's ref id."""
+    if stamp is None:
+        assert created_at is not None, "pass created_at or stamp"
+        stamp = created_at.isoformat(timespec="minutes")
     child = store.insert_ref(
         kind="todo",
         slug=None,
@@ -726,12 +741,13 @@ def _spawn_open_child(
         prio=2,
     )
     store.add_tag(child.id, Tag.closed("STATUS", status), set_by="system")
-    with store.pool.connection() as conn:
-        conn.execute(
-            "UPDATE refs SET created_at = %s WHERE ref_id = %s",
-            (created_at, child.id),
-        )
-        conn.commit()
+    if created_at is not None:
+        with store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE refs SET created_at = %s WHERE ref_id = %s",
+                (created_at, child.id),
+            )
+            conn.commit()
     return child.id
 
 
@@ -949,6 +965,7 @@ def test_schedule_pass_succeeded_job_on_open_tick_does_not_wedge(
     whose todo still reads ``STATUS:open`` (the auto_check flip hasn't
     landed) must not skip the next tick — the collision guard keys on
     the job's terminal state, not the lagging todo tag."""
+    now = datetime(2026, 6, 14, 12, 25, tzinfo=UTC)
     resp = handler.put(
         text="Every-10-min poll",
         meta={"schedule": {"cron": "*/10 * * * *"}},
@@ -957,13 +974,13 @@ def test_schedule_pass_succeeded_job_on_open_tick_does_not_wedge(
 
     # The prior tick: spawned recently, still STATUS:open, and its
     # dispatched job already succeeded — the exact wedge shape.
-    old_created = datetime.now(UTC) - timedelta(minutes=15)
-    old_stamp = old_created.isoformat(timespec="minutes")
-    child_id = _spawn_open_child(store, rid, status="open", created_at=old_created)
+    old_tick = now - timedelta(minutes=15)
+    old_stamp = old_tick.isoformat(timespec="minutes")
+    child_id = _spawn_open_child(store, rid, status="open", stamp=old_stamp)
     _mint_job_under_child(store, child_id, status="succeeded")
 
-    _set_last_tick(store, rid, old_created)
-    result = run_schedule_pass(store, limit=50)
+    _set_last_tick(store, rid, old_tick)
+    result = run_schedule_pass(store, limit=50, now=now)
     assert result.ok == 1, "a settled prior tick must not block the next one"
     with store.pool.connection() as conn:
         row = conn.execute(
@@ -982,19 +999,20 @@ def test_schedule_pass_cancelled_job_on_open_tick_still_skips(
     still in flight — dispatch re-mints the owed work under the same
     still-open todo — so the pass must skip rather than run a fresh tick
     alongside the old tick's retry."""
+    now = datetime(2026, 6, 14, 12, 25, tzinfo=UTC)
     resp = handler.put(
         text="Every-10-min poll",
         meta={"schedule": {"cron": "*/10 * * * *"}},
     )
     rid = _id_of(resp.body)
 
-    old_created = datetime.now(UTC) - timedelta(minutes=15)
-    old_stamp = old_created.isoformat(timespec="minutes")
-    child_id = _spawn_open_child(store, rid, status="open", created_at=old_created)
+    old_tick = now - timedelta(minutes=15)
+    old_stamp = old_tick.isoformat(timespec="minutes")
+    child_id = _spawn_open_child(store, rid, status="open", stamp=old_stamp)
     _mint_job_under_child(store, child_id, status="cancelled")
 
-    _set_last_tick(store, rid, old_created)
-    result = run_schedule_pass(store, limit=50)
+    _set_last_tick(store, rid, old_tick)
+    result = run_schedule_pass(store, limit=50, now=now)
     assert result.ok == 0, "a cancelled-job tick is still in flight — no new tick"
     assert result.failed >= 1, "the due tick should have been skipped"
     with store.pool.connection() as conn:
@@ -1025,17 +1043,20 @@ def test_schedule_pass_closes_settled_tick_when_minting_successor(
     on the pass that mints its successor — the auto_check flip is a
     sampled sweep that can lag for hours, leaving every tick instance
     open (6/h on release_poll)."""
+    now = datetime(2026, 6, 14, 12, 25, tzinfo=UTC)
     resp = handler.put(
         text="Every-10-min poll",
         meta={"schedule": {"cron": "*/10 * * * *"}},
     )
     rid = _id_of(resp.body)
-    old_created = datetime.now(UTC) - timedelta(minutes=15)
-    child_id = _spawn_open_child(store, rid, status="open", created_at=old_created)
+    old_tick = now - timedelta(minutes=15)
+    child_id = _spawn_open_child(
+        store, rid, status="open", stamp=old_tick.isoformat(timespec="minutes")
+    )
     _mint_job_under_child(store, child_id, status="succeeded")
 
-    _set_last_tick(store, rid, old_created)
-    result = run_schedule_pass(store, limit=50)
+    _set_last_tick(store, rid, old_tick)
+    result = run_schedule_pass(store, limit=50, now=now)
     assert result.ok == 1, "a settled prior tick must not block the next one"
     assert _status_of(store, child_id) == "done"
     assert result.extra["ticks_closed"] >= 1
@@ -1054,27 +1075,23 @@ def test_schedule_pass_failed_job_tick_closes_wont_do(
 ) -> None:
     """gr601246: a tick whose job *failed* (``child-failed`` bubble and
     all) closes ``won't-do``, not ``done``."""
+    now = datetime(2026, 6, 14, 12, 25, tzinfo=UTC)
     resp = handler.put(
         text="Every-10-min poll",
         meta={"schedule": {"cron": "*/10 * * * *"}},
     )
     rid = _id_of(resp.body)
-    old_created = datetime.now(UTC) - timedelta(minutes=15)
-    child_id = _spawn_open_child(store, rid, status="open", created_at=old_created)
+    old_tick = now - timedelta(minutes=15)
+    child_id = _spawn_open_child(
+        store, rid, status="open", stamp=old_tick.isoformat(timespec="minutes")
+    )
     _mint_job_under_child(store, child_id, status="failed")
     store.add_tag(child_id, Tag.open("child-failed:999"), set_by="system")
 
-    _set_last_tick(store, rid, old_created)
-    result = run_schedule_pass(store, limit=50)
+    _set_last_tick(store, rid, old_tick)
+    result = run_schedule_pass(store, limit=50, now=now)
     assert result.ok == 1, "a failed tick is terminal-for-scheduling — next tick mints"
     assert _status_of(store, child_id) == "won't-do"
-
-
-def _daily_cron_far_from_now() -> str:
-    """A daily cron whose boundary is ~12h from now, so "last tick
-    minutes ago" is never straddled by a due tick (``0 0 * * *`` is
-    due for a minutes-old last tick when the run crosses midnight UTC)."""
-    return f"0 {(datetime.now(UTC).hour + 12) % 24} * * *"
 
 
 def test_schedule_pass_settled_tick_closes_even_without_due_tick(
@@ -1083,18 +1100,19 @@ def test_schedule_pass_settled_tick_closes_even_without_due_tick(
     """The per-recurring close runs on every claim, not only when a
     tick is due: a settled instance must not wait for the next
     cadence boundary to leave the open queue."""
+    now = datetime(2026, 6, 14, 12, 30, tzinfo=UTC)
     resp = handler.put(
         text="Daily",
-        meta={"schedule": {"cron": _daily_cron_far_from_now()}},
+        meta={"schedule": {"cron": "0 0 * * *"}},
     )
     rid = _id_of(resp.body)
-    old_created = datetime.now(UTC) - timedelta(hours=3)
-    child_id = _spawn_open_child(store, rid, status="open", created_at=old_created)
+    old_stamp = (now - timedelta(hours=3)).isoformat(timespec="minutes")
+    child_id = _spawn_open_child(store, rid, status="open", stamp=old_stamp)
     _mint_job_under_child(store, child_id, status="succeeded")
 
     # Last spawn was minutes ago — nothing is due this pass.
-    _set_last_tick(store, rid, datetime.now(UTC) - timedelta(minutes=5))
-    result = run_schedule_pass(store, limit=50)
+    _set_last_tick(store, rid, now - timedelta(minutes=5))
+    result = run_schedule_pass(store, limit=50, now=now)
     assert result.ok == 0, "no tick is due yet"
     assert _status_of(store, child_id) == "done"
 
@@ -1105,17 +1123,20 @@ def test_schedule_pass_running_job_tick_stays_open(
     """A tick whose job is still running is genuinely in flight: it
     stays ``STATUS:open`` and still blocks the next tick — only a
     *terminal* job settles the instance."""
+    now = datetime(2026, 6, 14, 12, 12, tzinfo=UTC)
     resp = handler.put(
         text="Every-10-min poll",
         meta={"schedule": {"cron": "*/10 * * * *"}},
     )
     rid = _id_of(resp.body)
-    recent_created = datetime.now(UTC) - timedelta(minutes=5)
-    child_id = _spawn_open_child(store, rid, status="open", created_at=recent_created)
+    recent_tick = now - timedelta(minutes=5)
+    child_id = _spawn_open_child(
+        store, rid, status="open", stamp=recent_tick.isoformat(timespec="minutes")
+    )
     _mint_job_under_child(store, child_id, status="running")
 
-    _set_last_tick(store, rid, recent_created)
-    result = run_schedule_pass(store, limit=50)
+    _set_last_tick(store, rid, recent_tick)
+    result = run_schedule_pass(store, limit=50, now=now)
     assert result.ok == 0, "an in-flight tick still blocks the next tick"
     assert _status_of(store, child_id) == "open"
 
@@ -1126,17 +1147,20 @@ def test_schedule_pass_cancelled_job_tick_stays_open(
     """A ``cancelled`` job is owed work (dispatch re-mints under the
     same tick), not a settlement — the close must not retire the tick
     out from under the pending re-mint."""
+    now = datetime(2026, 6, 14, 12, 12, tzinfo=UTC)
     resp = handler.put(
         text="Every-10-min poll",
         meta={"schedule": {"cron": "*/10 * * * *"}},
     )
     rid = _id_of(resp.body)
-    recent_created = datetime.now(UTC) - timedelta(minutes=5)
-    child_id = _spawn_open_child(store, rid, status="open", created_at=recent_created)
+    recent_tick = now - timedelta(minutes=5)
+    child_id = _spawn_open_child(
+        store, rid, status="open", stamp=recent_tick.isoformat(timespec="minutes")
+    )
     _mint_job_under_child(store, child_id, status="cancelled")
 
-    _set_last_tick(store, rid, recent_created)
-    run_schedule_pass(store, limit=50)
+    _set_last_tick(store, rid, recent_tick)
+    run_schedule_pass(store, limit=50, now=now)
     assert _status_of(store, child_id) == "open"
 
 
@@ -1146,17 +1170,21 @@ def test_schedule_pass_jobless_tick_stays_open(
     """A spawned tick with no job under it has work that was never
     dispatched (plain agentic tick, or dispatch pending) — nothing is
     terminal, so hygiene must not close it."""
+    now = datetime(2026, 6, 14, 12, 30, tzinfo=UTC)
     resp = handler.put(
         text="Daily",
-        meta={"schedule": {"cron": _daily_cron_far_from_now()}},
+        meta={"schedule": {"cron": "0 0 * * *"}},
     )
     rid = _id_of(resp.body)
     child_id = _spawn_open_child(
-        store, rid, status="open", created_at=datetime.now(UTC) - timedelta(hours=3)
+        store,
+        rid,
+        status="open",
+        stamp=(now - timedelta(hours=3)).isoformat(timespec="minutes"),
     )
 
-    _set_last_tick(store, rid, datetime.now(UTC) - timedelta(minutes=5))
-    result = run_schedule_pass(store, limit=50)
+    _set_last_tick(store, rid, now - timedelta(minutes=5))
+    result = run_schedule_pass(store, limit=50, now=now)
     assert result.ok == 0
     assert _status_of(store, child_id) == "open"
     assert result.extra["ticks_closed"] == 0
@@ -1169,16 +1197,17 @@ def test_sweep_closes_settled_instance_under_paused_recurring(
     recurrings, so a paused recurring's settled instance — older than
     one cadence — is closed by the global sweep; a settled instance
     *younger* than one cadence is left for a later pass."""
+    now = datetime(2026, 6, 14, 12, 30, tzinfo=UTC)
     resp = handler.put(
         text="Every-10-min poll",
         meta={"schedule": {"cron": "*/10 * * * *"}},
     )
     rid = _id_of(resp.body)
     stale_id = _spawn_open_child(
-        store, rid, status="open", created_at=datetime.now(UTC) - timedelta(hours=1)
+        store, rid, status="open", created_at=now - timedelta(hours=1)
     )
     fresh_id = _spawn_open_child(
-        store, rid, status="open", created_at=datetime.now(UTC) - timedelta(minutes=5)
+        store, rid, status="open", created_at=now - timedelta(minutes=5)
     )
     _mint_job_under_child(store, stale_id, status="succeeded")
     _mint_job_under_child(store, fresh_id, status="succeeded")
@@ -1189,7 +1218,7 @@ def test_sweep_closes_settled_instance_under_paused_recurring(
         replace_prefix=True,
     )
 
-    result = run_schedule_pass(store, limit=50)
+    result = run_schedule_pass(store, limit=50, now=now)
     assert _status_of(store, stale_id) == "done", (
         "settled instance older than one cadence closes under a paused recurring"
     )
@@ -1207,6 +1236,7 @@ def test_sweep_pages_past_unclosable_instances(
     a yearly cadence ``tick_gap_before`` can't resolve inside its bound
     — re-headed every pass and starved the eligible instance behind
     them. The keyset scan must advance past skipped rows."""
+    now = datetime(2026, 6, 14, 12, 30, tzinfo=UTC)
     monkeypatch.setattr("precis.workers.schedule.worker._SWEEP_LIMIT", 3)
     resp = handler.put(
         text="Yearly",
@@ -1218,7 +1248,7 @@ def test_sweep_pages_past_unclosable_instances(
             store,
             yearly_id,
             status="open",
-            created_at=datetime.now(UTC) - timedelta(hours=2),
+            created_at=now - timedelta(hours=2),
         )
         for _ in range(3)
     ]
@@ -1234,11 +1264,11 @@ def test_sweep_pages_past_unclosable_instances(
         store,
         rid,
         status="open",
-        created_at=datetime.now(UTC) - timedelta(hours=1),
+        created_at=now - timedelta(hours=1),
     )
     _mint_job_under_child(store, eligible_id, status="succeeded")
 
-    closed = sweep_settled_tick_instances(store, now=datetime.now(UTC))
+    closed = sweep_settled_tick_instances(store, now=now)
     assert closed == 1, (
         "the eligible instance behind a full page of unclosable rows must still close"
     )
@@ -1275,12 +1305,13 @@ def test_schedule_pass_row_lock_serialises_concurrent_workers(
     clean ``claimed=0`` for that ref. When the holder commits and
     the pass runs again, the spawn happens.
     """
+    now = datetime(2026, 6, 14, 12, 30, tzinfo=UTC)
     resp = handler.put(
         text="Locked-once",
         meta={"schedule": {"cron": "0 * * * *"}},
     )
     rid = _id_of(resp.body)
-    _set_last_tick(store, rid, datetime.now(UTC) - timedelta(hours=2))
+    _set_last_tick(store, rid, now - timedelta(hours=2))
 
     # Open a second connection from the pool, BEGIN, take the row
     # lock — same SQL the worker uses. Don't commit yet.
@@ -1295,7 +1326,7 @@ def test_schedule_pass_row_lock_serialises_concurrent_workers(
 
         # While the lock is held, run a full pass — it should see
         # zero claimed refs (SKIP LOCKED bypasses the held row).
-        result = run_schedule_pass(store, limit=50)
+        result = run_schedule_pass(store, limit=50, now=now)
         assert result.claimed == 0
         assert result.ok == 0
 
@@ -1313,7 +1344,7 @@ def test_schedule_pass_row_lock_serialises_concurrent_workers(
         store.pool.putconn(holder)
 
     # Now the next pass takes the lock and spawns.
-    result2 = run_schedule_pass(store, limit=50)
+    result2 = run_schedule_pass(store, limit=50, now=now)
     assert result2.claimed == 1
     assert result2.ok == 1
 
@@ -1321,12 +1352,13 @@ def test_schedule_pass_row_lock_serialises_concurrent_workers(
 def test_schedule_pass_skips_paused_recurring(
     handler: TodoHandler, store: Store
 ) -> None:
+    now = datetime(2026, 6, 14, 12, 30, tzinfo=UTC)
     resp = handler.put(
         text="Paused",
         meta={"schedule": {"cron": "0 * * * *"}},
     )
     rid = _id_of(resp.body)
-    _set_last_tick(store, rid, datetime.now(UTC) - timedelta(hours=2))
+    _set_last_tick(store, rid, now - timedelta(hours=2))
     # Pause the recurring directly. The fixture runs as owner, so
     # ``handler.tag`` would work, but going via the store keeps the
     # test focused on the spawner's behaviour. ``replace_prefix=True``
@@ -1338,7 +1370,7 @@ def test_schedule_pass_skips_paused_recurring(
         set_by="agent",
         replace_prefix=True,
     )
-    result = run_schedule_pass(store, limit=50)
+    result = run_schedule_pass(store, limit=50, now=now)
     with store.pool.connection() as conn:
         rows = conn.execute(
             "SELECT count(*) FROM refs WHERE parent_id = %s AND retired_at IS NULL",
@@ -1428,6 +1460,7 @@ def test_schedule_pass_delivers_instead_of_spawning(
     """A recurring tick with ``meta.deliver`` set fires the push notify and
     stamps a ``schedule:deliver`` event — no subtask is minted into the
     queue (unlike the plain queue-mode path)."""
+    now = datetime(2026, 6, 14, 12, 30, tzinfo=UTC)
     resp = handler.put(
         text="check the api monitor",
         meta={
@@ -1436,10 +1469,10 @@ def test_schedule_pass_delivers_instead_of_spawning(
         },
     )
     rid = _id_of(resp.body)
-    yesterday_tick = datetime.now(UTC) - timedelta(hours=25)
+    yesterday_tick = now - timedelta(hours=25)
     _set_last_tick(store, rid, yesterday_tick)
 
-    result = run_schedule_pass(store, limit=50)
+    result = run_schedule_pass(store, limit=50, now=now)
     assert result.ok >= 1
 
     with store.pool.connection() as conn:
@@ -1461,6 +1494,7 @@ def test_schedule_pass_delivers_instead_of_spawning(
 def test_schedule_pass_deliver_tick_is_idempotent_same_minute(
     handler: TodoHandler, store: Store
 ) -> None:
+    now = datetime(2026, 6, 14, 12, 30, tzinfo=UTC)
     resp = handler.put(
         text="check the api monitor",
         meta={
@@ -1469,9 +1503,9 @@ def test_schedule_pass_deliver_tick_is_idempotent_same_minute(
         },
     )
     rid = _id_of(resp.body)
-    _set_last_tick(store, rid, datetime.now(UTC) - timedelta(hours=25))
-    run_schedule_pass(store, limit=50)
-    run_schedule_pass(store, limit=50)
+    _set_last_tick(store, rid, now - timedelta(hours=25))
+    run_schedule_pass(store, limit=50, now=now)
+    run_schedule_pass(store, limit=50, now=now)
     with store.pool.connection() as conn:
         n_row = conn.execute(
             "SELECT count(*) FROM ref_events WHERE ref_id = %s "
