@@ -97,6 +97,31 @@ def test_the_list_covers_factorys_pattern() -> None:
         assert land_slice.boundary_hits([path]) == [path], path
 
 
+def test_the_host_loaded_gate_rule_is_a_boundary_change() -> None:
+    """scripts/ship-wait executes ci_gate.py on the host as part of the land
+    decision, so a change to it is boundary code (and only that exact path)."""
+    path = "src/precis/plans/ci_gate.py"
+    assert land_slice.boundary_hits([path]) == [path]
+    assert land_slice.boundary_hits(["src/precis/plans/ci_gate.pyx"]) == []
+    assert land_slice.boundary_hits(["x/src/precis/plans/ci_gate.py"]) == []
+
+
+def test_tracked_bytecode_is_a_boundary_change() -> None:
+    """A planted .pyc can run instead of pinned source, and a tracked file
+    under an ignored __pycache__ passes the pristine check: any bytecode path
+    is boundary, a plain .py beside it is not."""
+    bytecode = [
+        "src/precis/plans/__pycache__/ci_gate.cpython-313.pyc",
+        "scripts/x.pyo",
+        "a/__pycache__/b",
+        "__pycache__/c.txt",
+    ]
+    for path in bytecode:
+        assert land_slice.boundary_hits([path]) == [path], path
+    for path in ("src/precis/plans/other.py", "docs/pycache.md", "a/my__pycache__x"):
+        assert land_slice.boundary_hits([path]) == [], path
+
+
 def _host_side_files(script: Path) -> set[str]:
     """Repo files ``script`` sources or runs on the host, from its text:
     ``source``/``.`` of a ``${…}/path``, and ``python3``/``bash`` of a

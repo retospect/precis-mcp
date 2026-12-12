@@ -1,22 +1,14 @@
 """``remote_gate_wait`` waits on the deciding-set verdict (gr581652).
 
 Each tick the poll loop asks ``scripts/ship-wait --once`` for the run's
-verdict: GREEN the moment the deciding jobs — plan, lint, failed-first,
-the test-linux/test-docs shards and gate-fast — settle green, even while
-a continue-on-error soak leg still runs or records a failure; RED the
-moment one of them fails; a cancelled run gets a bounded in-place rerun
-before the gate gives up. Whole-run ``status,conclusion`` never decided
-any of that — an in-progress run with a green deciding set is GREEN.
+verdict. A non-skipped soak shard can prove the gate-fast matrix has
+finished. Without this evidence a live run stays pending unless a
+blocking job fails. Cancellation retries the same run in place.
 
 The function is cut out of the real ``scripts/ship`` and run under bash
 with a stubbed ``gh`` on PATH and a ``scripts/ship-wait`` shim in the
 scratch repo that execs the real helper under this python — no network,
 no GitHub.
-
-The ``scripts/ship`` half itself lands on a harness-authorized lane, so
-this module skips while the extracted function still polls whole-run
-``status,conclusion`` — the coverage activates with that land rather
-than racing or ossifying the poll it replaces.
 """
 
 from __future__ import annotations
@@ -41,16 +33,9 @@ def _remote_gate_function() -> str:
     return match.group(0)
 
 
-pytestmark = [
-    pytest.mark.skipif(
-        sys.platform == "win32", reason="the shipped bash script is POSIX-only"
-    ),
-    pytest.mark.skipif(
-        "scripts/ship-wait" not in _remote_gate_function(),
-        reason="remote_gate_wait does not call scripts/ship-wait yet — "
-        "the scripts/ship half lands on a harness-authorized lane",
-    ),
-]
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="the shipped bash script is POSIX-only"
+)
 
 
 def _git(cwd: Path, *args: str) -> None:
@@ -142,11 +127,16 @@ def _run_view(status: str, conclusion: str | None, jobs: list[dict]) -> dict:
 
 
 def _gate(
-    tmp_path: Path, before: dict, after: dict | None = None
+    tmp_path: Path,
+    before: dict,
+    after: dict | None = None,
+    *,
+    next_poll: dict | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], int]:
     """Run ``remote_gate_wait`` against the stubbed run. ``before`` is the
     ``gh run view`` JSON until a rerun lands; ``after`` (when given) is
-    served from the first rerun on."""
+    served from the first rerun on. A pending poll advances to
+    ``next_poll`` on the same run."""
     repo = _repo(tmp_path)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -165,11 +155,16 @@ def _gate(
     if after is not None:
         (tmp_path / "run-after.json").write_text(json.dumps(after), encoding="utf-8")
         env["GH_RUN_AFTER"] = str(tmp_path / "run-after.json")
+    if next_poll is not None:
+        snapshot = tmp_path / "next-poll.json"
+        snapshot.write_text(json.dumps(next_poll), encoding="utf-8")
+        env["GH_NEXT_POLL"] = str(snapshot)
     shell = (
         "set -euo pipefail\n"
         "BRANCH=test\n"
         'say() { printf "%s\\n" "$*"; }\n'
-        "sleep() { :; }\n"
+        'sleep() { if [[ $1 == 60 && -n "${GH_NEXT_POLL:-}" ]]; then '
+        'mv "$GH_NEXT_POLL" "$GH_RUN"; fi; }\n'
         "_remote_gate_admit() { return 0; }\n"
         'git_network() { git "$@"; }\n' + _remote_gate_function() + "remote_gate_wait\n"
     )
@@ -182,6 +177,8 @@ def _gate(
         encoding="utf-8",
         check=False,
     )
+    if next_poll is not None:
+        assert not snapshot.exists(), "remote_gate_wait returned before its next poll"
     reruns = int(state.read_text(encoding="utf-8")) if state.exists() else 0
     return proc, reruns
 
@@ -236,11 +233,13 @@ def test_deciding_set_green_while_a_soak_leg_still_runs(tmp_path: Path) -> None:
         [
             _job("plan"),
             _job("lint"),
-            _job("test-linux (3.13, 5)"),
-            _job("soak", "in_progress", None),
+            _job("gate-fast (3.13, 1)"),
+            _job("gate-fast (3.13, 2)"),
+            _job("soak (3.13, 1)", "in_progress", None),
         ],
     )
-    proc, _ = _gate(tmp_path, run)
+    before = _run_view("in_progress", None, [_job("plan"), _job("lint")])
+    proc, _ = _gate(tmp_path, before, next_poll=run)
     assert proc.returncode == 0, proc.stderr
     assert "remote gate GREEN" in proc.stdout
 
@@ -253,13 +252,29 @@ def test_a_red_soak_leg_does_not_hold_the_gate(tmp_path: Path) -> None:
         [
             _job("plan"),
             _job("lint"),
-            _job("test-linux (3.13, 5)"),
-            _job("soak", conclusion="failure"),
+            _job("gate-fast (3.13, 1)"),
+            _job("gate-fast (3.13, 2)"),
+            _job("soak (3.13, 1)", conclusion="failure"),
         ],
     )
-    proc, _ = _gate(tmp_path, run)
+    before = _run_view("in_progress", None, run["jobs"][:-1])
+    proc, _ = _gate(tmp_path, before, next_poll=run)
     assert proc.returncode == 0, proc.stderr
     assert "remote gate GREEN" in proc.stdout
+
+
+def test_plan_and_lint_cannot_land_before_a_late_docs_failure(tmp_path: Path) -> None:
+    jobs = [_job("plan"), _job("lint"), _job("failed-first", conclusion="skipped")]
+    before = _run_view("in_progress", None, jobs)
+    failed = _run_view(
+        "completed", "failure", [*jobs, _job("test-docs (1)", conclusion="failure")]
+    )
+    proc, reruns = _gate(tmp_path, before, next_poll=failed)
+    assert proc.returncode != 0
+    assert "remote gate GREEN" not in proc.stdout
+    assert "remote gate RED" in proc.stderr
+    assert "test-docs (1): failure" in proc.stderr
+    assert reruns == 0
 
 
 def test_a_red_deciding_job_fails_the_gate_before_completion(

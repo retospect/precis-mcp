@@ -2557,7 +2557,7 @@ _remote_gate_admit() {
 
 remote_gate_wait() {
     # Bound recovery if another same-ref push repeatedly cancels this run.
-    local sha run_id="" status dispatched=0 recoveries=0 t0 deadline
+    local sha run_id="" verdict dispatched=0 recoveries=0 t0 deadline
     sha="$(git rev-parse HEAD)"
     t0="$(date +%s)"
     deadline=$(( t0 + 60 * ${PRECIS_REMOTE_CI_TIMEOUT_MIN:-150} ))
@@ -2585,11 +2585,11 @@ remote_gate_wait() {
             fi
             echo "check run ${run_id} → $(gh run view "$run_id" --json url --jq .url 2>/dev/null || echo "gh run view ${run_id}")"
         fi
-        status="$(gh run view "$run_id" --json status,conclusion \
-            --jq '.status + " " + (.conclusion // "")' 2>/dev/null || true)"
-        case "$status" in
-            "completed success"*) say "remote gate GREEN (run ${run_id})"; return 0 ;;
-            "completed cancelled"*)
+        verdict=0
+        scripts/ship-wait --once "$run_id" >/dev/null || verdict=$?
+        case "$verdict" in
+            0) say "remote gate GREEN (run ${run_id})"; return 0 ;;
+            3) # cancelled
                 if (( recoveries < 2 )); then
                     say "previous run ${run_id} was cancelled — rerunning check.yml on the same sha"
                     # Rerun in place; pushing or dispatching can cancel a newer per-ref run.
@@ -2604,14 +2604,17 @@ remote_gate_wait() {
                     echo "✖ remote gate stayed cancelled after ${recoveries} rerun attempts (run ${run_id})" >&2
                     return 1
                 fi ;;
-            completed*)
-                echo "✖ remote gate RED: ${status#completed } — failing jobs:" >&2
+            1)
+                echo "✖ remote gate RED (run ${run_id}) — failing jobs:" >&2
                 gh run view "$run_id" --json jobs \
                     --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != null) | "  " + .name + ": " + .conclusion' >&2 2>/dev/null || true
                 echo "  → scripts/ci-failed ${run_id}" >&2
                 _red_carried "$run_id" "$sha" && return 0
                 return 1 ;;
-            *) sleep 60 ;;
+            5) sleep 60 ;; # undecided
+            *)
+                echo "✖ scripts/ship-wait exited ${verdict} for run ${run_id}" >&2
+                return 1 ;;
         esac
     done
 }

@@ -607,6 +607,15 @@ def test_gate_legs_green_is_lint_plus_the_whole_gate_matrix(
     assert cvp.gate_legs_green(jobs) is green
 
 
+@pytest.mark.parametrize("conclusion", ["skipped", "neutral"])
+def test_soakless_run_requires_success_for_green(
+    monkeypatch: pytest.MonkeyPatch, conclusion: str
+) -> None:
+    monkeypatch.setattr(cvp, "fetch_jobs", lambda repo, run_id: _gate_jobs(soak=None))
+    run = _run(41, "completed", conclusion)
+    assert cvp.gate_verdict("o/r", [run], SHA)[0] == "cancelled"
+
+
 def _fake_github_jobs(
     monkeypatch: pytest.MonkeyPatch,
     runs: list[dict[str, Any]],

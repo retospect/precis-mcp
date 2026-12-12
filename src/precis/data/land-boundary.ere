@@ -51,3 +51,6 @@ compose[^/]*\.ya?ml$
 \.pth$
 ^src/precis/data/land-boundary\.ere$
 ^src/precis/data/land-git-config\.txt$
+^src/precis/plans/ci_gate\.py$
+\.py[co]$
+(^|/)__pycache__(/|$)

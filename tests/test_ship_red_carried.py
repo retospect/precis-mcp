@@ -98,6 +98,11 @@ def _gate(
     shim.parent.mkdir(parents=True)
     shim.write_text(_SHIM, encoding="utf-8")
     shim.chmod(0o755)
+    waiter = repo / "scripts" / "ship-wait"
+    waiter.write_text(
+        '#!/bin/sh\n[ "$*" = "--once 123" ] || exit 2\nexit 1\n', encoding="utf-8"
+    )
+    waiter.chmod(0o755)
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "the diff")
     head = _git(repo, "rev-parse", "HEAD")

@@ -22,7 +22,7 @@ The red digest repeats this head check before launching its script.
 
 The newest check.yml run (on the release branch when one is known):
 
-- its blocking legs all green — one ``lint`` and the whole ``gate-fast``
+- its blocking legs all green — ``plan``, ``lint`` and the whole ``gate-fast``
   matrix, read from the run's jobs (:func:`gate_legs_green`) → ``green``
   at once, while the soak still runs and whatever the soak then
   concludes (:func:`gate_verdict`; me580555 made the soak non-blocking,
@@ -32,7 +32,7 @@ The newest check.yml run (on the release branch when one is known):
 - a blocking ``lint``, ``test-linux`` or ``gate-fast`` job concludes
   ``failure`` → ``red`` on the next poll, even while siblings are running
   (gr611301).
-- completed ``success``/``skipped``/``neutral`` → ``green``;
+- completed ``success`` → ``green``;
   ``failure`` → ``red``. The verdict row
   ``{sha, range, verdict, run_id, at}`` goes into ``release.ci_verdicts``
   (:func:`precis.plans.release.record_ci_verdict`, the row
@@ -156,6 +156,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from precis.plans import release as _release
+from precis.plans.ci_gate import OK_CONCLUSIONS as OK_CONCLUSIONS
+from precis.plans.ci_gate import gate_legs_green, is_soak_job, run_succeeded
 from precis.plans.gates import sha_deployed
 from precis.plans.nodes import finish_mint, unwrap_verdict_line
 from precis.principal import worker_comment_meta
@@ -179,7 +181,6 @@ POLL_INTERVAL_LATE = timedelta(minutes=2)
 POLL_FAST_AFTER = timedelta(minutes=8)
 #: The workflow whose run is the release verdict (scripts/release's gate).
 WORKFLOW_FILE = "check.yml"
-OK_CONCLUSIONS = frozenset({"success", "skipped", "neutral"})
 _RUNS_URL = "https://api.github.com/repos/{repo}/actions/runs"
 _SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _TIMEOUT_S = 20.0
@@ -733,7 +734,7 @@ def verdict_of(
     if status != "completed":
         return "pending", run_id, f"run {run_id} is {status or 'unknown'}"
     conclusion = str(run.get("conclusion") or "")
-    if conclusion in OK_CONCLUSIONS:
+    if run_succeeded(run):
         return "green", run_id, f"run {run_id} concluded {conclusion}"
     if conclusion != "failure":
         return (
@@ -752,10 +753,6 @@ def verdict_of(
 # ── the gate legs decide, not the soak (me580555) ─────────────────
 
 _JOBS_URL = "https://api.github.com/repos/{repo}/actions/runs/{run_id}/jobs"
-_GATE_LEG_RE = re.compile(r"gate-fast \((\S+), (\d+)\)")
-_SOAK_LEG_RE = re.compile(r"soak \(\S+, \d+\)")
-#: check.yml's job that turns a red soak into a red run conclusion.
-SOAK_VERDICT_JOB = "verdict-soak"
 
 
 def fetch_jobs(repo: str, run_id: str) -> list[dict[str, Any]] | None:
@@ -782,49 +779,6 @@ def fetch_jobs(repo: str, run_id: str) -> list[dict[str, Any]] | None:
     if not isinstance(jobs, list) or data.get("total_count") != len(jobs):
         return None
     return [j for j in jobs if isinstance(j, dict)]
-
-
-def gate_legs_green(jobs: list[dict[str, Any]]) -> bool:
-    """Whether the run's blocking legs all passed, whatever its soak is
-    doing. True only when every one of these holds:
-
-    - a soak leg exists and was not skipped. check.yml starts the soak
-      only on ``needs.gate-fast.result == 'success'``, so its presence is
-      GitHub's own word that the whole gate-fast matrix passed — a
-      listing read before the matrix expanded has none;
-    - exactly one ``lint`` job, concluded ``success``;
-    - the ``gate-fast (PY, K)`` legs cover 1..N per Python with no gap,
-      each concluded ``success``;
-    - every other job outside the soak (its legs and
-      :data:`SOAK_VERDICT_JOB`) is completed with an OK conclusion.
-
-    The full shape (nightly, harness FULL) has no soak leg and reads
-    ``False``: there the run's own conclusion is the verdict."""
-    named = [(str(j.get("name") or ""), j) for j in jobs]
-    soak = [j for name, j in named if _SOAK_LEG_RE.fullmatch(name)]
-    if not any(str(j.get("conclusion") or "") != "skipped" for j in soak):
-        return False
-    lint = [j for name, j in named if name == "lint"]
-    if len(lint) != 1:
-        return False
-    shards: dict[str, list[int]] = {}
-    for name, j in named:
-        if name == SOAK_VERDICT_JOB or _SOAK_LEG_RE.fullmatch(name):
-            continue
-        if str(j.get("status") or "") != "completed":
-            return False
-        conclusion = str(j.get("conclusion") or "")
-        leg = _GATE_LEG_RE.fullmatch(name)
-        if leg or name == "lint":
-            if conclusion != "success":
-                return False
-        elif conclusion not in OK_CONCLUSIONS:
-            return False
-        if leg:
-            shards.setdefault(leg.group(1), []).append(int(leg.group(2)))
-    return bool(shards) and all(
-        sorted(ks) == list(range(1, len(ks) + 1)) for ks in shards.values()
-    )
 
 
 def gate_verdict(
@@ -875,8 +829,7 @@ def gate_verdict(
             str(job.get("name") or "unnamed job")
             for job in jobs
             if str(job.get("conclusion") or "") in _STOPPED_CONCLUSIONS
-            and job.get("name") != SOAK_VERDICT_JOB
-            and not _SOAK_LEG_RE.fullmatch(str(job.get("name") or ""))
+            and not is_soak_job(str(job.get("name") or ""))
         ]
         if stopped:
             names = ", ".join(stopped)

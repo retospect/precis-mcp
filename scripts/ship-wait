@@ -21,22 +21,14 @@ now, `gh run view --log-failed` in older logs — both are picked up) when there
 is one. Both the caller's epilogue log and ship's own full transcript
 carry these markers.
 
-Run-id mode polls `gh run view <id> --json status,conclusion,jobs` and
-judges the run by its deciding jobs — `plan`, `lint`, `failed-first`,
-the `test-linux*`/`test-docs*` shards and gate-s2's `gate-fast*` (the
-gate programme's verdict set, gr581652): GREEN the moment the deciding
-set settles green even while a non-deciding leg still runs — the
-continue-on-error `soak*` matrix, `soak-verdict`, `test-other`,
-`coverage-db`, `publish` are recorded, never gated on (their outcome is
-`round cut` and ci_watch's input, me580555) — and RED the moment a
-deciding job fails, whatever the soak does. A completed run reports
-CANCELLED on a cancel, GREEN on a settled-green deciding set (a red
-non-deciding job does not hold the gate), else RED — naming the first
-failing job and printing the `scripts/ci-failed` pointer. `--once` asks
-the same question a single time — it is the call a bash wait loop
-(scripts/ship's remote gate) makes per tick so the deciding-set rule
-stays in one place — exiting 5 while the run has no verdict yet
-(transient gh failures read undecided too).
+Run-id mode polls `gh run view <id> --json status,conclusion,jobs`.
+A successful completed run is green. The release worker's shared
+gate_legs_green rule can also prove green while the soak runs or after
+the soak fails. Without that proof the waiter keeps polling a live run.
+Plan, lint, failed-first, test-linux, test-docs and gate-fast failures
+report red immediately. A completed cancellation without a green gate
+reports CANCELLED. `--once` returns the verdict of one poll or exits 5
+while undecided, including on a transient gh failure.
 
 Exit codes: 0 green · 1 red/failed · 3 cancelled · 4 timed out (or the log
 never appeared) · 5 undecided (--once) · 2 bad usage. Knobs: --interval
@@ -55,7 +47,28 @@ import re
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
+from typing import Any
+
+CI_GATE = Path(__file__).resolve().parents[1] / "src/precis/plans/ci_gate.py"
+
+
+def _load_ci_gate() -> Any:
+    """Compile the stdlib-only gate rule from its source bytes: a package
+    import would run precis/__init__ under the host's no-project interpreter,
+    and an import loader would execute a planted __pycache__ .pyc instead of
+    the pinned source. No loader, no cache read or write."""
+    code = compile(CI_GATE.read_bytes(), str(CI_GATE), "exec", dont_inherit=True)
+    mod = types.ModuleType("_ship_wait_ci_gate")
+    mod.__file__ = str(CI_GATE)
+    exec(code, mod.__dict__)
+    return mod
+
+
+_ci_gate = _load_ci_gate()
+gate_legs_green = _ci_gate.gate_legs_green
+run_succeeded = _ci_gate.run_succeeded
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 GREEN, RED, CANCELLED, TIMEOUT, PENDING = 0, 1, 3, 4, 5
@@ -88,9 +101,7 @@ def _first_failure(lines: list[str]) -> str:
 
 
 def _log_pointer(raw: str) -> str:
-    m = re.findall(
-        r"scripts/ci-failed \d+|gh run view \d+ --log-failed", raw
-    )
+    m = re.findall(r"scripts/ci-failed \d+|gh run view \d+ --log-failed", raw)
     return m[-1] if m else ""
 
 
@@ -178,21 +189,11 @@ def _first_failing_job(run_id: str) -> str:
     return "(jobs unavailable)"
 
 
-#: Conclusions a deciding job may settle with while the gate stays green
-#: (scripts/lib/ci_run.py's OK_CONCLUSIONS), and the ones that settle it
-#: red — `cancelled` is neither: it means the run is being torn down, so
-#: the run's own terminal verdict reports it.
-_JOB_OK = ("success", "skipped", "neutral")
 _JOB_RED = ("failure", "timed_out", "action_required", "startup_failure")
 
 
 def _deciding(name: str) -> bool:
-    """A job the gate's verdict is decided by (gr581652): `plan`, `lint`,
-    `failed-first`, the `test-linux`/`test-docs` shards and gate-s2's
-    `gate-fast` leg — the set `last_gated_main_sha`, scripts/round and
-    scripts/release all count. The continue-on-error `soak*` matrix,
-    `soak-verdict`, `test-other`, `coverage-db` and `publish` are
-    recorded, never waited on."""
+    """Jobs whose failure can report red before the run finishes."""
     return name in ("plan", "lint", "failed-first") or name.startswith(
         ("test-linux", "test-docs", "gate-fast")
     )
@@ -208,15 +209,15 @@ def _run_verdict(run_id: str) -> tuple[int, str, str] | None:
         return None
     if not isinstance(run, dict):
         return None
-    deciding = [
-        j
-        for j in (run.get("jobs") or [])
-        if isinstance(j, dict) and _deciding(str(j.get("name") or ""))
-    ]
+    jobs = run.get("jobs")
+    if not isinstance(jobs, list) or not all(isinstance(j, dict) for j in jobs):
+        jobs = []
     bad = [
         j
-        for j in deciding
-        if j.get("status") == "completed" and j.get("conclusion") in _JOB_RED
+        for j in jobs
+        if _deciding(str(j.get("name") or ""))
+        and j.get("status") == "completed"
+        and j.get("conclusion") in _JOB_RED
     ]
     if bad:
         return (
@@ -224,18 +225,13 @@ def _run_verdict(run_id: str) -> tuple[int, str, str] | None:
             f"run {run_id} red",
             f"{bad[0].get('name')}: {bad[0].get('conclusion')}",
         )
-    settled_green = bool(deciding) and all(
-        j.get("status") == "completed" and j.get("conclusion") in _JOB_OK
-        for j in deciding
-    )
-    status = str(run.get("status") or "")
-    conclusion = str(run.get("conclusion") or "")
-    if not status.startswith("completed"):
-        return (GREEN, f"run {run_id} green", "") if settled_green else None
-    if conclusion.startswith("cancelled"):
-        return (CANCELLED, f"run {run_id} cancelled", "cancelled")
-    if settled_green or conclusion.startswith("success"):
+    if run_succeeded(run) or gate_legs_green(jobs):
         return (GREEN, f"run {run_id} green", "")
+    if run.get("status") != "completed":
+        return None
+    conclusion = str(run.get("conclusion") or "")
+    if conclusion == "cancelled":
+        return (CANCELLED, f"run {run_id} cancelled", "cancelled")
     return (
         RED,
         f"run {run_id} {conclusion or 'failed'}",
@@ -275,11 +271,15 @@ def main(argv: list[str] | None = None) -> int:
         if not run_id:
             print("ship-wait: --once needs a run id target", file=sys.stderr)
             return 2
-        v = _run_verdict(run_id)
-        if v is None:
-            return PENDING
-        rc, detail, fail = v
-        return _report(rc, detail, fail, f"scripts/ci-failed {run_id}")
+        try:
+            v = _run_verdict(run_id)
+            if v is None:
+                return PENDING
+            rc, detail, fail = v
+            return _report(rc, detail, fail, f"scripts/ci-failed {run_id}")
+        except Exception as exc:  # exit 1 would read as RED to the caller
+            print(f"ship-wait: error — {type(exc).__name__}: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
     interval = a.interval
     if interval is None:
         env = os.environ.get("PRECIS_SHIP_WAIT_INTERVAL", "")

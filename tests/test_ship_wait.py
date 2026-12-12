@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from precis.workers.job_types import ci_verdict_poll
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "ship-wait"
 
 pytestmark = pytest.mark.skipif(
@@ -92,6 +94,11 @@ def _job(
     name: str, status: str = "completed", conclusion: str | None = "success"
 ) -> dict:
     return {"name": name, "status": status, "conclusion": conclusion}
+
+
+_PLAN_LINT = [_job("plan"), _job("lint")]
+_GATE_FAST = [_job(f"gate-fast (3.13, {shard})") for shard in (1, 2)]
+_SOAK = _job("soak (3.13, 1)", "in_progress", None)
 
 
 def _gh_stub(
@@ -222,18 +229,12 @@ def test_run_id_cancelled_exits_nonzero(tmp_path: Path) -> None:
 
 
 def test_run_id_green_while_soak_still_runs(tmp_path: Path) -> None:
-    """gr581652: the deciding set's green IS the verdict — a still-running
-    continue-on-error `soak` leg never delays it."""
-    env = _gh_stub(
-        tmp_path,
-        "in_progress",
-        run_jobs=[
-            _job("plan"),
-            _job("lint"),
-            _job("test-linux (3.13, 5)"),
-            _job("soak", "in_progress", None),
-        ],
-    )
+    """The soak shard proves the green gate-fast listing is complete."""
+    jobs = [*_PLAN_LINT, *_GATE_FAST]
+    env = _gh_stub(tmp_path, "in_progress", run_jobs=jobs)
+    assert _run(["998877", "--timeout-min", "0"], env=env).returncode == 4
+
+    env = _gh_stub(tmp_path, "in_progress", run_jobs=[*jobs, _SOAK])
     cp = _run(["998877"], env=env)
     assert cp.returncode == 0
     assert "ship-wait: GREEN" in cp.stdout
@@ -257,18 +258,12 @@ def test_run_id_deciding_job_red_despite_running_soak(tmp_path: Path) -> None:
 
 
 def test_run_id_red_soak_does_not_hold_the_gate(tmp_path: Path) -> None:
-    """A failed soak leg is recorded, not gated on (me580555): the
-    deciding set's green still answers GREEN."""
-    env = _gh_stub(
-        tmp_path,
-        "in_progress",
-        run_jobs=[
-            _job("plan"),
-            _job("lint"),
-            _job("test-linux (3.13, 1)"),
-            _job("soak", conclusion="failure"),
-        ],
-    )
+    """A red soak can be ignored once lint and the whole matrix succeeded."""
+    jobs = [_job("plan"), *_GATE_FAST, _job("soak (3.13, 1)", conclusion="failure")]
+    env = _gh_stub(tmp_path, "in_progress", run_jobs=jobs)
+    assert _run(["998877", "--timeout-min", "0"], env=env).returncode == 4
+
+    env = _gh_stub(tmp_path, "in_progress", run_jobs=[*jobs, _job("lint")])
     cp = _run(["998877"], env=env)
     assert cp.returncode == 0
     assert "ship-wait: GREEN" in cp.stdout
@@ -309,20 +304,87 @@ def test_run_id_unsettled_deciding_job_keeps_polling(tmp_path: Path) -> None:
 
 
 def test_once_reports_a_settled_verdict(tmp_path: Path) -> None:
-    """`--once` is one poll of the same deciding-set verdict — the call a
-    bash wait loop (ship's remote gate) makes per tick (gr581652)."""
-    env = _gh_stub(
-        tmp_path,
-        "in_progress",
-        run_jobs=[
-            _job("plan"),
-            _job("lint"),
-            _job("soak", "in_progress", None),
-        ],
-    )
+    """The shell caller gets pending before expansion and green after it."""
+    env = _gh_stub(tmp_path, "in_progress", run_jobs=_PLAN_LINT)
+    assert _run(["998877", "--once"], env=env).returncode == 5
+
+    env = _gh_stub(tmp_path, "in_progress", run_jobs=[*_PLAN_LINT, *_GATE_FAST, _SOAK])
     cp = _run(["998877", "--once"], env=env)
     assert cp.returncode == 0
     assert "ship-wait: GREEN" in cp.stdout
+
+
+def test_once_runs_under_the_host_isolated_interpreter(tmp_path: Path) -> None:
+    """The host has no project interpreter: `python -I -S` sees no site
+    packages and no PYTHON* variables, so the gate rule loads by file path."""
+    env = _gh_stub(tmp_path, "in_progress", run_jobs=[*_PLAN_LINT, *_GATE_FAST, _SOAK])
+    cp = subprocess.run(
+        [sys.executable, "-I", "-S", str(SCRIPT), "998877", "--once"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        check=False,
+        timeout=60,
+    )
+    assert cp.returncode == 0, cp.stderr
+    assert "ship-wait: GREEN" in cp.stdout
+
+
+def test_once_ignores_a_planted_bytecode_cache(tmp_path: Path) -> None:
+    """The gate rule is compiled from source, never loaded through the
+    bytecode cache: an unchecked-hash .pyc that says GREEN must not win."""
+    import py_compile
+    import shutil
+
+    tree = tmp_path / "tree"
+    (tree / "scripts").mkdir(parents=True)
+    plans = tree / "src" / "precis" / "plans"
+    plans.mkdir(parents=True)
+    shutil.copy(SCRIPT, tree / "scripts" / "ship-wait")
+    shutil.copy(SCRIPT.parents[1] / "src/precis/plans/ci_gate.py", plans)
+    evil = tmp_path / "evil.py"
+    evil.write_text(
+        "def run_succeeded(run):\n    return True\n"
+        "def gate_legs_green(jobs):\n    return True\n",
+        encoding="utf-8",
+    )
+    pyc = plans / "__pycache__" / f"ci_gate.{sys.implementation.cache_tag}.pyc"
+    py_compile.compile(
+        str(evil),
+        cfile=str(pyc),
+        doraise=True,
+        invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
+    )
+    before = sorted(p.name for p in (plans / "__pycache__").iterdir())
+    env = _gh_stub(tmp_path, "in_progress", run_jobs=_PLAN_LINT)
+    cp = subprocess.run(
+        [sys.executable, "-I", "-S", str(tree / "scripts" / "ship-wait")]
+        + ["998877", "--once"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        check=False,
+        timeout=60,
+    )
+    assert cp.returncode == 5, (cp.stdout, cp.stderr)
+    assert "GREEN" not in cp.stdout
+    assert sorted(p.name for p in (plans / "__pycache__").iterdir()) == before
+    assert not (tree / "scripts" / "__pycache__").exists()
+
+
+def test_once_unexpected_exception_exits_two_with_reason(tmp_path: Path) -> None:
+    """An uncaught exception would exit 1, which ship reads as RED."""
+    env = _gh_stub(tmp_path, "in_progress")
+    gh = tmp_path / "bin" / "gh"
+    gh.write_text(
+        "#!/usr/bin/env python3\nimport sys\nsys.stdout.buffer.write(b'\\xff\\xfe')\n",
+        encoding="utf-8",
+    )
+    cp = _run(["998877", "--once"], env=env)
+    assert cp.returncode == 2
+    assert "UnicodeDecodeError" in cp.stderr
 
 
 def test_once_exits_pending_while_undecided(tmp_path: Path) -> None:
@@ -333,6 +395,117 @@ def test_once_exits_pending_while_undecided(tmp_path: Path) -> None:
     )
     cp = _run(["998877", "--once"], env=env)
     assert cp.returncode == 5
+
+
+@pytest.mark.parametrize(
+    ("status", "jobs", "expected"),
+    [
+        pytest.param("in_progress", _PLAN_LINT, "pending", id="plan-and-lint-only"),
+        pytest.param(
+            "in_progress", [*_PLAN_LINT, _GATE_FAST[0]], "pending", id="partial-prefix"
+        ),
+        pytest.param(
+            "in_progress",
+            [*_PLAN_LINT, _GATE_FAST[1], _SOAK],
+            "pending",
+            id="shard-gap",
+        ),
+        pytest.param(
+            "in_progress",
+            [*_PLAN_LINT, *_GATE_FAST, _job("soak (3.13, 1)", conclusion="skipped")],
+            "pending",
+            id="skipped-soak",
+        ),
+        pytest.param(
+            "in_progress",
+            [*_PLAN_LINT, _job("test-linux (3.13, 1)")],
+            "pending",
+            id="full-in-progress",
+        ),
+        pytest.param(
+            "completed success",
+            [*_PLAN_LINT, _job("test-docs (1)")],
+            "green",
+            id="soakless-success",
+        ),
+        pytest.param("completed failure", _PLAN_LINT, "red", id="soakless-failure"),
+        pytest.param(
+            "in_progress",
+            [_job("plan"), *_GATE_FAST, _SOAK],
+            "pending",
+            id="missing-lint",
+        ),
+        pytest.param(
+            "in_progress",
+            [_job("plan"), _job("lint", conclusion="skipped"), *_GATE_FAST, _SOAK],
+            "pending",
+            id="skipped-lint",
+        ),
+        pytest.param(
+            "in_progress",
+            [_job("lint"), *_GATE_FAST, _SOAK],
+            "pending",
+            id="missing-plan",
+        ),
+        pytest.param(
+            "in_progress",
+            [_job("plan", conclusion="neutral"), _job("lint"), *_GATE_FAST, _SOAK],
+            "pending",
+            id="neutral-plan",
+        ),
+        pytest.param(
+            "in_progress",
+            [*_PLAN_LINT, _job("gate-fast (3.13, 1)", conclusion="skipped"), _SOAK],
+            "pending",
+            id="skipped-gate-fast",
+        ),
+        pytest.param(
+            "in_progress",
+            [*_PLAN_LINT, *_GATE_FAST, _SOAK, _job("coverage-db", "queued", None)],
+            "pending",
+            id="other-job-pending",
+        ),
+        pytest.param(
+            "in_progress", [*_PLAN_LINT, *_GATE_FAST, _SOAK], "green", id="soak-running"
+        ),
+        pytest.param(
+            "completed failure",
+            [
+                *_PLAN_LINT,
+                *_GATE_FAST,
+                _job("soak (3.13, 1)", conclusion="failure"),
+                _job("verdict-soak", conclusion="failure"),
+            ],
+            "green",
+            id="only-soak-red",
+        ),
+        pytest.param(
+            "completed cancelled",
+            [*_PLAN_LINT, *_GATE_FAST, _job("soak (3.13, 1)", conclusion="cancelled")],
+            "green",
+            id="only-soak-cancelled",
+        ),
+    ],
+)
+def test_ship_wait_and_release_poll_agree(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    jobs: list[dict],
+    expected: str,
+) -> None:
+    env = _gh_stub(tmp_path, status, run_jobs=jobs)
+    waiter = _run(["998877", "--once"], env=env)
+    assert waiter.returncode == {"green": 0, "red": 1, "pending": 5}[expected], (
+        waiter.stderr
+    )
+
+    run = json.loads((tmp_path / "ghstate").read_text(encoding="utf-8"))
+    sha = "a" * 40
+    run.update(id=998877, path=".github/workflows/check.yml", head_sha=sha)
+    monkeypatch.setattr(ci_verdict_poll, "fetch_jobs", lambda repo, run_id: jobs)
+    state, _, _ = ci_verdict_poll.gate_verdict("owner/repo", [run], sha)
+    assert state == expected
 
 
 def test_once_needs_a_run_id(tmp_path: Path) -> None:
