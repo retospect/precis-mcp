@@ -5,18 +5,19 @@ record it changes. Targets must already exist and be records the caller's own
 get would be given, including named cross-kind targets; any other target
 answers as absent. The package owns namespace replacement and canonical edge
 storage. Tag changes pass the kind's declared rules in the same transaction
-(gate.check_write).
+(gate.check_write); a reason= comment beside them is judged as a put under
+each subject, before either is stored (_reason).
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from mcp_dispatch_pg import Content, Record
 
 import precis.content as api
-from precis.content import gate
+from precis.content import _reason, gate
 from precis.errors import BadInput, Gone, NotFound
 from precis.mcpd.verbcall import render_verb
 from precis.protocol import Response
@@ -183,7 +184,15 @@ def tag(
     id: str | int | list[str | int] | None,
     add: list[str] | None,
     remove: list[str] | None,
+    arguments: dict[str, Any],
 ) -> Response:
+    """Tag one record or an atomic batch; with reason=, comment why on each.
+
+    ``arguments`` is the door's catch-all: reason= is taken from it on a
+    comment kind (``_reason``) and anything else is refused. The tag and every
+    reason comment are judged before either is stored, in one transaction.
+    """
+    reason = _reason.take(handler, arguments)
     additions, removals = _tags(add, "add"), _tags(remove, "remove")
     if not additions and not removals:
         raise BadInput(
@@ -193,6 +202,13 @@ def tag(
     handles = handler._handles(id)
     blocks = []
     with handler._request() as content:
+        who = handler._principal()
+        if who.read_only and not who.system:
+            # The envelope refuses tag for such a run; a caller that reaches
+            # the door directly is refused the same way, reason= or not.
+            refusal = gate.read_only_refusal("tag", handler.type, None, {})
+            assert refusal is not None
+            raise refusal
         subjects = {
             row.id: row
             for handle in handles
@@ -201,13 +217,24 @@ def tag(
             ]
         }
         additions = gate.check_write(
-            handler._principal(),
+            who,
             gate.Write(
-                "tag", subjects=list(subjects.values()), add=additions, remove=removals
+                "tag",
+                subjects=list(subjects.values()),
+                add=additions,
+                remove=removals,
+                reason=reason,
             ),
             door=handler,
             content=content,
         ).add
+        comments: dict[int, Record] = {}
+        if reason is not None:
+            comment = _reason.text(reason, additions, removals)
+            pieces = _reason.judge(handler, content, list(subjects.values()), comment)
+            comments = _reason.write(
+                handler, content, list(subjects.values()), comment, pieces
+            )
         content.tag(list(subjects), add=additions, remove=removals)
         after = {row.id: row for row in content.get(list(subjects), follow=False)}
         released = release(handler, content, after.values(), additions)
@@ -233,6 +260,8 @@ def tag(
                 lines.append("Added " + ", ".join(additions))
             if leases:
                 lines.append("Released " + ", ".join(sorted(leases)))
+            if key in comments:
+                lines.append(f"Reason {comments[key].handle}")
             lines.append("Tags: " + (", ".join(sorted(current.tags)) or "(none)"))
             blocks.append("\n".join(lines))
     ids = list(subjects)

@@ -1407,8 +1407,7 @@ class ContentHandler(Handler):
         **unsupported: Any,
     ) -> Response:
         """Apply named tags and declared status releases to one record or an atomic batch."""
-        self._refuse(unsupported)
-        return _relations.tag(self, id, add, remove)
+        return _relations.tag(self, id, add, remove, unsupported)
 
     def link(
         self,

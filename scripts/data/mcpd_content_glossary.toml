@@ -51,6 +51,7 @@ pieces = 'The whole new body in order, where the kind keeps a body; equal pieces
 [tag]
 add = 'Nonempty tag names to add atomically; namespace values replace existing values. System-owned names refuse, e.g. ["project:tools"].'
 remove = 'Tag names to remove atomically; absent tags report unchanged, e.g. ["project:old"].'
+reason = 'Why the tags change; stored as a "reason:" comment under each record in the same transaction, judged as a comment put (a refusal of either writes neither). A gripe hold:no-dispatch needs one with a YYYY-MM-DD review date, e.g. "needs a spec call; review 2026-12-15".'
 
 [link]
 relation = 'Registered edge relation; pass relation or rel, e.g. "cites".'

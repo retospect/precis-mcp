@@ -8,13 +8,19 @@ and a claim is a lease. A run that may not write can still file a gripe and
 comment on one: text only, stamped with the run, a few per hour.
 Adding a closing status through ``tag`` or a comment's tags runs the core
 close cascade (``precis.todocore.gripe_close``) in the same transaction.
+A ``hold:no-dispatch`` needs its why and a review date (HoldNeedsReason).
 """
 
+from dataclasses import dataclass
 from typing import ClassVar
 
-from precis.content import gate
+from mcp_dispatch_pg import Content
+
+from precis.content import _reason, gate
 from precis.content.handler import ContentHandler
 from precis.content.user_secret import refuse_user_secret
+from precis.errors import BadInput
+from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.todocore import gripe_close
 
@@ -45,6 +51,105 @@ WORKFLOW_OPENINGS = (
 )
 
 
+#: The dispatch hold; it needs its why and a review date.
+HOLD_TAG = "hold:no-dispatch"
+
+_HOLD_EXAMPLE = "<why held, by whom, review by YYYY-MM-DD>"
+
+
+def _is_hold(name: str) -> bool:
+    """``hold:no-dispatch`` in any case, with or without the ``OPEN:`` sentinel."""
+    return name.strip().removeprefix("OPEN:").lower() == HOLD_TAG
+
+
+@dataclass(frozen=True)
+class HoldNeedsReason:
+    """Adding ``hold:no-dispatch`` needs its why and a review date.
+
+    The old layout's rule (``handlers/gripe.py::GripeHandler.tag``, td765975):
+    a bare hold outlives its cause. A tag call carries them in reason=, which
+    the tag door stores as a ``reason:`` comment beside the hold (``_reason``):
+    that comment is the hold's evidence. A comment put carries them in its
+    text, judged exactly as it is stored, so a leading ``reason:`` label there
+    is refused rather than stripped. A new gripe cannot be filed held: file it,
+    then hold it with a reason. The date is when the hold comes back up for
+    review; lifting it stays a tag remove. The hold is spelled exactly
+    ``hold:no-dispatch``: dispatch (``todocore.gripe_queue``) matches that
+    spelling only, so a variant spelling is refused rather than stored.
+    """
+
+    def __call__(
+        self,
+        who: gate.Principal,
+        content: Content,
+        write: gate.Write,
+        door: gate.Door,
+    ) -> None:
+        holds = [name for name in write.add if _is_hold(name)]
+        if not holds:
+            return
+        from precis.todo.work_gripes import hold_reason_has_why, hold_review_date
+
+        subject = write.subjects[0].handle if write.subjects else "<new id>"
+        again = render_verb(
+            "tag", door.type, id=subject, add=[HOLD_TAG], reason=_HOLD_EXAMPLE
+        )
+        spelled = [name for name in holds if name != HOLD_TAG]
+        if spelled:
+            # Dispatch and every other reader match the hold exactly: a
+            # variant spelling would be stored and then ignored.
+            raise BadInput(
+                f"{spelled[0]!r} is not the hold's spelling: write {HOLD_TAG} "
+                "exactly (dispatch reads that spelling only)",
+                next=again,
+            )
+        if write.verb == "put" and not write.subjects:
+            raise BadInput(
+                f"a new {door.type} cannot be filed held: {HOLD_TAG} needs "
+                "a reason (a bare hold outlives its cause)",
+                next=f"file it, then {again}",
+            )
+        if write.verb == "put" and write.text is not None:
+            # A put stores its text as given and a rule cannot rewrite it, so
+            # a labelled why is refused rather than judged without its label:
+            # the text judged here is the text stored.
+            if _reason.unprefixed(write.text) != write.text.strip():
+                raise BadInput(
+                    f"a comment that holds the {door.type} is its own reason: "
+                    "drop the leading 'reason:' label from the text",
+                    next=render_verb(
+                        "put",
+                        door.type,
+                        id=subject,
+                        text=_HOLD_EXAMPLE,
+                        tags=[HOLD_TAG],
+                    ),
+                )
+        # A tag's reason= arrives normalized by _reason.take (the text the tag
+        # door stores); a comment put's text is judged exactly as stored.
+        why = ((write.text if write.verb == "put" else write.reason) or "").strip()
+        where = "the comment text" if write.verb == "put" else "reason="
+        if not why:
+            raise BadInput(
+                f"{HOLD_TAG} needs a reason: who holds the {door.type}, why, "
+                "and until when (a bare hold outlives its cause)",
+                next=again,
+            )
+        if hold_review_date(why) is None:
+            raise BadInput(
+                f"{HOLD_TAG} needs a review date (YYYY-MM-DD, e.g. 'review by "
+                f"2026-12-15') in {where}: the date is when the hold comes "
+                "back up for review; lifting it stays a tag remove",
+                next=again,
+            )
+        if not hold_reason_has_why(why):
+            raise BadInput(
+                f"{HOLD_TAG} needs the why as well as the until-when: {where} "
+                f"naming only a review date never says why the {door.type} is held",
+                next=again,
+            )
+
+
 class GripeHandler(ContentHandler):
     """An open issue with append-only discussion and ordinary status tags."""
 
@@ -63,6 +168,7 @@ class GripeHandler(ContentHandler):
             terminal=terminal_statuses,
         ),
         gate.ClaimIsALease(elsewhere="pick another gripe from the open list"),
+        HoldNeedsReason(),
     )
     # A report that starts "friction: " waits in the held lane for the triage
     # sweep to group it (utils.friction_reflect.RO_FRICTION_PREFIX).

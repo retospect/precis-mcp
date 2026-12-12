@@ -798,6 +798,8 @@ class Write:
     remove: Sequence[str] = ()
     #: Prose this same call stores: a new body or a new comment.
     text: str | None = None
+    #: The why a tag call gives (its reason=, stored as a comment beside it).
+    reason: str | None = None
     #: The caller's own arguments, for the read-only channel.
     args: Mapping[str, Any] = field(default_factory=dict)
 

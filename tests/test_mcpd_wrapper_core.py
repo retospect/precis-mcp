@@ -405,10 +405,41 @@ def test_no_legacy_arguments_or_modes_are_advertised(kind: str) -> None:
         # Call arguments only: a kind may store data under a retired name, and
         # that name is then an argument of put and edit alone.
         found = RETIRED_ARGUMENTS.intersection(p.name for p in action.params)
+        handler = registry.handler_class(kind)
+        if (
+            verb == "tag"
+            and handler.comment_type is not None
+            and handler.tag is ContentHandler.tag
+        ):
+            # S2 of the surface-on-core scope brought reason= back on the
+            # shared tag door of comment kinds (precis.content._reason), and
+            # there alone: every other retired name stays refused here.
+            found -= {"reason"}
         if verb in ("put", "edit"):
             assert found <= data_keys, (kind, verb, found)
         else:
             assert not found, (kind, verb, found)
+
+
+@pytest.mark.parametrize("kind", CORE_KINDS)
+def test_reason_is_advertised_on_the_tag_door_of_comment_kinds_only(
+    kind: str,
+) -> None:
+    """The one exemption above, from the positive side: reason= is an
+    argument of the shared tag door exactly where the kind has a comment type, and
+    of no other verb of any kind. A kind's own data key of that name (message
+    stores one) is a put/edit field, not this argument, and is skipped."""
+    wrapper = core_wrapper(kind).WRAPPER
+    package = Registry(builtin_skills=False).register(kind, wrapper)
+    handler = registry.handler_class(kind)
+    comments = handler.comment_type is not None and handler.tag is ContentHandler.tag
+    for verb in _supported(kind):
+        if verb in ("put", "edit") and "reason" in handler.data_keys:
+            continue
+        action = package.search if verb == "search" else package.actions[verb]
+        assert action is not None
+        advertised = "reason" in {p.name for p in action.params}
+        assert advertised is (verb == "tag" and comments), (kind, verb)
 
 
 def _comment_arguments(kind: str) -> list[tuple[str, dict[str, Any]]]:

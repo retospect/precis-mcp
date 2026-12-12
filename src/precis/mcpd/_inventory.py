@@ -275,6 +275,15 @@ def argument_set(cls: type[Handler], verb: str) -> dict[str, Arg]:
             content_args["id"] = Arg(
                 "id", str | int | None, None, "param", _location(func)
             )
+        if (
+            verb == "tag"
+            and cls.comment_type is not None
+            and cls.tag is ContentHandler.tag
+        ):
+            # The shared tag door's reason= (precis.content._reason).
+            content_args["reason"] = Arg(
+                "reason", str | None, None, "param", _location(func)
+            )
         if verb == "get" and cls.terminal_statuses:
             content_args["offset"] = Arg("offset", int, 0, "param", _location(func))
         if verb in ("put", "edit"):

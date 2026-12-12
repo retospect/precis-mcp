@@ -207,6 +207,8 @@ def _additions(cls: type[ContentHandler], verb: str) -> set[str]:
         added |= cls.data_keys
     if verb == "put" and cls.comment_type is not None:
         added.add("id")
+    if verb == "tag" and cls.comment_type is not None and cls.tag is ContentHandler.tag:
+        added.add("reason")
     if verb == "get" and cls.terminal_statuses:
         added.add("offset")
     return added
@@ -222,7 +224,9 @@ def test_the_parity_check_holds_for_a_handler_with_the_hook(
     kind. The contract is additions; repeating the door's own parameters is
     harmless."""
     base = registry.handler_class(kind)
-    plain = {verb: declared_arguments(base, verb) for verb in ("get", "put", "edit")}
+    plain = {
+        verb: declared_arguments(base, verb) for verb in ("get", "put", "edit", "tag")
+    }
 
     def hook(cls: type[ContentHandler], verb: str) -> set[str]:
         added = _additions(cls, verb)

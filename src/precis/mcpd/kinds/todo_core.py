@@ -209,6 +209,7 @@ class Todo(Plugin):
         id: str | int | list[str | int] | None = None,
         add: list[str] | None = None,
         remove: list[str] | None = None,
+        reason: str | None = None,
     ) -> str:
         """Apply named tags and declared status releases to one record or an atomic batch.
 
@@ -216,6 +217,7 @@ class Todo(Plugin):
             id: Existing record handle or numeric id; get/tag also accept ordered lists, e.g. "me12".
             add: Nonempty tag names to add atomically; namespace values replace existing values. System-owned names refuse, e.g. ["project:tools"].
             remove: Tag names to remove atomically; absent tags report unchanged, e.g. ["project:old"].
+            reason: Why the tags change; stored as a "reason:" comment under each record in the same transaction, judged as a comment put (a refusal of either writes neither). A gripe hold:no-dispatch needs one with a YYYY-MM-DD review date, e.g. "needs a spec call; review 2026-12-15".
 
         Returns:
             Per-record tag changes and resulting tags.
