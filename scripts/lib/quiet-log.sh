@@ -77,6 +77,9 @@ quiet_epilogue() {
     # without opening the log.
     if [ "$rc" -eq 0 ]; then
         awk '/landed on main/{getline;print;exit}' "$log" 2>/dev/null || true
+        # scripts/ship --gate-only: the verdict block (gate, targets, tree
+        # hash, head, base) is the whole product of the run.
+        awk '/^GATE_ONLY: /{p=1;print;next} p&&/^  /{print;next} p{exit}' "$log" 2>/dev/null || true
     fi
     # ship's post-land status writes (scripts/lib/land_notify.py) print one
     # land-notify line to the transcript only; a builder reading the short

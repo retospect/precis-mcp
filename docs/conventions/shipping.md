@@ -527,6 +527,26 @@ harness/schema diff has no honest subset — the selector answers FULL and
 It lands like a qland: no `.ship-sha`, no diff-coverage, forward-merge
 trailer `Gate: lint + selected pytest` when it races main.
 
+### `--gate-only` — a verdict on a tree, no landing (landing trains)
+
+`scripts/ship --checked --gate-only` (or `--full --gate-only`) runs the
+gate legs of that mode on the CURRENT tree as it is, and stops. A train
+stacks reviewed branches, gates the tip once and lands each member in
+order; the evidence is the gate on the exact final tree, and the checked
+selection is computed on the tip against main (the union of what the
+members touch), not the full suite. It refuses a dirty tree (any path,
+`.claude/` included), needs no commit message, and does no WIP commit,
+squash, rebase, ruff autofix amend, push, local-main move, `.ship-sha`
+pin or land note; the lint leg is check-only, the qland drift guard, the
+stale-migration auto-renumber and the harness-diff refusal (a harness diff
+only refuses at landing) do not run. It prints `GATE_ONLY: GREEN` with
+`gate`, `targets` (the selection size, or "full suite"), `tree`
+(`git rev-parse HEAD^{tree}`), `head` and `base`, then
+`SHIP_STATUS: gated`; exit 0 on green, non-zero on red (a gate that
+changed the tree voids the verdict). `scripts/ship-wait <log>` and
+`scripts/ship --await` read `gated` as green. Not with `--remote`,
+`--release`, `--impacted` or `--mutate`.
+
 Factory lands run basic checks only (gr599427, Reto 2026-11-08):
 `land_slice.ship_flag` picks `--checked` only when the selector's answer
 is a small spot selection (`pytest --collect-only` over the selected

@@ -114,6 +114,8 @@ def _log_verdict(text: str) -> tuple[int, str, str] | None:
         tok = ship[-1]
         if tok == "shipped":
             return (GREEN, "SHIP_STATUS: shipped", "")
+        if tok == "gated":  # scripts/ship --gate-only: green, nothing landed
+            return (GREEN, "SHIP_STATUS: gated", "")
         fail = _first_failure(lines)
         if "cancel" in fail.lower():
             return (CANCELLED, fail.lstrip("✖ ").strip(), fail)

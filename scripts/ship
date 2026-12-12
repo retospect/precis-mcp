@@ -102,7 +102,20 @@
 #                                        # Same merge machinery as --quick; no
 #                                        # .ship-sha. Would have caught all five
 #                                        # r35 lint-only reds (gr485791).
-#         scripts/ship --release "…"    # a ROUND FIX, on the coordinator's request, from a
+#         scripts/ship --checked --gate-only   # landing trains: the checked gate
+#         scripts/ship --full --gate-only      # (or the full one) on THIS tree as
+#                                        # it is, and nothing else. Refuses a
+#                                        # dirty tree; no message needed; no WIP
+#                                        # commit, squash, rebase, ruff autofix
+#                                        # amend, push, local-main move, pin or
+#                                        # land note (the lint leg is check-only).
+#                                        # Prints GATE_ONLY: GREEN with the gate,
+#                                        # the selected-target count and the tree
+#                                        # hash (git rev-parse HEAD^{tree}), then
+#                                        # `SHIP_STATUS: gated`; exit 0 on green,
+#                                        # non-zero on red. A harness diff is
+#                                        # gateable here (it only lands --remote).
+#         scripts/ship --release "…"   # a ROUND FIX, on the coordinator's request, from a
 #                                        # fresh tree cut from the RELEASE head: apply the
 #                                        # tree's change (merge-base with origin/main ..
 #                                        # HEAD) onto the one open origin/release/r<N>,
@@ -278,6 +291,10 @@ QUICK="${PRECIS_SHIP_QUICK:-0}"
 # banner/trailer wording.
 CHECKED="${PRECIS_SHIP_CHECKED:-0}"
 CHECKED_GATE_RAN=0
+# --gate-only (with --checked or --full): run the gate on the CURRENT tree and
+# stop — see the usage block. Train gates (a stack of reviewed branches, one
+# gate on the tip) need a verdict on the exact tree, not a landing.
+GATE_ONLY=0
 # Set only once a --quick ship's pre-qland lint has actually passed, so the
 # closing banner reports what ran rather than inferring it from flags that may
 # never have been evaluated on this path.
@@ -398,7 +415,7 @@ if [[ "${1:-}" == "--await" ]]; then
             tok="$(grep -o 'SHIP_STATUS: .*' "$AWAIT_LOG" 2>/dev/null | tail -1 || true)"
             if [[ -n "$tok" ]]; then
                 echo "$tok"
-                if [[ "$tok" == "SHIP_STATUS: shipped" ]]; then exit 0; fi
+                if [[ "$tok" == "SHIP_STATUS: shipped" || "$tok" == "SHIP_STATUS: gated" ]]; then exit 0; fi
                 exit 1
             fi
             if grep -qE "$_land_receipt" "$AWAIT_LOG" 2>/dev/null; then
@@ -484,9 +501,9 @@ if [[ "${1:-}" == "--await" ]]; then
         awk '/✖/{p=1} p&&c<11{print;c++}' "$_lg"
     fi
     # Never exit 0 under a token that is not shipped.
-    if [[ "$_sstat" != "SHIP_STATUS: shipped"* && "$_exit" == "0" ]]; then exit 1; fi
+    if [[ "$_sstat" != "SHIP_STATUS: shipped"* && "$_sstat" != "SHIP_STATUS: gated" && "$_exit" == "0" ]]; then exit 1; fi
     if [[ "$_exit" =~ ^[0-9]+$ ]]; then exit "$_exit"; fi
-    if [[ "$_sstat" == "SHIP_STATUS: shipped" ]]; then exit 0; fi
+    if [[ "$_sstat" == "SHIP_STATUS: shipped" || "$_sstat" == "SHIP_STATUS: gated" ]]; then exit 0; fi
     exit 1
 fi
 
@@ -576,7 +593,9 @@ _ship_state_finish() {
         _rc=143
         _intr=1
     fi
-    if [[ "$_rc" == "0" ]]; then
+    if [[ "$_rc" == "0" && "${_SHIP_GATED:-0}" == "1" ]]; then
+        _tok="gated"   # --gate-only green: a verdict, nothing landed
+    elif [[ "$_rc" == "0" ]]; then
         _tok="shipped"
     elif [[ -n "$(git diff --name-only --diff-filter=U 2>/dev/null || true)" ]] \
         || [[ -d "$(git rev-parse --git-path rebase-merge 2>/dev/null || true)" ]] \
@@ -613,6 +632,7 @@ while :; do
         --mutate)   MUTATE=1; shift ;;
         --quick)    QUICK=1; shift ;;
         --checked)  CHECKED=1; QUICK=1; shift ;;
+        --gate-only) GATE_ONLY=1; shift ;;
         --remote)   REMOTE=1; shift ;;
         --full)     FULL=1; shift ;;
         --slow)     SLOW=1; shift ;;
@@ -622,7 +642,7 @@ while :; do
         # get silently dropped (gr209915).
         -m|--message) MSG="${2:-}"; shift 2 ;;
         --) shift; break ;;
-        -*) printf '\033[31m✖ unknown flag %s (known: --await --replay-notes --impacted --mutate --quick --checked --remote --full --slow --release --release-branch --onto --allow-migration --verbose -m/--message)\033[0m\n' "$1" >&2; exit 2 ;;
+        -*) printf '\033[31m✖ unknown flag %s (known: --await --replay-notes --impacted --mutate --quick --checked --gate-only --remote --full --slow --release --release-branch --onto --allow-migration --verbose -m/--message)\033[0m\n' "$1" >&2; exit 2 ;;
         *) break ;;
     esac
 done
@@ -644,6 +664,22 @@ if [[ "$CHECKED" == 1 && "$IMPACTED" == 1 ]]; then
 fi
 if [[ "$CHECKED" == 1 && ( "$FULL" == 1 || "$MUTATE" == 1 || "$RELEASE" == 1 ) ]]; then
     printf '\033[31m✖ --checked is a --quick-family mode and does not combine with --full/--mutate/--release.\033[0m\n' >&2; exit 2
+fi
+if [[ "$GATE_ONLY" == 1 ]]; then
+    if [[ "$CHECKED" != 1 && "$FULL" != 1 ]]; then
+        printf '\033[31m✖ --gate-only needs a gate to run: pass --checked (the selection) or --full (the whole local suite).\033[0m\n' >&2; exit 2
+    fi
+    if [[ "$REMOTE" == 1 || "$RELEASE" == 1 || "$IMPACTED" == 1 || "$MUTATE" == 1 ]]; then
+        printf '\033[31m✖ --gate-only runs the local gate on this tree and lands nothing — it does not combine with --remote/--release/--impacted/--mutate.\033[0m\n' >&2; exit 2
+    fi
+    # PRECIS_SHIP_CHECKED=1 sets CHECKED without the QUICK that the --checked
+    # flag implies: without it the checked selection below would never run.
+    [[ "$CHECKED" == 1 ]] && QUICK=1
+    # --quick (flag or PRECIS_SHIP_QUICK=1) without --checked is the lint-only
+    # lane: with --full it would skip pytest and still certify "full".
+    if [[ "$QUICK" == 1 && "$CHECKED" != 1 ]]; then
+        printf '\033[31m✖ --gate-only with --quick would gate lint only — use --checked (the selection) or --full (the whole suite) without --quick/PRECIS_SHIP_QUICK.\033[0m\n' >&2; exit 2
+    fi
 fi
 if [[ "$REMOTE" == 1 ]] && ! command -v gh >/dev/null 2>&1; then
     printf '\033[31m✖ --remote needs the gh CLI (authenticated) to poll the check run.\033[0m\n' >&2; exit 2
@@ -673,7 +709,7 @@ if [[ "$VERBOSE" != 1 && -z "${PRECIS_SHIP_QUIET:-}" && -f "${WORKTREE}/scripts/
     inner=$!
     wait "$inner" || rc=$?
     trap - INT TERM HUP
-    quiet_epilogue "$SHIP_LOG" "$rc" SHIP_STATUS shipped || true
+    quiet_epilogue "$SHIP_LOG" "$rc" SHIP_STATUS "$([[ "$GATE_ONLY" == 1 ]] && echo gated || echo shipped)" || true
     exit "$rc"
 fi
 
@@ -704,7 +740,9 @@ die() { printf '\n\033[31m✖ %s\033[0m\n' "$*" >&2; exit 1; }
 # rather than merely skipping the write, so an older /go's sha in this
 # worktree can never be mistaken for what this tree actually gated.
 SHIP_SHA_FILE="${WORKTREE}/.ship-sha"
-rm -f "$SHIP_SHA_FILE"
+# --gate-only changes nothing in the tree or its bookkeeping: it neither
+# writes a pin nor invalidates the one an earlier full ship left.
+[[ "$GATE_ONLY" == 1 ]] || rm -f "$SHIP_SHA_FILE"
 
 # ── deploy-lag helper (best-effort; NEVER blocks or fails a ship — every git
 # call below is guarded) ─────────────────────────────────────────────────
@@ -854,6 +892,9 @@ main_drift_helper() {
 SHIP_NO_AUTOFIX="${PRECIS_SHIP_NO_AUTOFIX:-0}"
 RUFF_FIX='uv run ruff check --fix . && uv run ruff format . && '
 [[ "$SHIP_NO_AUTOFIX" == 1 ]] && RUFF_FIX=''
+# --gate-only gates the tree it was given, so its lint is check-only too:
+# no rewrite, no amend.
+[[ "$GATE_ONLY" == 1 ]] && RUFF_FIX=''
 # A gate command that writes the tree by design (the testmon map, coverage
 # data): its bind run keeps the read-write mount (session lanes only).
 GATE_WRITES_TREE=0
@@ -869,8 +910,10 @@ fi
 _base="$(git merge-base origin/main HEAD 2>/dev/null || echo origin/main)"
 # stdout is the message; stderr is the reason (die) or a non-fatal note (forward).
 _msg_err="$(mktemp)"
-MSG="$(ship_resolve_msg "$MSG" "$_base" 2>"$_msg_err")" || { _e="$(cat "$_msg_err")"; rm -f "$_msg_err"; die "$_e"; }
-[[ ! -s "$_msg_err" ]] || cat "$_msg_err" >&2
+if [[ "$GATE_ONLY" != 1 ]]; then   # a gate-only run mints no commit: no message to resolve
+    MSG="$(ship_resolve_msg "$MSG" "$_base" 2>"$_msg_err")" || { _e="$(cat "$_msg_err")"; rm -f "$_msg_err"; die "$_e"; }
+    [[ ! -s "$_msg_err" ]] || cat "$_msg_err" >&2
+fi
 rm -f "$_msg_err"
 
 # ── 1b. per-worktree ship lock (gr335894) ────────────────────────────────
@@ -925,7 +968,17 @@ fi
 # Tailwind rebuild's own output.
 _dirty="$(git status --porcelain --untracked-files=all \
     | awk '{ p = substr($0, 4); sub(/.* -> /, "", p); gsub(/^"|"$/, "", p); if (p !~ /^\.claude\//) print p }')"
-if [[ -n "$_dirty" ]]; then
+if [[ "$GATE_ONLY" == 1 ]]; then
+    # --gate-only certifies HEAD's tree and mints no WIP commit, so ANY dirt
+    # (.claude/ bookkeeping included) would make the verdict describe a tree
+    # that is not the one gated. Gitignored files do not show in status.
+    _dirty="$(git status --porcelain --untracked-files=all | sed 's/^...//')"
+    if [[ -n "$_dirty" ]]; then
+        die "uncommitted changes — --gate-only gates the committed tree exactly as it is and never commits or resets for you:
+$(printf '%s\n' "$_dirty" | sed 's/^/    /')
+Commit them on this branch or discard them, then re-run scripts/ship --$([[ "$CHECKED" == 1 ]] && echo checked || echo full) --gate-only."
+    fi
+elif [[ -n "$_dirty" ]]; then
     die "uncommitted changes outside .claude/ — ship never commits or resets them for you:
 $(printf '%s\n' "$_dirty" | sed 's/^/    /')
 Commit them on this branch ('git add <files> && git commit -m \"type(scope): what\"') or discard them, then re-run scripts/ship."
@@ -940,7 +993,9 @@ unset _dirty
 # Deliberately NOT --minify: the file is tracked, and one-line minified output
 # turns every concurrent web-touching ship into an unmergeable conflict;
 # unminified is line-per-rule and auto-merges (internal app — gzip covers size).
-if [[ "$RELEASE" == 1 ]]; then
+if [[ "$GATE_ONLY" == 1 ]]; then
+    echo "gate-only — Tailwind rebuild skipped (the tree is gated exactly as committed)"
+elif [[ "$RELEASE" == 1 ]]; then
     # A release fix is the fix only: a regenerated tracked stylesheet would be
     # committed as WIP and ride onto the frozen release.
     echo "release fix — Tailwind rebuild skipped (the tree holds only the fix)"
@@ -963,7 +1018,8 @@ fi
 # under -m its subject is the -m text — not wip(*) — so a subject filter
 # alone could not exclude it (gr538832).
 PRE_WIP_HEAD="$(git rev-parse HEAD)"
-if [[ -n "$(git status --porcelain)" ]]; then
+GATE_HEAD0="$PRE_WIP_HEAD"   # --gate-only: the tip the verdict is for (nothing may move it)
+if [[ "$GATE_ONLY" != 1 && -n "$(git status --porcelain)" ]]; then
     say "committing WIP"
     git add -A
     git commit -q -m "${MSG:-wip(${BRANCH}): end-of-session snapshot}
@@ -1067,6 +1123,9 @@ else
 fi
 }  # end setup_gate_infra
 
+if [[ "$GATE_ONLY" == 1 ]]; then
+    say "gate-only (--gate-only, $([[ "$CHECKED" == 1 ]] && echo checked || echo full)) — gating this tree as committed; no squash, no rebase, no autofix amend, no push"
+fi
 if [[ "$CHECKED" == 1 ]]; then
     say "checked ship (--checked) — pre-qland lint + a selected pytest (contract/corpus/import); merge machinery same as --quick"
 elif [[ "$QUICK" == 1 ]]; then
@@ -2791,6 +2850,11 @@ for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
         # release head, so the lint runs on the code that will deploy and
         # B..HEAD stays exactly the fix.
         _release_preflight
+    elif [[ "$GATE_ONLY" == 1 ]]; then
+        # The verdict is for this exact tree: no squash, no rebase onto main.
+        # The fetch above only refreshes origin/main, the base the selection
+        # and the checks below diff against.
+        say "gate-only — gating HEAD $(git rev-parse --short HEAD) as it is ($(git rev-list --count origin/main..HEAD) commit(s) ahead, $(git rev-list --count HEAD..origin/main) behind origin/main; not rebased)"
     else
         _squash_and_rebase
     fi
@@ -2817,7 +2881,9 @@ for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
             scripts/ship | scripts/test | scripts/lib/* | .github/*) HARNESS_DIFF=1; break ;;
         esac
     done <<< "$CHANGED"
-    if [[ "$HARNESS_DIFF" == 1 && "$QUICK" == 1 && "$RELEASE" != 1 ]]; then
+    # --gate-only lands nothing, so a harness diff is gateable (its landing
+    # is the train's --remote run, not this).
+    if [[ "$HARNESS_DIFF" == 1 && "$QUICK" == 1 && "$RELEASE" != 1 && "$GATE_ONLY" != 1 ]]; then
         if [[ "${PRECIS_QLAND_EXTERNAL_GATE:-0}" != 1 ]]; then
             die "the diff touches the landing harness (scripts/ship, scripts/test, scripts/lib/, .github/) — --quick/--checked land on main with no suite verdict behind them. Harness keeps its pre-merge gate: land with scripts/ship --remote. When the operator explicitly assigns gating to another toolchain, acknowledge it with PRECIS_QLAND_EXTERNAL_GATE=1."
         fi
@@ -2832,9 +2898,14 @@ for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
     # max insert) dies here in every tier, before lint/CI burn time on it.
     if [[ "$RELEASE" != 1 ]]; then
         _refuse_sealed_migration_edits
-        _refuse_stale_migration_mint
-        # An auto-renumber (gr609593) moved HEAD: re-derive the changed set.
-        CHANGED="$(git diff --name-only "$(git merge-base origin/main HEAD)" HEAD)"
+        # The stale-mint guard may auto-renumber (commit + move files): a
+        # gate-only run never changes the tree it certifies, so it leaves a
+        # stale mint to the landing that renumbers it.
+        if [[ "$GATE_ONLY" != 1 ]]; then
+            _refuse_stale_migration_mint
+            # An auto-renumber (gr609593) moved HEAD: re-derive the changed set.
+            CHANGED="$(git diff --name-only "$(git merge-base origin/main HEAD)" HEAD)"
+        fi
     fi
     _refuse_stray_adds
     if [[ "$attempt" == 1 && "$REMOTE" == 1 && "$RELEASE" != 1 ]]; then
@@ -2909,6 +2980,8 @@ for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
             # old: the guard is about main's last green matrix, and the
             # release push has its own full run.
             say "release fix — qland drift guard skipped"
+        elif [[ "$GATE_ONLY" == 1 ]]; then
+            say "gate-only — qland drift guard skipped (it guards landing on main, and nothing lands)"
         else
             drift_warn="${PRECIS_QLAND_DRIFT_WARN_HOURS:-24}"
             drift_refuse="${PRECIS_QLAND_DRIFT_REFUSE_HOURS:-48}"
@@ -3097,7 +3170,7 @@ for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
             fi
             run_gate "$QLAND_CMD" \
                 || die "pre-qland lint is RED — not shipping. This is the class of failure that reddens the NEXT tree's gate, so it does not get deferred (deliberate override: PRECIS_QLAND_LINT=0). Fix it and re-run scripts/ship --quick."
-            amend_ruff_fixes
+            [[ "$GATE_ONLY" == 1 ]] || amend_ruff_fixes
             QLAND_LINT_RAN=1
         fi
         if [[ "$RELEASE" == 1 ]]; then
@@ -3229,7 +3302,7 @@ for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
             || die "gate is RED — not shipping. Fix the failure above and re-run scripts/ship."
     fi
 
-    amend_ruff_fixes
+    [[ "$GATE_ONLY" == 1 ]] || amend_ruff_fixes
 
     # ── diff-coverage gate (full path only, post-amend so HEAD's line
     # numbers match the ruff-normalised source the suite actually ran) ────
@@ -3274,6 +3347,35 @@ for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
     fi
 
     fi  # end of non-quick gate section (quick mode skips gate + diff-coverage)
+
+    # --gate-only ends here: green gate, nothing landed. Assert the gate left
+    # the tree exactly as it found it (the verdict is only evidence for THIS
+    # tree), then print what a train coordinator records and exit 0. Every
+    # red path above already died non-zero.
+    if [[ "$GATE_ONLY" == 1 ]]; then
+        [[ "$(git rev-parse HEAD)" == "$GATE_HEAD0" && -z "$(git status --porcelain)" ]] \
+            || die "the gate changed the tree or HEAD — the verdict does not describe the tree that was handed in, so it is void. Re-run on a clean tree and report what wrote to it."
+        # Certify only what actually ran: a path that skipped its pytest leg
+        # must never print a green verdict (defence in depth behind the flag
+        # validation).
+        if [[ "$CHECKED" == 1 ]]; then
+            [[ "$CHECKED_GATE_RAN" == 1 ]] \
+                || die "internal: --gate-only --checked reached the verdict without the checked selection having run — refusing to certify. Report this."
+            _go_gate="checked"; _go_targets="${SEL_N:-0}"
+        else
+            [[ "$QUICK" != 1 ]] \
+                || die "internal: --gate-only --full reached the verdict on the lint-only lane — refusing to certify. Report this."
+            _go_gate="full"; _go_targets="full suite"
+        fi
+        say "gate-only — gate GREEN on this tree; nothing was squashed, pushed or landed"
+        printf 'GATE_ONLY: GREEN\n  gate: %s\n  targets: %s\n  tree: %s\n  head: %s\n  base: %s\n' \
+            "$_go_gate" "$_go_targets" "$(git rev-parse 'HEAD^{tree}')" "$(git rev-parse HEAD)" \
+            "$(git merge-base origin/main HEAD)"
+        printf 'SHIP_STATUS: gated\n'
+        _SHIP_GATED=1
+        _SHIP_FINISHED=1
+        exit 0
+    fi
 
     # Remote gate (--remote): CI on GitHub over exactly this tree. Runs
     # UNLOCKED; red/timeout aborts, never retries. Skipped entirely on a
