@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import Mock
@@ -15,12 +16,10 @@ from mcp_dispatch_pg import Content
 from precis import jobapi, jobrun
 from precis.principal import worker_comment_meta
 from precis.store import Store
-from precis.testing.db import connection_dsn
 from precis.testing.jobrun import job_run_enabled as job_run_enabled
 from precis.testing.jobrun import job_store_connection as job_store_connection
 from precis.testing.jobrun import seed_actor
 from precis.todocore import comments, read, write
-from precis.utils.db import with_tcp_keepalive
 from precis.utils.job_bubble import bubble_job_failure
 from precis.workers import factory_rescue as rescue
 from precis.workers.job_types import plan_dispatch as tick
@@ -262,6 +261,43 @@ def test_core_rescue_comment_failure_rolls_back_the_whole_entry(
     assert len(comments.pieces(content, node.id, "todo_comment")) == 1
 
 
+def _bind_concurrent_connections(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Open each concurrent worker's connection with the fixture's exact DSN."""
+    dsn = store.dsn
+    assert dsn is not None
+    monkeypatch.setattr(
+        store.pool,
+        "connection",
+        lambda: psycopg.connect(
+            dsn,
+            connect_timeout=5,
+            options="-clock_timeout=10000 -cstatement_timeout=15000",
+        ),
+    )
+
+
+@pytest.mark.usefixtures("rescue_content")
+def test_concurrent_node_connections_pass_fixture_dsn_unchanged(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert store.dsn is not None
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    def record_connect(dsn: str, **kwargs: Any) -> Any:
+        seen.append((dsn, kwargs))
+        return nullcontext()
+
+    _bind_concurrent_connections(store, monkeypatch)
+    with monkeypatch.context() as patch:
+        patch.setattr(psycopg, "connect", record_connect)
+        for _ in range(4):
+            with store.pool.connection():
+                pass
+    assert [dsn for dsn, _ in seen] == [store.dsn] * 4
+    rebuilt_keys = {"host", "port", "dbname", "user", "password"}
+    assert all(rebuilt_keys.isdisjoint(kwargs) for _, kwargs in seen)
+
+
 def test_core_concurrent_nodes_share_one_signature_gripe(
     store: Store,
     rescue_content: Content,
@@ -271,16 +307,7 @@ def test_core_concurrent_nodes_share_one_signature_gripe(
     content = rescue_content
     nodes = [content.put("todo", title=f"slice {index}").id for index in range(4)]
     content_db.commit()
-    dsn = connection_dsn(content_db)
-    monkeypatch.setattr(
-        store.pool,
-        "connection",
-        lambda: psycopg.connect(
-            with_tcp_keepalive(dsn),
-            connect_timeout=5,
-            options="-clock_timeout=10000 -cstatement_timeout=15000",
-        ),
-    )
+    _bind_concurrent_connections(store, monkeypatch)
     barrier = threading.Barrier(len(nodes))
 
     def enter(node: int) -> rescue.RescueResult:
