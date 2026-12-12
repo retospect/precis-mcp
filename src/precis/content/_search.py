@@ -66,15 +66,25 @@ def _handle(
 
     An id is resolved and judged like a handle (gr8888384): a scope the
     caller may not read, and one that does not exist, get the same refusal.
+    The record the caller named is read and judged before anything is
+    followed (gr8889749): a retired scope the caller may not read is never
+    answered through the successor that replaced it. A readable one resolves
+    to its successor, which is judged on its own.
     """
     if value is None:
         return None
     # A bare id is judged as a handle is: a scope the caller may not read
     # answers as absent, never as a filter over records it could not name.
     if (type(value) is int and value > 0) or (isinstance(value, str) and value.strip()):
-        rows = content.get(value, view="keywords", mark=None)
-        if rows and gate.readable(handler._principal(), rows[0], door=handler):
-            return rows[0].id
+        who = handler._principal()
+        rows = content.get(value, view="keywords", follow=False, mark=None)
+        if rows and gate.readable(who, rows[0], door=handler):
+            named = rows[0]
+            if named.retired_at is None or named.replaced_by is None:
+                return named.id
+            rows = content.get(named.id, view="keywords", mark=None)
+            if rows and gate.readable(who, rows[0], door=handler):
+                return rows[0].id
     raise BadInput(
         f"{name} requires a readable handle or positive id",
         next=f"pass {name}=<handle>",
