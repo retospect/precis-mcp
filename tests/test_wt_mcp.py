@@ -38,6 +38,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._uv_scripts import run_uv_script
+
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX-only: bash fakes on PATH, git worktrees"
 )
@@ -571,8 +573,9 @@ def test_watcher_only_ever_calls_ensure_on_the_worktree_name(
 
 
 def _cli(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [str(REPO / "scripts" / "wt-mcp"), *args],
+    return run_uv_script(
+        REPO / "scripts" / "wt-mcp",
+        *args,
         cwd=cwd,
         capture_output=True,
         text=True,

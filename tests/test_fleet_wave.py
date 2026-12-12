@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 
 from tests._script import load_script
+from tests._uv_scripts import run_uv_script
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX-only: execs scripts with fake bins"
@@ -188,8 +189,9 @@ def _run(
         # tests admit the tree's HEAD unless they pass --sha themselves
         if sha := _admitted_sha(env, args[1]):
             args = (*args, f"--sha={sha}")
-    return subprocess.run(
-        [str(SCRIPT), *args],
+    return run_uv_script(
+        SCRIPT,
+        *args,
         cwd=cwd or env["CWD"],
         env=env,
         stdin=subprocess.DEVNULL,
@@ -240,8 +242,10 @@ def _subagent_event(
     marker scopes to (the hook's project dir), defaulting to the repo root."""
     helper = REPO / "scripts" / "hooks" / "subagent-task-state.py"
     tree = root or Path(env["CWD"])
-    proc = subprocess.run(
-        [str(helper), event, str(tree)],
+    proc = run_uv_script(
+        helper,
+        event,
+        str(tree),
         cwd=str(tree),
         env={**env, "CLAUDE_PROJECT_DIR": str(tree)},
         input=json.dumps({"agent_id": agent_id}),

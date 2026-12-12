@@ -77,6 +77,8 @@ from typing import Any
 
 import pytest
 
+from tests._uv_scripts import run_uv_script
+
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
     reason="git worktree lock + the shipped bash scripts are POSIX-only",
@@ -104,6 +106,7 @@ def _test_env() -> dict[str, str]:
             "GIT_AUTHOR_EMAIL": "test@example.com",
             "GIT_COMMITTER_NAME": "Test",
             "GIT_COMMITTER_EMAIL": "test@example.com",
+            "UV_NO_SYNC": "1",
         }
     )
     return env
@@ -1201,8 +1204,10 @@ def _subagent_event(
         payload = {"agent_id": agent_id}
         if cwd is not None:
             payload["cwd"] = str(cwd)
-    result = subprocess.run(
-        [str(script), event, str(tree)],
+    result = run_uv_script(
+        script,
+        event,
+        str(tree),
         cwd=str(tree),
         env={**_test_env(), "CLAUDE_PROJECT_DIR": str(tree)},
         input=json.dumps(payload),

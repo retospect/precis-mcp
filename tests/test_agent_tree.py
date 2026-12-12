@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._uv_scripts import run_uv_script
+
 # test_posix_only_guards.py requires this on a module that spawns bash.
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only: bash")
 
@@ -212,10 +214,11 @@ def kimi_env(tmp_path: Path, bins: Path) -> dict[str, str]:
     env["KIMI_LOG"] = str(tmp_path / "kimi.log")
     env["KIMI_CODE_HOME"] = str(tmp_path / "kimi-home")
     env["CLAUDE_JSON"] = str(claude_json)
+    env["UV_NO_SYNC"] = "1"
     # kimi-tree refuses a stale ~/.kimi-code (kimi-setup --check); sync the
     # throwaway KIMI_CODE_HOME first, as a user would before launching.
-    subprocess.run(
-        [str(REPO / "scripts" / "kimi-setup")],
+    run_uv_script(
+        REPO / "scripts" / "kimi-setup",
         env=env,
         check=True,
         capture_output=True,

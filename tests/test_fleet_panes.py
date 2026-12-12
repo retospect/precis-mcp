@@ -19,6 +19,7 @@ from types import ModuleType
 import pytest
 
 from tests._script import load_script
+from tests._uv_scripts import run_uv_script
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX-only: execs scripts with fake bins"
@@ -102,8 +103,9 @@ def _panes(env: dict[str, str], rows: dict[str, tuple[str, str, int]]) -> None:
 
 
 def _run(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [str(SCRIPT), *args],
+    return run_uv_script(
+        SCRIPT,
+        *args,
         cwd=env["CWD"],
         env=env,
         stdin=subprocess.DEVNULL,

@@ -22,6 +22,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._uv_scripts import run_uv_script
+
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX-only: execs bash cadence scripts"
 )
@@ -66,8 +68,9 @@ def _run(
     tree: Path, home: Path, name: str, *args: str, **env: str
 ) -> subprocess.CompletedProcess[str]:
     full_env = {**os.environ, "HOME": str(home), **env}
-    return subprocess.run(
-        [str(tree / "scripts" / name), *args],
+    return run_uv_script(
+        tree / "scripts" / name,
+        *args,
         capture_output=True,
         text=True,
         encoding="utf-8",

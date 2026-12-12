@@ -68,9 +68,16 @@ def test_a_web_session_is_not_the_owner(no_source: None) -> None:
 
 @pytest.fixture
 def no_source(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """No declared source at all: the old rule read it as the owner."""
-    monkeypatch.delenv("PRECIS_SOURCE", raising=False)
-    monkeypatch.delenv("PRECIS_CURRENT_SOURCE", raising=False)
+    """No declared source at all: the old rule read it as the owner.
+
+    Registers both vars with ``monkeypatch`` before deleting them so a test
+    that writes ``os.environ`` directly (e.g. ``declare_operator_source``)
+    cannot leak ``PRECIS_SOURCE=cli`` into later tests in the same worker
+    (gr8889488).
+    """
+    for name in ("PRECIS_SOURCE", "PRECIS_CURRENT_SOURCE"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
     yield
 
 

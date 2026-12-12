@@ -17,6 +17,8 @@ from typing import Any
 
 import pytest
 
+from tests._uv_scripts import run_uv_script
+
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
     reason="POSIX-only: fake tmux is a #!/bin/sh script (WinError 193)",
@@ -134,8 +136,11 @@ def env(tmp_path, monkeypatch):
 
 
 def run_script(e, *args: str) -> str:
-    r = subprocess.run(
-        [str(SCRIPT), "--repo", str(e.repo), *args],
+    r = run_uv_script(
+        SCRIPT,
+        "--repo",
+        str(e.repo),
+        *args,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -1001,8 +1006,11 @@ def test_push_reads_the_token_from_a_file(env, monkeypatch, tmp_path, form):
 def test_push_failure_exits_nonzero_without_leaking_token(env, monkeypatch):
     monkeypatch.setenv("PRECIS_FLEET_MCP_URL", "http://127.0.0.1:9/mcp")
     monkeypatch.setenv("PRECIS_MCP_TOKEN", "tok-secret")
-    r = subprocess.run(
-        [str(SCRIPT), "--repo", str(env.repo), "--push"],
+    r = run_uv_script(
+        SCRIPT,
+        "--repo",
+        str(env.repo),
+        "--push",
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -1029,8 +1037,10 @@ def test_remote_runs_script_over_ssh_and_pushes_that_report(env, monkeypatch, fo
 
 
 def run_hook(e, payload: dict, *args: str):
-    return subprocess.run(
-        [str(SCRIPT), "--hook", *args],
+    return run_uv_script(
+        SCRIPT,
+        "--hook",
+        *args,
         input=json.dumps(payload),
         capture_output=True,
         text=True,

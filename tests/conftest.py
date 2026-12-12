@@ -125,6 +125,11 @@ from typing import Any
 # interpreter that inherits this os.environ at spawn.
 # relax._xtb_calculator keeps its own setdefault for non-pytest callers.
 os.environ.setdefault("OMP_STACKSIZE", "1G")
+# gr8889115: force UV_NO_SYNC=1 unconditionally for the whole pytest session
+# before third-party/project imports and before any test runs, so every child
+# that inherits os.environ cannot sync the writable container venv mid-suite
+# under live xdist workers.
+os.environ["UV_NO_SYNC"] = "1"
 # gr829798: concurrent native threads may put the hosted macOS runners
 # under memory pressure. The xdist crash alone cannot establish the cause.
 # Apply the defaults before imports can initialise NumPy's BLAS backend.
@@ -148,7 +153,7 @@ from precis.config import PrecisConfig
 from precis.dispatch import Hub, boot
 from precis.hints import HintBus
 from precis.runtime import PrecisRuntime
-from tests import _testmon_shim, _worker_budget
+from tests import _env_guard, _testmon_shim, _worker_budget
 from tests._network import _no_outbound_network  # noqa: F401 (autouse fixture)
 from tests._node import require_node  # noqa: F401  (fixture for needs_node)
 from tests._repo_git import require_repo_git  # noqa: F401  (fixture for needs_repo_git)
@@ -274,6 +279,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     only one ``dump_traceback_later`` timer per process, so the per-test
     arm replaces both this and the builtin plugin's."""
     global _hang_dump_fh, _hang_dump_path
+    _env_guard.record_session_start(session)
     _testmon_shim.report_checked_targets(session.config)
     if getattr(session.config, "workerinput", None) is None:
         _prune_stale_rss_logs()
@@ -333,6 +339,7 @@ def _hang_redact_file(path: Path) -> None:
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_sessionfinish(session: pytest.Session) -> None:
+    _env_guard.verify_session_end(session)
     # The controller owns the XML report. Attach the history before pytest
     # writes it so the nightly shard's JUnit artifact carries the readings.
     xml = session.config.stash.get(xml_key, None)
@@ -381,6 +388,11 @@ def pytest_configure_node(node: Any) -> None:
     node.workerinput["precis_rss_session_id"] = _rss_session_id(node.config)
 
 
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node: Any, error: Any) -> None:
+    _env_guard.collect_worker_drift(node)
+
+
 def _rss_history(config: pytest.Config) -> Iterator[tuple[Path, list[str]]]:
     session_id = _rss_session_id(config)
     for path in sorted(_HANG_DUMP_DIR.glob(f"rss-{session_id}-*.log")):
@@ -415,6 +427,7 @@ def pytest_terminal_summary(
             terminalreporter.write_line(f"  {path.name}")
             for reading in readings:
                 terminalreporter.write_line(f"    {reading}")
+    _env_guard.report_terminal_summary(terminalreporter, config)
 
 
 _rss_alarmed_mb: float | None = None

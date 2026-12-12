@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._uv_scripts import run_uv_script
+
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only: shebang")
 
 REPO = Path(__file__).resolve().parents[1]
@@ -54,8 +56,9 @@ def run_setup(
     env["KIMI_CODE_HOME"] = str(tmp_path / "kimi-home")
     env["CLAUDE_JSON"] = str(claude_json)
     env["CLAUDE_SETTINGS"] = str(settings)
-    return subprocess.run(
-        [str(SETUP), *argv],
+    return run_uv_script(
+        SETUP,
+        *argv,
         env=env,
         capture_output=True,
         text=True,

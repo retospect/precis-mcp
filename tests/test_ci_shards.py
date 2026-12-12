@@ -305,8 +305,11 @@ def _run_scratch_pytest(
 ) -> subprocess.CompletedProcess[str]:
     """Run pytest over a scratch tree, hermetic against the outer run:
     clean env (above), the scratch config, and rootdir/confcutdir pinned
-    at the scratch root so only its own conftests are ever collected.
+    at the resolved scratch root so only its own conftests are ever collected
+    (and symlinked temp roots cannot mask pytest 9.1 conftest-dir matching).
     Python's -s also disables user-site startup hooks."""
+    root = tmp_path.resolve()
+    cfg = config.resolve()
     return subprocess.run(
         [
             sys.executable,
@@ -314,11 +317,11 @@ def _run_scratch_pytest(
             "-m",
             "pytest",
             "-c",
-            str(config),
+            str(cfg),
             "--rootdir",
-            str(tmp_path),
+            str(root),
             "--confcutdir",
-            str(tmp_path),
+            str(root),
             "-q",
             "-p",
             "no:cacheprovider",
@@ -326,11 +329,17 @@ def _run_scratch_pytest(
             "no:xdist",
             *args,
         ],
-        cwd=tmp_path,
+        cwd=root,
         env=_scratch_pytest_env(),
         capture_output=True,
         encoding="utf-8",
     )
+
+
+def _pytest_minor_version(version: str) -> tuple[int, int]:
+    """Parse ``(major, minor)`` from a pytest version string."""
+    major, minor = version.strip().split(".")[:2]
+    return (int(major), int(minor))
 
 
 def test_pytest_file_args_must_keep_package_subtrees_contiguous(
@@ -345,11 +354,13 @@ def test_pytest_file_args_must_keep_package_subtrees_contiguous(
     'client' not found"). Path-sorted argv keeps every subtree contiguous
     and is safe. The interleaved run asserts the bug still reproduces —
     if a pytest upgrade makes it pass, the sort contract can go. Both
-    inner runs are hermetic (gr836742): whatever the outer gate's
-    selection, ordering, plugins or environment, the scratch tree's own
-    conftest and rootdir are all the inner run sees."""
-    tests = tmp_path / "tests"
-    config = tmp_path / "pytest.ini"
+    inner runs are hermetic (gr836742, gr8889115): whatever the outer
+    gate's selection, ordering, plugins, environment or cached
+    ``pytest.__version__``, the scratch tree's own conftest, rootdir and
+    inner pytest version are all that govern the assertion."""
+    root = tmp_path.resolve()
+    tests = root / "tests"
+    config = root / "pytest.ini"
     config.write_text("[pytest]\n", encoding="utf-8")
     pkg = tests / "pkg"
     pkg.mkdir(parents=True)
@@ -363,10 +374,17 @@ def test_pytest_file_args_must_keep_package_subtrees_contiguous(
         (pkg / f"{name}.py").write_text(
             f"def {name}(client):\n    assert client == 1\n", encoding="utf-8"
         )
-    (tests / "test_r.py").write_text("def test_r():\n    pass\n", encoding="utf-8")
+    version_file = root / "inner_pytest_version.txt"
+    (tests / "test_r.py").write_text(
+        "from pathlib import Path\n"
+        "import pytest\n\n\n"
+        "def test_r():\n"
+        f"    Path({str(version_file)!r}).write_text(pytest.__version__, encoding='utf-8')\n",
+        encoding="utf-8",
+    )
 
     sorted_run = _run_scratch_pytest(
-        tmp_path,
+        root,
         config,
         "tests/pkg/test_a.py",
         "tests/pkg/test_b.py",
@@ -376,19 +394,26 @@ def test_pytest_file_args_must_keep_package_subtrees_contiguous(
     # The scratch conftest was collected and bound: both client-fixture
     # tests ran and passed, not just collected.
     assert "3 passed" in sorted_run.stdout
+    version_file.unlink(missing_ok=True)
     interleaved = _run_scratch_pytest(
-        tmp_path,
+        root,
         config,
         "tests/pkg/test_a.py",
         "tests/test_r.py",
         "tests/pkg/test_b.py",
     )
+    # Judge the interleaved run against the INNER subprocess's own pytest
+    # version (gr8889115): if the container venv's pytest changed on disk
+    # after the outer worker imported pytest, the outer process's cached
+    # pytest.__version__ (9.0.3) disagrees with the fresh subprocess (9.1.1).
+    assert version_file.exists(), interleaved.stdout + interleaved.stderr
+    inner_version = version_file.read_text(encoding="utf-8").strip()
     # The deferred-binding shape landed in pytest 9.1; the local gate
     # image may still bake 9.0.x, where interleaved file args are
     # harmless (conftest fixtures bound to the plugin, not the first
     # Directory node). On >=9.1 the interleaved run MUST still error —
     # if a pytest upgrade makes it pass, the sort contract can go.
-    if tuple(int(v) for v in pytest.__version__.split(".")[:2]) >= (9, 1):
+    if _pytest_minor_version(inner_version) >= (9, 1):
         assert interleaved.returncode != 0, (
             "pytest no longer unbinds the package conftest on interleaved "
             "file args: the gate_fast.pack() path-sort contract and this "
@@ -397,6 +422,41 @@ def test_pytest_file_args_must_keep_package_subtrees_contiguous(
         assert "fixture 'client' not found" in interleaved.stdout + interleaved.stderr
     else:
         assert interleaved.returncode == 0, interleaved.stdout + interleaved.stderr
+
+
+def test_scratch_pytest_ignores_hostile_outer_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr8889115: hostile outer pytest env (PYTEST_ADDOPTS with -p and a
+    foreign --rootdir, PYTEST_PLUGINS, xdist worker vars, PYTHONPATH) must
+    not reach the scratch subprocess or prevent it from binding its own
+    ``client`` fixture."""
+    monkeypatch.setenv(
+        "PYTEST_ADDOPTS",
+        f"-p nonexistent_hostile_plugin --rootdir={REPO} -o addopts=-n2",
+    )
+    monkeypatch.setenv("PYTEST_PLUGINS", "nonexistent_hostile_plugin")
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw7")
+    monkeypatch.setenv("PYTHONPATH", str(REPO))
+    env = _scratch_pytest_env()
+    assert [k for k in env if k.startswith("PYTEST_")] == [
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD"
+    ]
+    assert env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
+    assert "PYTHONPATH" not in env
+    test_pytest_file_args_must_keep_package_subtrees_contiguous(tmp_path)
+
+
+@pytest.mark.parametrize("outer_version", ["9.0.3", "9.1.1"])
+def test_pytest_subtree_check_uses_inner_pytest_version_not_outer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outer_version: str
+) -> None:
+    """gr8889115: when the outer worker's cached ``pytest.__version__``
+    disagrees with the inner subprocess's installed pytest (e.g. outer 9.0.3
+    while inner is 9.1.1), the interleaved-args assertion must follow the
+    inner subprocess's version, not the outer process's."""
+    monkeypatch.setattr(pytest, "__version__", outer_version)
+    test_pytest_file_args_must_keep_package_subtrees_contiguous(tmp_path)
 
 
 def test_verdict_soak_name_and_no_other_soak_job() -> None:

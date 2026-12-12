@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._uv_scripts import run_uv_script
+
 # test_posix_only_guards.py requires this on a module that spawns bash and
 # execs a shell script (the launch tests do both).
 pytestmark = pytest.mark.skipif(
@@ -326,8 +328,14 @@ def launch(tmp_path: Path, env_file: Path | None) -> subprocess.CompletedProcess
     env["FAKE_TMUX_LOG"] = str(tmp_path / "tmux.log")
     if env_file is not None:
         env["DEVIN_TRUSTED_WORKSPACES"] = str(env_file)
-    return subprocess.run(
-        ["bash", str(DEVIN_TREE), "d-fake", "--session", "fake"],
+    # gr8889115: scripts/devin-tree invokes scripts/lib/devin_trust.py (a
+    # `uv run python` shebang script), so route through run_uv_script so the
+    # inner launch inherits UV_NO_SYNC=1 and cannot sync /opt/venv mid-suite.
+    return run_uv_script(
+        DEVIN_TREE,
+        "d-fake",
+        "--session",
+        "fake",
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -355,3 +363,42 @@ def test_failing_trust_step_still_launches(tmp_path: Path) -> None:
     assert "devin-tree: d-fake" in r.stdout
     assert "new-window" in (tmp_path / "tmux.log").read_text(encoding="utf-8")
     assert file.read_bytes() == b"not json{"
+
+
+def test_devin_tree_launch_tests_route_through_run_uv_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr8889115: scripts/devin-tree invokes scripts/lib/devin_trust.py
+    (a `uv run` shebang script), so both launch tests must route through
+    tests._uv_scripts.run_uv_script and force UV_NO_SYNC=1 even when the
+    parent environment carries UV_NO_SYNC=0."""
+    import tests._uv_scripts as uv_scripts
+
+    monkeypatch.setenv("UV_NO_SYNC", "0")
+    helper_calls: list[Path] = []
+    seen_env_values: list[str | None] = []
+    real_helper = uv_scripts.run_uv_script
+    real_subp_run = uv_scripts.subprocess.run
+
+    def spy_helper(path, *args, **kw):
+        helper_calls.append(Path(path))
+        return real_helper(path, *args, **kw)
+
+    def spy_subp_run(cmd, *args, **kw):
+        env = kw.get("env")
+        seen_env_values.append(env.get("UV_NO_SYNC") if isinstance(env, dict) else None)
+        return real_subp_run(cmd, *args, **kw)
+
+    monkeypatch.setattr(sys.modules[__name__], "run_uv_script", spy_helper)
+    monkeypatch.setattr(uv_scripts.subprocess, "run", spy_subp_run)
+
+    ok_dir = tmp_path / "ok"
+    ok_dir.mkdir()
+    test_launch_registers_trust(ok_dir)
+
+    fail_dir = tmp_path / "fail"
+    fail_dir.mkdir()
+    test_failing_trust_step_still_launches(fail_dir)
+
+    assert helper_calls == [DEVIN_TREE, DEVIN_TREE]
+    assert seen_env_values == ["1", "1"]

@@ -6,8 +6,11 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
+
+from tests._uv_scripts import run_uv_script
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
@@ -21,8 +24,10 @@ SCRIPT = ROOT / "scripts" / "backlog-lint"
 def _lint_result(
     d: Path, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["bash", str(SCRIPT), str(d)],
+    return run_uv_script(
+        "bash",
+        SCRIPT,
+        d,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -108,8 +113,10 @@ def test_relative_arg_resolves_against_caller_cwd(tmp_path: Path) -> None:
     d = tmp_path / "mybacklog"
     d.mkdir()
     (d / "x.md").write_text("# t\n\n- **x** — SHIPPED 2026-01-01\n", encoding="utf-8")
-    out = subprocess.run(
-        ["bash", str(SCRIPT), "mybacklog"],
+    out = run_uv_script(
+        "bash",
+        SCRIPT,
+        "mybacklog",
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -249,8 +256,44 @@ def test_prior_art_resolution_on_under_ci(tmp_path: Path) -> None:
     )
     env = {k: v for k, v in os.environ.items() if k != "PRECIS_BACKLOG_RESOLVER"}
     env["CI"] = "1"
+    # gr8889115: _lint_result launches through run_uv_script, which forces
+    # UV_NO_SYNC=1 last in the child env so scripts/backlog-handles (shebang
+    # `uv run python`) cannot sync /opt/venv mid-suite under live xdist workers.
     out = _lint_result(tmp_path, env=env).stdout
     assert "resolution off" not in out
+
+
+def test_prior_art_resolution_routes_through_run_uv_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gr8889115: backlog-lint invokes scripts/backlog-handles (a ``uv run``
+    shebang script) under CI=1, so the test launcher must route through
+    ``tests._uv_scripts.run_uv_script`` and force ``UV_NO_SYNC=1`` even when
+    the parent environment carries ``UV_NO_SYNC=0``."""
+    import tests._uv_scripts as uv_scripts
+
+    monkeypatch.setenv("UV_NO_SYNC", "0")
+    helper_calls: list[tuple[str, tuple[str, ...]]] = []
+    seen_env_values: list[str | None] = []
+    real_helper = uv_scripts.run_uv_script
+    real_subp_run = uv_scripts.subprocess.run
+
+    def spy_helper(path: Any, *args: Any, **kw: Any) -> Any:
+        helper_calls.append((os.fspath(path), tuple(os.fspath(a) for a in args)))
+        return real_helper(path, *args, **kw)
+
+    def spy_subp_run(cmd: Any, *args: Any, **kw: Any) -> Any:
+        env = kw.get("env")
+        seen_env_values.append(env.get("UV_NO_SYNC") if isinstance(env, dict) else None)
+        return real_subp_run(cmd, *args, **kw)
+
+    monkeypatch.setattr(sys.modules[__name__], "run_uv_script", spy_helper)
+    monkeypatch.setattr(uv_scripts.subprocess, "run", spy_subp_run)
+
+    test_prior_art_resolution_on_under_ci(tmp_path)
+
+    assert helper_calls == [("bash", (str(SCRIPT), str(tmp_path)))]
+    assert seen_env_values == ["1"]
 
 
 def test_prior_art_handle_with_no_verdict_fails(tmp_path: Path) -> None:

@@ -256,12 +256,17 @@ def test_tag_wipe_keeps_records_of_a_kind_gated_off_this_surface(
 def test_tag_wipe_keeps_a_tag_a_kind_rule_refuses(
     web_request: Request, content: Content, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """todo's OwnerLifts: only an owner source clears ``halt``. Before the fix
+    """todo's OwnerLifts: only an owner caller clears ``halt``. Before the fix
     a non-owner caller's wipe cleared it."""
-    from precis.todo import guards
+    from precis import principal
     from precis_web.routes import tags
 
-    monkeypatch.setattr(guards, "is_owner", lambda: False)
+    # Pin an owner ambient env (PRECIS_SOURCE=cli) so the test proves the gate
+    # actually consults principal.holds_owner_authority() rather than passing
+    # by accident when PRECIS_SOURCE is unset (gr8889488).
+    monkeypatch.setenv("PRECIS_SOURCE", "cli")
+    monkeypatch.delenv("PRECIS_CURRENT_SOURCE", raising=False)
+    monkeypatch.setattr(principal, "holds_owner_authority", lambda: False)
     todo = content.put("todo", text="Halted", tags=["halt"], owner=VIEWER)
 
     response = asyncio.run(
