@@ -585,6 +585,8 @@ class Where:
     since: datetime | None = None
     until: datetime | None = None
     after: int | None = None
+    #: Runs numbered below this one only (the upper twin of ``after``).
+    before: int | None = None
 
 
 @dataclass(frozen=True)
@@ -721,6 +723,9 @@ def _where(where: Where) -> tuple[str, tuple[Any, ...], bool]:
     if where.after is not None:
         clauses.append("r.id > %s")
         values.append(where.after)
+    if where.before is not None:
+        clauses.append("r.id < %s")
+        values.append(where.before)
     return " AND ".join(clauses) or "TRUE", tuple(values), bool(clauses)
 
 

@@ -20,11 +20,12 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import dataclasses
 import inspect
 import json
 import logging
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
@@ -751,7 +752,9 @@ def _require_capability_scope(
         raise denied
 
 
-def _credential_reads(ctx: Context | None) -> content_gate.Credential | None:
+def _credential_reads(
+    ctx: Context | None, *, runs: GrantedRuns | None = None
+) -> content_gate.Credential | None:
     """This request's verdict on a record a Content door reached.
 
     A door renders records the call did not name: a neighbour, a link
@@ -761,6 +764,12 @@ def _credential_reads(ctx: Context | None) -> content_gate.Credential | None:
     personal and capability verdicts depend on the kind only and are kept for
     the request; a slice grant is bound to the refs it names. ``None`` for a
     caller with no scoped credential.
+
+    The job door asks twice about a run: ``job`` with the run's record and
+    ``slice_reader_scope.RUN_CREDENTIAL_KIND`` with its number. A grant
+    admits the run only when it names that number and the record is the one
+    the named run's own row holds (``runs``: read off the rows before the
+    request runs, see ``_granted_runs``; read here when not given).
     """
     from precis import slice_reader_scope, slice_tokens
     from precis.mcp_identity import SCOPE_CAPABILITY
@@ -769,6 +778,7 @@ def _credential_reads(ctx: Context | None) -> content_gate.Credential | None:
     cap = scope.get(SCOPE_CAPABILITY)
     grant = scope.get(slice_tokens.SCOPE_GRANT_SCOPE)
     refs = scope.get(slice_tokens.SCOPE_GRANT_REFS) or ()
+    run_kind = slice_reader_scope.RUN_CREDENTIAL_KIND
 
     def owner_scope() -> contextlib.AbstractContextManager[None]:
         # The principal the transport stamped, unless a caller already bound
@@ -782,15 +792,37 @@ def _credential_reads(ctx: Context | None) -> content_gate.Credential | None:
     if not personal and cap is None and grant is None:
         return None
     kinds: dict[str, bool] = {}
+    # A grant names a job as users do, by run number (jo N); the gate asks
+    # about the job's core record. The runs are read once, before any door
+    # opens a transaction (gr8888667).
+    granted = (
+        GrantedRuns()
+        if grant is None
+        else runs
+        if runs is not None
+        else _granted_runs(_granted_run_numbers(refs))
+        if copied_jobs()
+        else GrantedRuns()
+    )
 
     def reads(kind: str, id: int) -> bool:
-        if kind not in kinds:
-            call = {"kind": kind, "id": id}
+        # A run number is judged under the job kind's own verdicts.
+        name = "job" if kind == run_kind else kind
+        if name not in kinds:
+            call = {"kind": name, "id": id}
             with owner_scope():
                 admitted = not personal or _personal_call_allowed("get", call)
-            kinds[kind] = admitted and (
+            kinds[name] = admitted and (
                 cap is None or _capability_refusal(cap, "get", call) is None
             )
+        if not kinds[name]:
+            return False
+        if kind == run_kind:
+            return grant is None or id in granted.numbers
+        if grant is not None and kind == "job":
+            # Never the boundary's handle check: ``id`` is a record id, and
+            # a ``jo`` handle names a run.
+            return id in granted.records
         return kinds[kind] and (
             grant is None
             or slice_reader_scope.refusal(
@@ -799,20 +831,125 @@ def _credential_reads(ctx: Context | None) -> content_gate.Credential | None:
             is None
         )
 
-    return reads
+    return CredentialReads(reads, by_run=grant is not None)
+
+
+@dataclasses.dataclass(frozen=True)
+class CredentialReads:
+    """A request's credential verdict, saying whether it is run-scoped.
+
+    Callable as ``content_gate.Credential``. ``by_run`` is True for a slice
+    grant, which names jobs by run: the job card shows such a caller no
+    outputs, since an output does not record the run that produced it
+    (``handlers.job._judged_by_run``). Personal and capability credentials
+    judge by kind, not by run.
+    """
+
+    judge: Callable[[str, int], bool]
+    by_run: bool
+
+    def __call__(self, kind: str, id: int) -> bool:
+        return self.judge(kind, id)
+
+
+@dataclasses.dataclass(frozen=True)
+class GrantedRuns:
+    """The runs a slice grant names, as their own rows say they are.
+
+    ``numbers``: the named runs that exist and have a record; ``records``:
+    those runs' records. A recordless or missing run is in neither.
+    """
+
+    numbers: frozenset[int] = frozenset()
+    records: frozenset[int] = frozenset()
+
+
+def _granted_run_numbers(refs: Iterable[str]) -> tuple[int, ...]:
+    """The run numbers a grant's refs name by ``jo N``; nothing else."""
+    from precis.utils import handle_registry
+
+    return tuple(
+        sorted(
+            {
+                parsed[2]
+                for parsed in (handle_registry.parse(str(ref)) for ref in refs)
+                if parsed is not None and parsed[0] == "job" and not parsed[1]
+            }
+        )
+    )
+
+
+def _granted_runs(numbers: Sequence[int]) -> GrantedRuns:
+    """Read the named runs off their own rows, in one statement.
+
+    Never from the caller: a named run that has no record (a recordless
+    run), or that is not found, gives nothing, so the grant reaches no
+    record through it. Any failure to read gives nothing either: the grant
+    then reaches no job. Blocking: the request guard runs it on a worker
+    thread (``request_runs``).
+    """
+    from precis import jobapi
+
+    if not numbers:
+        return GrantedRuns()
+    try:
+        store = getattr(_get_runtime(), "store", None)
+        if store is None:
+            return GrantedRuns()
+        with store.pool.connection() as conn:
+            found = jobapi.runs(
+                conn, jobapi.Where(ids=list(numbers)), limit=len(numbers)
+            )
+    except Exception:
+        log.warning("slice grant: the runs it names could not be read", exc_info=True)
+        return GrantedRuns()
+    named = [run for run in found if run.id in numbers and run.record is not None]
+    return GrantedRuns(
+        numbers=frozenset(run.id for run in named),
+        records=frozenset(run.record for run in named if run.record is not None),
+    )
+
+
+async def request_runs(ctx: Context | None) -> GrantedRuns | None:
+    """The request's granted runs, read on a worker thread; None when unscoped.
+
+    The request guard awaits this before it binds the credential, so the
+    run lookup (a pooled connection and one query) never blocks the event
+    loop. A request whose grant names no run reads nothing.
+    """
+    import anyio
+
+    from precis import slice_tokens
+
+    scope = _asgi_scope(ctx)
+    if scope.get(slice_tokens.SCOPE_GRANT_SCOPE) is None:
+        return None
+    numbers = _granted_run_numbers(scope.get(slice_tokens.SCOPE_GRANT_REFS) or ())
+    if not numbers or not copied_jobs():
+        # No run named, or no door here that serves a grant a job.
+        return GrantedRuns()
+    return await anyio.to_thread.run_sync(_granted_runs, numbers)
+
+
+def copied_jobs() -> bool:
+    """Whether the job kind is served by the copied layout's door here."""
+    return bool(getattr(getattr(_get_runtime(), "hub", None), "copied_database", False))
 
 
 @contextlib.contextmanager
-def request_credential(ctx: Context | None) -> Iterator[None]:
+def request_credential(
+    ctx: Context | None, *, runs: GrantedRuns | None = None
+) -> Iterator[None]:
     """Bind this request's credential for every Content door it reaches.
 
     The one binding: the server's request guard enters it around every
     content request handler (tools, batches, resources, resource templates,
     prompts, listings), so no entry binds its own and none can forget to. A
     request that carries a scoped credential and reaches a door without it is
-    refused by the gate (``precis.content.gate.credential``).
+    refused by the gate (``precis.content.gate.credential``). ``runs`` is the
+    grant's runs as ``request_runs`` read them off the event loop.
     """
-    with content_gate.credential(_credential_reads(ctx)):
+    with content_gate.credential(_credential_reads(ctx, runs=runs)):
         yield
 
 
@@ -867,7 +1004,9 @@ def _require_slice_grant_scope(
         fixes = slice_reader_scope.fixes_targets(
             getattr(_get_runtime(), "store", None), refs
         )
-    denied = slice_reader_scope.refusal(grant_scope, verb, payload, refs, fixes)
+    denied = slice_reader_scope.refusal(
+        grant_scope, verb, payload, refs, fixes, copied_jobs=copied_jobs()
+    )
     if denied is not None:
         raise denied
 

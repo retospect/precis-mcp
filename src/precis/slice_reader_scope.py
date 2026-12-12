@@ -17,7 +17,8 @@ Two scopes (:data:`precis.slice_tokens.SCOPES`):
 
 - ``reader`` — structure-first reads only: ``get``/``search`` on the
   free kinds (python, md, skill) plus ``get`` on the refs the grant
-  names — its own todo and the gripes it fixes.
+  names — its own todo and the gripes it fixes — and ``get`` on the job
+  runs it names by run number (``jo<N>``; gr8888667).
 - ``triage`` — the reader surface plus the gripe-triage write set:
   ``get``/``search`` on any gripe (selecting the one it claims), ``put``
   comments on its own todo and on gripes inside the *effective refs* —
@@ -56,6 +57,24 @@ _FREE_KINDS = frozenset({"python", "md", "skill"})
 #: both scopes, gripe under reader). Under triage the gripe kind opens:
 #: searching and reading any gripe IS the selection half of the job.
 _BOUND_KINDS = frozenset({"todo", "gripe"})
+
+#: Kinds a grant reaches by ``get`` on the runs it names, and by no other
+#: verb (gr8888667): a job by its run number, ``jo<N>`` in ``refs``, the
+#: way users name jobs. Search on it stays refused (it would list runs the
+#: grant never named); the job door judges the run's record against the
+#: request's credential, which reads the records of the named runs off
+#: their own rows (``tools.core._granted_job_records``). Only on the copied
+#: layout: the legacy job door renders queue counts and lines over runs it
+#: never judges, so there a job get stays refused (``refusal``'s
+#: ``copied_jobs``).
+_RUN_KINDS = frozenset({"job"})
+
+#: The kind name the job door asks the request's credential about a run
+#: NUMBER with (``Credential(RUN_CREDENTIAL_KIND, number)``), beside the
+#: ``job`` record it asks about. A retry keeps its predecessor's record
+#: under a new number, so a grant that names one attempt must not reach
+#: the others through the record they share.
+RUN_CREDENTIAL_KIND = "job.run"
 
 _VERBS = {
     "reader": frozenset({"get", "search"}),
@@ -98,7 +117,8 @@ _NEXT = {
     "reader": (
         "allowed: get/search on kind python, md or skill; "
         'get {"path": "todo/get"} or {"path": "gripe/get"} on the refs your grant names '
-        "(your todo, the gripes it fixes)"
+        "(your todo, the gripes it fixes); "
+        'get {"path": "job/get"} on the runs your grant names (jo<N>)'
     ),
     "triage": (
         "allowed: the reader surface plus search/get on any gripe, "
@@ -227,6 +247,12 @@ def _read_refusal(
     shape = _get_refusal(scope, payload)
     if shape is not None:
         return shape
+    for kind in kinds & _RUN_KINDS:
+        if not _ids_resolving(kind, payload.get("id"), refs):
+            return _deny(
+                f"slice scope {scope!r}: job get is bound to the runs your grant names",
+                scope,
+            )
     for kind in kinds & _BOUND_KINDS:
         ident = payload.get("id")
         if kind == "todo":
@@ -443,6 +469,8 @@ def refusal(
     payload: dict[str, Any],
     refs: Any,
     fixes: Any = None,
+    *,
+    copied_jobs: bool = False,
 ) -> Denied | None:
     """``None`` when the call is inside the grant's surface, else the
     :class:`Denied` both checkpoints raise or render.
@@ -453,6 +481,9 @@ def refusal(
     no mint could have written it. ``fixes`` is the caller's live read
     of the own todo's ``fixes`` links (:func:`fixes_targets`) — an
     iterable of gripe handles, or ``None`` when the read could not run.
+    ``copied_jobs`` says the job kind is served by the copied layout's
+    door, the only job door that judges a run against the request's
+    credential: on any other layout a job get stays refused.
     """
     if scope not in _VERBS:
         return Denied(
@@ -470,8 +501,10 @@ def refusal(
     if not isinstance(kind, str) or not kind.strip():
         return _deny(f"slice scope {scope!r}: {verb} needs kind=", scope)
     kinds = {k.strip() for k in kind.split(",") if k.strip()}
-    if not kinds or not kinds <= _FREE_KINDS | _BOUND_KINDS:
-        bad = sorted(kinds - _FREE_KINDS - _BOUND_KINDS) or sorted(kinds)
+    runs = _RUN_KINDS if verb == "get" and copied_jobs else frozenset()
+    served = _FREE_KINDS | _BOUND_KINDS | runs
+    if not kinds or not kinds <= served:
+        bad = sorted(kinds - served) or sorted(kinds)
         return _deny(
             f"slice scope {scope!r} does not serve kind {','.join(bad)!r}", scope
         )
@@ -482,4 +515,4 @@ def refusal(
     return _write_refusal(verb, kinds, payload, refset, fixset)
 
 
-__all__ = ["fixes_targets", "refusal"]
+__all__ = ["RUN_CREDENTIAL_KIND", "fixes_targets", "refusal"]

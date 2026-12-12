@@ -91,6 +91,7 @@ from precis.jobrows.live import queue as jobrow_live
 from precis.mcpd.verbcall import render_verb
 from precis.protocol import KindSpec
 from precis.response import Response
+from precis.slice_reader_scope import RUN_CREDENTIAL_KIND
 from precis.store import Tag
 from precis.store._mappers import (
     _REFS_COLS_ALIASED,
@@ -1136,6 +1137,9 @@ _COPIED_TIMELINE = 20
 _COPIED_OUTPUTS = 10
 #: Job records a copied-database words search ranks before filtering runs.
 _COPIED_FIND_CAP = 200
+#: Runs (a list) or ranked job records (a search) one copied-database
+#: listing judges at most, however few of them the caller may read.
+_COPIED_SCAN_CAP = 1000
 _COPIED_CARD_NEXT = 'get {"path": "job/get", "id": "<job>"}'
 _COPIED_LIST_NEXT = (
     'search {"t": "job"} (filters: q, tags, job_type, status, since, until); '
@@ -1365,6 +1369,81 @@ _SETTINGS_PUT_NEXT = (
 )
 
 
+#: The record types a run files under its job record (job.run's first
+#: migration registers them beside ``job``).
+_JOB_OUTPUT_TYPES: tuple[str, ...] = ("job_summary", "job_result")
+
+#: What a job card says in place of its outputs to a caller judged by a run
+#: grant (coordinator rule C): an output does not record its producing run.
+_RUN_GRANT_OUTPUTS = "outputs are not shown under a run grant yet"
+
+
+def _judged_by_run(who: gate.Principal) -> bool:
+    """Whether the caller's credential is a run-scoped grant.
+
+    The request's credential says so itself (``by_run``, set by
+    ``tools.core._credential_reads`` for a slice grant). One that does not
+    say is taken as run-scoped: the card then withholds rather than shows.
+    No credential at all is an unscoped caller.
+    """
+    if who.credential is None:
+        return False
+    return getattr(who.credential, "by_run", True) is not False
+
+
+#: The labels a run-scoped card may carry, and nothing else (coordinator,
+#: round 4). Each is the run's own column or event, never one inherited from
+#: a parent, a plan or an earlier attempt: the number (``# jo``), state,
+#: job type, its own created/started/finished times, the events filed on the
+#: run itself, and the outputs line. No error line (closing round): other
+#: code writes other records' facts into ``run.error`` (``owner_hold.
+#: cancel_queued`` copies the owner's reason into each cancelled child,
+#: ``run_slice._todo_rejection`` names the todo and its terminal status), so
+#: the state, which already says failed or cancelled, is all a grant reads.
+SCOPED_CARD_LABELS: tuple[str, ...] = (
+    "# jo",
+    "state",
+    "job_type",
+    "created",
+    "started",
+    "finished",
+    "## timeline",
+    "-",
+    _RUN_GRANT_OUTPUTS,
+)
+
+
+def _scoped_card(run: jobapi.Run, history: Sequence[jobrun.Event]) -> str:
+    """A job card for a caller judged by a run-scoped grant: an allow-list.
+
+    Built on its own, not by subtracting from the full card, so a field the
+    full card gains later reaches such a caller only when it is added here.
+    Absent by construction: the attempt ordinal and "retry of" (they count
+    and name other attempts), the parent, executor, origin and priority
+    (origin and priority can come from the parent or the plan), the job
+    record's title, text and tags (shared with every attempt), the summary,
+    outputs, queue position or counts, event actors and payload notes, the
+    error text (it can carry another record's identity or state), and every
+    event filed on another record than the run's own. The newest
+    events are counted after that filter, so a hidden event leaves no gap.
+    ``history`` is every event of this run, oldest first.
+    """
+    own = [e for e in history if e.record is None or e.record == run.record]
+    newest = own[-_COPIED_TIMELINE:]
+    lines = [
+        f"# jo{run.id}",
+        f"state: {run.state}",
+        f"job_type: {run.job_type}",
+        f"created: {_fmt_utc(run.created_at)}",
+        f"started: {_fmt_utc(run.started_at)}",
+        f"finished: {_fmt_utc(run.finished_at)}",
+    ]
+    lines.append(f"## timeline (newest {_COPIED_TIMELINE} events on this run)")
+    lines += [f"- {_fmt_utc(e.at)} {e.event}" for e in newest] or ["- none"]
+    lines.append(_RUN_GRANT_OUTPUTS)
+    return "\n".join(lines)
+
+
 class _JobDoor:
     """The job kind's gates, as ``precis.content.gate`` reads them off a door.
 
@@ -1386,8 +1465,13 @@ class _JobDoor:
 
     @classmethod
     def kept_types(cls) -> tuple[str, ...]:
-        """A job keeps no piece types: only its own record type."""
-        return (cls.type,)
+        """The job record, and the outputs a run files under it.
+
+        A summary or a result is a piece of its job: the gate judges it by
+        the job record it hangs under (``gate._judge_pieces``), so a card
+        shows an output only to a caller who may read that job.
+        """
+        return (cls.type, *_JOB_OUTPUT_TYPES)
 
     def _content(self) -> Content:
         """The open request's Content, as ContentHandler._content answers it.
@@ -1517,8 +1601,17 @@ class JobHandler(NumericRefHandler):
         return self._coerce_id(id)
 
     def _copied_get(
-        self, *, id: Any, view: str | None, q: Any, extras: dict[str, Any]
+        self,
+        *,
+        id: Any,
+        view: str | None,
+        q: Any,
+        extras: dict[str, Any],
+        who: gate.Principal | None = None,
     ) -> Response:
+        # The caller is read once, before any connection is taken: the
+        # principal reads the users table on a pooled connection of its own.
+        who = self._principal() if who is None else who
         stray = sorted(k for k, v in {**extras, "q": q}.items() if v is not None)
         if isinstance(id, str) and id.strip().startswith("/"):
             path, _, query = id.strip().partition("?")
@@ -1530,12 +1623,16 @@ class JobHandler(NumericRefHandler):
                     next='search {"t": "job", "status": "<state>", "job_type": "<type>"}',
                 )
             if path == "/recent":
-                return self._copied_list(where=jobapi.Where(), page=1, page_size=10)
+                return self._copied_list(
+                    where=jobapi.Where(), page=1, page_size=10, who=who
+                )
             raise self._copied_refusal(f"the {path} view", _COPIED_LIST_NEXT)
         if isinstance(id, list):
             return Response(
                 body="\n\n".join(
-                    self._copied_get(id=one, view=view, q=q, extras=extras).body
+                    self._copied_get(
+                        id=one, view=view, q=q, extras=extras, who=who
+                    ).body
                     for one in id
                 )
             )
@@ -1550,24 +1647,36 @@ class JobHandler(NumericRefHandler):
                 f"{stray} do not apply to a job card on the new layout",
                 next=_COPIED_CARD_NEXT,
             )
-        return Response(body=self._copied_card(self._copied_id(id)))
+        return Response(body=self._copied_card(self._copied_id(id), who))
 
-    def _copied_card(self, number: int) -> str:
-        """State, request, timeline, outputs and error head of one run."""
-        from precis.runtime.dispatch import request_actor
+    def _copied_card(self, number: int, who: gate.Principal) -> str:
+        """State, request, timeline, outputs and error head of one run.
 
+        The run is judged before anything about it is read or said: one the
+        caller may not get answers exactly as a missing number. What the
+        card reaches beyond the run (its parent, the run it retries, its
+        outputs) is judged as reached and left out when the caller may not
+        read it, so the card names nothing the caller could not get.
+        """
         with self.store.pool.connection() as conn:
             run = jobapi.get(conn, number)
-            if run is None:
+            if run is None or not self._visible_runs(conn, [run], who, named=True):
                 raise NotFound(f"job id={number} not found", next=_COPIED_LIST_NEXT)
-            content = bind(conn, actor=request_actor())
+            if _judged_by_run(who):
+                # Built from an allow-list, not by subtracting from the full
+                # card (coordinator, round 4).
+                return _scoped_card(run, jobapi.history(conn, [number]))
+            door = self._door(conn)
+            content = door._content()
             records = (
                 content.get(run.record, follow=False) if run.record is not None else []
             )
             events = jobapi.history(conn, [number], newest=_COPIED_TIMELINE)
+            # A caller judged by a run grant never reaches here (see
+            # _scoped_card): an output does not say which run produced it.
             found = (
                 content.find(
-                    types=("job_summary", "job_result"),
+                    types=_JOB_OUTPUT_TYPES,
                     under=run.record,
                     # Core orders "created" newest first ("-created" oldest).
                     order="created",
@@ -1576,6 +1685,43 @@ class JobHandler(NumericRefHandler):
                 if run.record is not None
                 else []
             )
+            outputs = list(found) if isinstance(found, list) else []
+            outputs = [
+                row
+                for row, verdict in zip(
+                    outputs, gate.check_read(who, outputs, door=door), strict=True
+                )
+                if verdict is None
+            ]
+            # An event may be filed on another record than the run's own (a
+            # parent's halt assessment, a quest): it is shown only when
+            # that record could be named, and judged before any part of it.
+            reached = self._nameable_records(
+                conn,
+                [
+                    *([run.parent] if run.parent is not None else []),
+                    *(
+                        e.record
+                        for e in events
+                        if e.record is not None and e.record != run.record
+                    ),
+                ],
+                who,
+            )
+            parent = run.parent if run.parent in reached else None
+            events = [
+                e
+                for e in events
+                if e.record in (None, run.record) or e.record in reached
+            ]
+            retried = run.retry_of
+            if retried is not None:
+                earlier = jobapi.get(conn, retried)
+                if earlier is None or not self._visible_runs(conn, [earlier], who):
+                    retried = None
+        # A scoped caller is shown no payload note: its free text and the
+        # ids in it (todos, quests, hosts) are not records the gate can judge.
+        scoped = who.credential is not None
         record = records[0] if records else None
         title = record.title if record is not None and record.title else run.job_type
         lines = [
@@ -1584,10 +1730,10 @@ class JobHandler(NumericRefHandler):
             f" · origin={run.origin} · prio={prio_display(run.prio)}",
         ]
         family = [f"attempt {run.attempt}"]
-        if run.retry_of is not None:
-            family.append(f"retry of jo{run.retry_of}")
-        if run.parent is not None:
-            family.append(f"parent {run.parent}")
+        if retried is not None:
+            family.append(f"retry of jo{retried}")
+        if parent is not None:
+            family.append(f"parent {parent}")
         lines.append(" · ".join(family))
         lines.append(
             f"created {_fmt_utc(run.created_at)} by {run.created_by} · "
@@ -1605,14 +1751,101 @@ class JobHandler(NumericRefHandler):
             lines += ["", str(record.text).strip()]
         lines += ["", f"## timeline (newest {_COPIED_TIMELINE} events)"]
         lines += [
-            f"- {_fmt_utc(e.at)} {e.event} by {e.actor}{_event_note(e.payload)}"
+            f"- {_fmt_utc(e.at)} {e.event} by {e.actor}"
+            + ("" if scoped else _event_note(e.payload))
             for e in events
         ] or ["- none"]
-        if isinstance(found, list) and found:
+        if outputs:
             lines += ["", f"## outputs (newest {_COPIED_OUTPUTS})"]
-            for r in found:
+            for r in outputs:
                 lines += _output_lines(r)
         return "\n".join(lines)
+
+    def _nameable_records(
+        self, conn: Connection, ids: Sequence[int], who: gate.Principal
+    ) -> frozenset[int]:
+        """The ids among ``ids`` a card may name: each one's own get would answer.
+
+        A record the card reaches (the parent, an event's record) is judged
+        as reached (``gate.check_read``), then by the owning door's rules
+        for a get of it (``ContentHandler._resolve``): a live record is
+        named; a retired one only when it was replaced by a live successor
+        of its own type that the caller may read too; a retired one with no
+        successor answers Gone there, so it is not named here.
+        """
+        wanted = sorted(set(ids))
+        if not wanted:
+            return frozenset()
+        door = self._door(conn)
+        content = door._content()
+        rows = content.get(wanted, view="keywords", follow=False)
+        verdicts = gate.check_read(who, rows, door=door)
+        named: set[int] = set()
+        for row, verdict in zip(rows, verdicts, strict=True):
+            if verdict is not None:
+                continue
+            if row.retired_at is None:
+                named.add(row.id)
+                continue
+            if row.replaced_by is None:
+                continue
+            successors = content.get(row.id, view="keywords")
+            if (
+                successors
+                and successors[0].id != row.id
+                and successors[0].type == row.type
+                and successors[0].retired_at is None
+                and gate.readable(who, successors[0], door=door)
+            ):
+                named.add(row.id)
+        return frozenset(named)
+
+    def _visible_runs(
+        self,
+        conn: Connection,
+        runs: Sequence[jobapi.Run],
+        who: gate.Principal,
+        *,
+        named: bool = False,
+    ) -> list[jobapi.Run]:
+        """The runs the caller may read, in order; the others leave nothing.
+
+        A run with a record is judged on that record as a Content door
+        judges a record it reached (``gate.check_read``: the kind on this
+        surface, the owner, the request's credential); ``named`` runs are
+        also judged as asked, the way ``_admits_run`` judges an id the call
+        gave. The records of the batch are read in one statement. A run
+        without a record gives a credential nothing to judge: only a caller
+        with no scoped credential reads it. A surface that gates the job
+        kind off reads none.
+
+        The credential is also asked about the run's NUMBER
+        (``RUN_CREDENTIAL_KIND``): a retry keeps its predecessor's record
+        under a new number, so a credential that admits one attempt must
+        not reach another through the record they share.
+        """
+        if not runs or _JOB_DOOR.type in who.disabled:
+            return []
+        runs = [run for run in runs if who.admits(RUN_CREDENTIAL_KIND, run.id)]
+        door = self._door(conn)
+        wanted = sorted({run.record for run in runs if run.record is not None})
+        found = (
+            door._content().get(wanted, view="keywords", follow=False) if wanted else []
+        )
+        rows = [row for row in found if row.type == _JOB_DOOR.type]
+        passed = {row.id for row in rows}
+        for asked in (True, False) if named else (False,):
+            for row, verdict in zip(
+                rows, gate.check_read(who, rows, door=door, asked=asked), strict=True
+            ):
+                if verdict is not None:
+                    passed.discard(row.id)
+        return [
+            run
+            for run in runs
+            if (run.record is None and who.credential is None)
+            or (run.record is not None and run.record in passed)
+        ]
 
     def _copied_search(
         self,
@@ -1665,29 +1898,58 @@ class JobHandler(NumericRefHandler):
             since=_job_window_bound(since, "since"),
             until=_job_window_bound(until, "until"),
             after=None if low is None else low - 1,
+            before=None if high is None else high + 1,
         )
         text = fold_match_all_q(q)
+        # Read before any connection is taken (see _copied_get).
+        who = self._principal()
         if not text and not tags:
             return self._copied_list(
-                where=where, page=page, page_size=page_size, id_max=high
+                where=where, page=page, page_size=page_size, who=who
             )
-        from precis.runtime.dispatch import request_actor
 
         # Read ranked job records a page at a time and apply the run filters
-        # to each page, until the requested rows are filled or the matches
-        # run out: a cutoff before the filters would hide later matches.
+        # and the caller's judgment to each page, until the requested rows
+        # are filled or the matches run out: a cutoff before the filters
+        # would hide later matches, and one before the judgment would let a
+        # hidden run shorten the page or mark a gap.
         wanted_rows = page * page_size + 1
         runs: list[jobapi.Run] = []
+        if _JOB_DOOR.type in who.disabled:
+            # Nothing would pass: read nothing.
+            return self._copied_rows(runs, page=page, page_size=page_size, matched=True)
+        run_filtered = any(
+            value is not None
+            for value in (
+                where.job_type,
+                where.states,
+                where.since,
+                where.until,
+                where.after,
+                where.before,
+            )
+        )
         with self.store.pool.connection() as conn:
-            content = bind(conn, actor=request_actor())
+            content = self._door(conn)._content()
+            # The run filters choose the candidate records before any ranking
+            # is spent: a narrowing the page recommends always reaches a
+            # match, however far down the unfiltered ranking it sits.
+            among: list[int] | None = None
+            if run_filtered:
+                among = sorted(
+                    {r.record for r in jobapi.runs(conn, where) if r.record is not None}
+                )
             offset = 0
-            while len(runs) < wanted_rows:
+            # At most _COPIED_SCAN_CAP ranked records are read; the page says
+            # how to narrow whenever it is not filled.
+            while among != [] and len(runs) < wanted_rows and offset < _COPIED_SCAN_CAP:
                 hits = content.find(
                     types="job",
                     q=text or None,
                     by="words",
                     tags=tags,
-                    limit=_COPIED_FIND_CAP,
+                    among=among,
+                    limit=min(_COPIED_FIND_CAP, _COPIED_SCAN_CAP - offset),
                     offset=offset,
                 )
                 order = [r.id for r in hits] if isinstance(hits, list) else []
@@ -1696,9 +1958,8 @@ class JobHandler(NumericRefHandler):
                 offset += len(order)
                 rank = {record: i for i, record in enumerate(order)}
                 found = jobapi.runs(conn, _dc_replace(where, record=order))
-                found = [r for r in found if high is None or r.id <= high]
                 found.sort(key=lambda r: (rank.get(r.record or 0, len(rank)), -r.id))
-                runs += found
+                runs += self._visible_runs(conn, found, who)
                 if len(order) < _COPIED_FIND_CAP:
                     break
         return self._copied_rows(runs, page=page, page_size=page_size, matched=True)
@@ -1709,19 +1970,36 @@ class JobHandler(NumericRefHandler):
         where: jobapi.Where,
         page: int,
         page_size: int,
-        id_max: int | None = None,
+        who: gate.Principal | None = None,
     ) -> Response:
-        limit = page * page_size + 1
+        """Newest runs first, only those the caller may read.
+
+        The rows are judged before the page is cut, so a run the caller may
+        not read leaves no row, no count and no gap: the read widens until
+        the page is filled from the runs that pass, the runs run out, or
+        the scan budget is spent. ``where`` carries the id bounds itself.
+        """
+        who = self._principal() if who is None else who
+        wanted = page * page_size + 1
+        runs: list[jobapi.Run] = []
+        if _JOB_DOOR.type in who.disabled:
+            # Nothing would pass: read nothing.
+            return self._copied_rows(
+                runs, page=page, page_size=page_size, matched=False
+            )
         with self.store.pool.connection() as conn:
-            if id_max is not None:
-                # The run filter has a lower id bound only: read past the
-                # newer runs above the bound, then drop them.
-                above = jobapi.count(conn, _dc_replace(where, after=id_max))
-                limit += above[0].n if above else 0
-            runs = jobapi.runs(conn, where, limit=limit)
-        if id_max is not None:
-            runs = [r for r in runs if r.id <= id_max]
-        return self._copied_rows(runs, page=page, page_size=page_size, matched=False)
+            # At most _COPIED_SCAN_CAP runs are judged; the page says how to
+            # narrow whenever it is not filled.
+            scan = min(wanted, _COPIED_SCAN_CAP)
+            while True:
+                read = jobapi.runs(conn, where, limit=scan)
+                runs = self._visible_runs(conn, read, who)
+                if len(runs) >= wanted or len(read) < scan or scan >= _COPIED_SCAN_CAP:
+                    break
+                scan = min(scan * 2, _COPIED_SCAN_CAP)
+        return self._copied_rows(
+            runs[:wanted], page=page, page_size=page_size, matched=False
+        )
 
     @staticmethod
     def _copied_rows(
@@ -1756,6 +2034,18 @@ class JobHandler(NumericRefHandler):
                 (
                     'the same search plus "status", "job_type" or "since"',
                     "more matches than shown: narrow it",
+                )
+            )
+        else:
+            # Said whenever the page is not filled, for every caller alike:
+            # whether the scan budget ran out, or runs were hidden, or there
+            # were no more runs never changes the answer.
+            nexts.append(
+                (
+                    'the same search plus "status", "job_type", "since" or "until"',
+                    f"only the {_COPIED_SCAN_CAP} best-ranked matching jobs are read"
+                    if matched
+                    else f"only the newest {_COPIED_SCAN_CAP} matching runs are read",
                 )
             )
         return Response(body="\n".join(lines) + render_next_section(nexts))

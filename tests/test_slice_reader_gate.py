@@ -14,7 +14,7 @@ known set fails closed.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -118,6 +118,151 @@ def test_reader_shape_minimums(verb: str, payload: dict[str, Any]) -> None:
 def test_reader_other_kinds_refused(kind: str) -> None:
     _refused("reader", "get", {"kind": kind, "id": "x"})
     _refused("reader", "get", {"kind": f"python,{kind}", "id": "x"})
+
+
+RUNS = frozenset({"td900", "jo700"})
+
+
+@pytest.mark.parametrize("scope", ["reader", "triage"])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"kind": "job", "id": "jo700"},
+        {"kind": "job", "id": 700},
+        {"kind": "job", "id": "job:700"},
+        {"kind": "job", "id": ["jo700"]},
+    ],
+)
+def test_a_grant_gets_the_runs_it_names(scope: str, payload: dict[str, Any]) -> None:
+    """gr8888667: a grant names a job as users do, by run number, where the
+    copied layout's job door judges it; on any other layout the get stays
+    refused, the default."""
+    assert (
+        slice_reader_scope.refusal(scope, "get", payload, RUNS, (), copied_jobs=True)
+        is None
+    )
+    exc = slice_reader_scope.refusal(scope, "get", payload, RUNS, ())
+    assert isinstance(exc, Denied) and exc.next
+
+
+def _stamped(
+    monkeypatch: pytest.MonkeyPatch, *, copied: bool
+) -> tuple[Any, dict[str, Any]]:
+    """A reader grant naming jo700, served by a runtime of the given layout."""
+    from types import SimpleNamespace
+
+    from precis import slice_tokens
+    from precis.tools import core as tools_core
+
+    stamp = {
+        slice_tokens.SCOPE_SLICE_ID: "td900j1",
+        slice_tokens.SCOPE_GRANT_SCOPE: "reader",
+        slice_tokens.SCOPE_GRANT_REFS: tuple(RUNS),
+    }
+    runtime = SimpleNamespace(
+        hub=SimpleNamespace(copied_database=copied),
+        store=None,
+        render_error=lambda error: f"refused: {error}",
+    )
+    monkeypatch.setattr(tools_core, "_get_runtime", lambda: runtime)
+    monkeypatch.setattr(tools_core, "_asgi_scope", lambda ctx: stamp)
+    return tools_core, {"kind": "job", "id": "jo700"}
+
+
+@pytest.mark.parametrize("copied", [False, True])
+def test_a_granted_job_get_is_admitted_only_where_the_copied_door_serves_it(
+    monkeypatch: pytest.MonkeyPatch, copied: bool
+) -> None:
+    """On a legacy database the job door renders queue lines over runs it
+    never judges: both the request boundary and the dispatch backstop
+    refuse a granted job get there, and admit it on the copied layout."""
+    from mcp import types
+
+    from precis import server
+
+    tools_core, payload = _stamped(monkeypatch, copied=copied)
+    monkeypatch.setattr(server, "_request_calls", lambda request: [("get", payload)])
+    request = types.CallToolRequest(
+        method="tools/call",
+        params=types.CallToolRequestParams(name="get", arguments={}),
+    )
+    boundary = server._slice_request_refusal(request, cast(Any, None))
+    if copied:
+        assert boundary is None
+        tools_core._require_slice_grant_scope("get", payload, None)
+    else:
+        assert boundary is not None and "does not serve kind 'job'" in boundary
+        with pytest.raises(Denied, match="does not serve kind 'job'"):
+            tools_core._require_slice_grant_scope("get", payload, None)
+
+
+def test_no_run_is_read_where_no_door_serves_a_grant_a_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a legacy database a grant reaches no job, so the guard reads no
+    run for it."""
+    import anyio
+
+    tools_core, _ = _stamped(monkeypatch, copied=False)
+    called: list[Any] = []
+    monkeypatch.setattr(tools_core, "_granted_runs", lambda numbers: called.append(1))
+    runs = anyio.run(tools_core.request_runs, None)
+    assert runs is not None and not runs.numbers and not runs.records
+    assert called == []
+
+
+def test_the_runs_a_grant_names_are_read_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The request guard awaits the run lookup on a worker thread, once per
+    request, with the grant's run numbers only."""
+    import threading
+
+    import anyio
+
+    tools_core, _ = _stamped(monkeypatch, copied=True)
+    seen: list[tuple[tuple[int, ...], int]] = []
+
+    def lookup(numbers: tuple[int, ...]) -> Any:
+        seen.append((tuple(numbers), threading.get_ident()))
+        return tools_core.GrantedRuns(numbers=frozenset({700}))
+
+    monkeypatch.setattr(tools_core, "_granted_runs", lookup)
+    loop: list[int] = []
+
+    async def guard() -> Any:
+        loop.append(threading.get_ident())
+        return await tools_core.request_runs(None)
+
+    runs = anyio.run(guard)
+    assert runs is not None and runs.numbers == frozenset({700})
+    assert [numbers for numbers, _ in seen] == [(700,)]
+    assert seen[0][1] != loop[0]
+
+
+@pytest.mark.parametrize("scope", ["reader", "triage"])
+@pytest.mark.parametrize(
+    "verb,payload",
+    [
+        ("get", {"kind": "job", "id": "jo701"}),
+        ("get", {"kind": "job", "id": ["jo700", "jo701"]}),
+        ("get", {"kind": "job", "id": "/recent"}),
+        ("get", {"kind": "job"}),
+        ("get", {"kind": "job", "id": "td900"}),
+        ("get", {"kind": "job", "id": "jo700", "view": "transcript"}),
+        ("search", {"kind": "job", "q": "x"}),
+        ("put", {"kind": "job", "id": "jo700", "text": "x"}),
+        ("tag", {"kind": "job", "id": "jo700", "add": ["STATUS:cancel_requested"]}),
+        ("link", {"kind": "job", "id": "jo700", "target": "gr800", "rel": "fixes"}),
+    ],
+)
+def test_a_grant_reaches_no_other_run_and_writes_none(
+    scope: str, verb: str, payload: dict[str, Any]
+) -> None:
+    """Only get, only on the runs the grant names: no list, no search, no
+    write on a job, a named one included."""
+    exc = slice_reader_scope.refusal(scope, verb, payload, RUNS, (), copied_jobs=True)
+    assert isinstance(exc, Denied) and exc.next
 
 
 @pytest.mark.parametrize("kind", ["todo", "gripe"])

@@ -343,6 +343,12 @@ def test_filters_apply_to_every_match_not_only_the_first_page(
     _call(runtime, "tag", kind="job", id=last, add=["STATUS:cancel_requested"])
     found = _call(runtime, "search", kind="job", q="lantern", status="cancelled")
     assert re.findall(r"jo(\d+) · STATUS", found) == [str(last)], found
+    # The run filters choose the candidates before the ranking budget is
+    # spent: a scan budget smaller than the matches still reaches the
+    # last-ranked one through the narrowing the page recommends.
+    monkeypatch.setattr(job_handler, "_COPIED_SCAN_CAP", 2)
+    found = _call(runtime, "search", kind="job", q="lantern", status="cancelled")
+    assert re.findall(r"jo(\d+) · STATUS", found) == [str(last)], found
 
 
 def test_event_text_and_error_are_masked_on_the_card(
@@ -617,6 +623,601 @@ def test_a_scoped_caller_cannot_cancel_a_run_without_a_record(
     door.tag(id=number, add=["STATUS:cancel_requested"])
     after = jobapi.get(conn, number)
     assert after is not None and after.state == "cancelled"
+
+
+# ── the content gate on every read (gr8888668, gr8888667) ──────────────────
+
+MISSING = 999999999
+
+
+def _record_of(conn: psycopg.Connection[Any], number: int) -> int:
+    run = jobapi.get(conn, number)
+    assert run is not None and run.record is not None
+    return run.record
+
+
+def _as_missing(runtime: PrecisRuntime, number: int, **args: Any) -> None:
+    """The refusal for ``number`` reads exactly as the one for a missing id."""
+    hidden = _refused(runtime, "get", kind="job", id=number, **args)
+    missing = _refused(runtime, "get", kind="job", id=MISSING, **args)
+    assert hidden.replace(str(number), "N") == missing.replace(str(MISSING), "N")
+
+
+def _kinds(judge: Any) -> Any:
+    """A credential that judges by kind (personal, capability), not by run:
+    it reads the full card, judged as reached."""
+    from precis.tools import core as tools_core
+
+    return tools_core.CredentialReads(judge, by_run=False)
+
+
+def _has_card(body: str, number: int) -> bool:
+    """Whether ``body`` holds the card of run ``number``, full or scoped."""
+    return re.search(rf"^# jo{number}(?: |$)", body, re.MULTILINE) is not None
+
+
+def _rows(body: str) -> list[int]:
+    return [int(n) for n in re.findall(r"jo(\d+) · STATUS", body)]
+
+
+def test_every_read_shows_a_credential_only_the_jobs_it_admits(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    job_store_connection: psycopg.Connection[Any],
+) -> None:
+    """Card, view=result, a batch, /recent, the plain list, the filters, a
+    words search and a tag search: a run whose record the credential
+    refuses answers as a missing id where it was named, and leaves no row,
+    count or continuation where a query produced it."""
+    runtime, _, parent = copied
+    conn = job_store_connection
+    shown = _submit(runtime, parent, text="marigold shown")
+    hidden = _submit(runtime, parent, text="marigold hidden")
+    _call(runtime, "tag", kind="job", id=hidden, add=["topic:marigold"])
+    _call(runtime, "tag", kind="job", id=shown, add=["topic:marigold"])
+    refused = _record_of(conn, hidden)
+    with gate.credential(lambda kind, id: id != refused):
+        assert _has_card(_call(runtime, "get", kind="job", id=shown), shown)
+        _as_missing(runtime, hidden)
+        _as_missing(runtime, hidden, view="result")
+        batch = runtime.dispatch_with_status(
+            "get", {"kind": "job", "id": [shown, hidden]}
+        )[0]
+        assert _has_card(batch, shown) and "marigold hidden" not in batch
+        assert f"job id={hidden} not found" in batch, batch
+        for body in (
+            _call(runtime, "get", kind="job", id="/recent"),
+            _call(runtime, "search", kind="job"),
+            _call(runtime, "search", kind="job", status="queued"),
+            _call(runtime, "search", kind="job", job_type=WORK),
+            _call(runtime, "search", kind="job", q="marigold"),
+            _call(runtime, "search", kind="job", tags=["topic:marigold"]),
+        ):
+            assert _rows(body) == [shown], body
+            assert "1 job(s)" in body and f"jo{hidden}" not in body, body
+        # One row a page: the hidden run leaves no second page.
+        for body in (
+            _call(runtime, "search", kind="job", page_size=1),
+            _call(runtime, "search", kind="job", q="marigold", page_size=1),
+        ):
+            assert _rows(body) == [shown] and "id_max" not in body, body
+            assert "more matches" not in body, body
+    unscoped = _rows(_call(runtime, "search", kind="job", q="marigold"))
+    assert sorted(unscoped) == sorted([shown, hidden])
+
+
+def test_a_page_is_filled_from_the_runs_the_caller_may_read(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    job_store_connection: psycopg.Connection[Any],
+) -> None:
+    """Hidden runs above the readable ones do not shorten the page."""
+    runtime, _, parent = copied
+    conn = job_store_connection
+    older = [_submit(runtime, parent) for _ in range(2)]
+    newer = [_submit(runtime, parent) for _ in range(4)]
+    refused = {_record_of(conn, n) for n in newer}
+    with gate.credential(lambda kind, id: id not in refused):
+        body = _call(runtime, "search", kind="job", page_size=2)
+    assert _rows(body) == older[::-1], body
+
+
+def test_a_card_names_no_parent_the_caller_may_not_read(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+) -> None:
+    """The parent is a record the card reaches: named only when readable."""
+    runtime, _, parent = copied
+    number = _submit(runtime, parent)
+    with gate.credential(_kinds(lambda kind, id: id != parent)):
+        card = _call(runtime, "get", kind="job", id=number)
+    assert f"parent {parent}" not in card, card
+    assert f"parent {parent}" in _call(runtime, "get", kind="job", id=number)
+
+
+def test_a_scoped_caller_reads_no_run_without_a_record(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    job_store_connection: psycopg.Connection[Any],
+) -> None:
+    """A recordless run gives a credential nothing to judge: even one that
+    admits every record gets it as missing, and no list shows it; an
+    unscoped caller reads it."""
+    runtime, _, parent = copied
+    conn = job_store_connection
+    number, _ = jobrun.put(conn, WORK, "ssh_node", ACTOR, parent=parent)
+    with gate.credential(lambda kind, id: True):
+        _as_missing(runtime, number)
+        for body in (
+            _call(runtime, "get", kind="job", id="/recent"),
+            _call(runtime, "search", kind="job"),
+        ):
+            assert number not in _rows(body), body
+    assert _has_card(_call(runtime, "get", kind="job", id=number), number)
+    assert number in _rows(_call(runtime, "search", kind="job"))
+
+
+def test_a_surface_without_the_job_kind_reads_no_job(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, _, parent = copied
+    number = _submit(runtime, parent, text="hollyhock")
+    door = _door(runtime)
+    monkeypatch.setattr(
+        surface_scope, "surface_disabled_kinds", lambda: frozenset({"job"})
+    )
+    with pytest.raises(NotFound, match=f"job id={number} not found"):
+        door.get(id=number)
+    assert number not in _rows(door.search().body)
+    assert number not in _rows(door.search(q="hollyhock").body)
+
+
+def _slice_grant(
+    runtime: PrecisRuntime, monkeypatch: pytest.MonkeyPatch, *refs: str
+) -> None:
+    """Stamp the request as a reader slice grant naming ``refs``."""
+    from precis import slice_tokens
+    from precis.tools import core as tools_core
+
+    stamp = {
+        slice_tokens.SCOPE_SLICE_ID: "td1j9",
+        slice_tokens.SCOPE_GRANT_SCOPE: "reader",
+        slice_tokens.SCOPE_GRANT_REFS: refs,
+    }
+    monkeypatch.setattr(tools_core, "_get_runtime", lambda: runtime)
+    monkeypatch.setattr(tools_core, "_asgi_scope", lambda ctx: stamp)
+
+
+def _tool(verb: str, payload: dict[str, Any]) -> tuple[str, bool]:
+    """One call through the transport, under the request guard's binding."""
+    from precis.tools import core as tools_core
+
+    with tools_core.request_credential(None):
+        result = tools_core._dispatch_as_user(verb, payload)
+    if isinstance(result, str):
+        return result, False
+    return result.content[0].text, bool(result.isError)
+
+
+def test_a_slice_grant_names_a_job_by_its_run_number(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A grant names a run as users do (jo N): it reads that run's card,
+    by number and by handle; another run, a batch holding one, a list, a
+    search, and a recordless run the grant names are all refused."""
+    runtime, _, parent = copied
+    conn = job_store_connection
+    granted = _submit(runtime, parent, text="peony granted")
+    other = _submit(runtime, parent, text="peony other")
+    recordless, _ = jobrun.put(conn, WORK, "ssh_node", ACTOR, parent=parent)
+    _slice_grant(runtime, monkeypatch, f"jo{granted}", f"jo{recordless}")
+    for named in (granted, f"jo{granted}"):
+        body, failed = _tool("get", {"kind": "job", "id": named})
+        assert not failed and _has_card(body, granted), body
+    payloads: list[dict[str, Any]] = [
+        {"kind": "job", "id": other},
+        {"kind": "job", "id": [granted, other]},
+        {"kind": "job", "id": "/recent"},
+        {"kind": "job", "id": recordless},
+    ]
+    for payload in payloads:
+        body, failed = _tool("get", payload)
+        assert failed and "peony other" not in body, (payload, body)
+    body, failed = _tool("get", {"kind": "job", "id": recordless})
+    assert f"job id={recordless} not found" in body, body
+    body, failed = _tool("search", {"kind": "job", "q": "peony"})
+    assert failed and f"jo{granted}" not in body, body
+
+
+def test_a_granted_run_reaches_the_record_its_own_row_names(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The credential is asked about a job's record; a grant's jo N is
+    translated through run N's own row, never taken as a record id. A
+    granted run admits its record and no other; a jo N that names no run
+    (here a todo's id) and a recordless run admit nothing."""
+    from precis.tools import core as tools_core
+
+    runtime, _, parent = copied
+    conn = job_store_connection
+    granted = _submit(runtime, parent)
+    other = _submit(runtime, parent)
+    recordless, _ = jobrun.put(conn, WORK, "ssh_node", ACTOR, parent=parent)
+    _slice_grant(runtime, monkeypatch, f"jo{granted}", f"jo{parent}", f"jo{recordless}")
+    reads = tools_core._credential_reads(None)
+    assert reads is not None
+    assert reads("job", _record_of(conn, granted))
+    assert not reads("job", _record_of(conn, other))
+    assert not reads("job", parent)
+    assert not reads("job", recordless)
+
+
+# ── review round 1 (codex 76d43af91) ────────────────────────────────────────
+
+
+def test_a_grant_on_one_attempt_reaches_no_other_attempt_of_its_job(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retry keeps its predecessor's record under a new run number. A
+    grant naming only the retry reads the retry, with its own outputs, and
+    nothing of the first attempt: not its card, not "retry of" on the
+    retry's card."""
+    runtime, _, parent = copied
+    conn = job_store_connection
+    first = _submit(runtime, parent, text="aster first")
+    assert jobrun.close(conn, first, "failed", error="first try")
+    second = jobrun.retry(conn, first, ACTOR)
+    assert second != first and _record_of(conn, second) == _record_of(conn, first)
+    assert f"retry of jo{first}" in _call(runtime, "get", kind="job", id=second)
+    _slice_grant(runtime, monkeypatch, f"jo{second}")
+    body, failed = _tool("get", {"kind": "job", "id": second})
+    assert not failed and _has_card(body, second), body
+    assert f"jo{first}" not in body, body
+    body, failed = _tool("get", {"kind": "job", "id": first})
+    assert failed and "first try" not in body, body
+    # Past the boundary too: the door refuses the first attempt by number.
+    from precis.tools import core as tools_core
+
+    door = _door(runtime)
+    with tools_core.request_credential(None):
+        with pytest.raises(NotFound, match=f"job id={first} not found"):
+            door.get(id=first)
+
+
+def test_an_event_filed_on_a_record_the_caller_may_not_read_is_not_shown(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    job_store_connection: psycopg.Connection[Any],
+) -> None:
+    """An event may carry another record than the run's (a parent's halt
+    assessment): it is judged on that record before any part of it is
+    shown. A scoped caller sees no event payload note at all; an unscoped
+    one sees both."""
+    runtime, _, parent = copied
+    conn = job_store_connection
+    number = _submit(runtime, parent)
+    jobrun.event(
+        conn, number, "job.attempt", "worker", {"note": "verbena"}, record=parent
+    )
+    jobrun.event(conn, number, "job.event", "worker", {"text": "foxglove"})
+    with gate.credential(_kinds(lambda kind, id: id != parent)):
+        card = _call(runtime, "get", kind="job", id=number)
+    assert "job.attempt" not in card and "verbena" not in card, card
+    assert "job.event by worker" in card and "foxglove" not in card, card
+    with gate.credential(_kinds(lambda kind, id: True)):
+        card = _call(runtime, "get", kind="job", id=number)
+    assert "job.attempt by worker" in card and "verbena" not in card, card
+    card = _call(runtime, "get", kind="job", id=number)
+    assert "verbena" in card and "foxglove" in card, card
+
+
+def test_a_retired_parent_is_named_only_through_a_readable_successor(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The card names a parent only where the parent's own get answers: a
+    parent retired after submission is not named; one replaced by a live
+    successor of its kind is named while the caller may read the successor;
+    an owner_private parent of another owner is not named."""
+    from precis.content.kinds.todo import TodoHandler
+
+    runtime, _, parent = copied
+    conn = job_store_connection
+    content = bind(conn, actor=ACTOR)
+    number = _submit(runtime, parent)
+    assert f"parent {parent}" in _call(runtime, "get", kind="job", id=number)
+    successor = content.put("todo", title="Successor")
+    content.retire(parent, replaced_by=successor.id)
+    assert f"parent {parent}" in _call(runtime, "get", kind="job", id=number)
+    with gate.credential(_kinds(lambda kind, id: id != successor.id)):
+        card = _call(runtime, "get", kind="job", id=number)
+    assert f"parent {parent}" not in card, card
+    other_parent = content.put("todo", title="Plain parent")
+    plain = _submit(runtime, other_parent.id)
+    content.retire(other_parent.id)
+    card = _call(runtime, "get", kind="job", id=plain)
+    assert f"parent {other_parent.id}" not in card, card
+    theirs = content.put("todo", title="Theirs", owner="someone-else")
+    owned = _submit(runtime, theirs.id)
+    assert f"parent {theirs.id}" in _call(runtime, "get", kind="job", id=owned)
+    monkeypatch.setattr(TodoHandler, "owner_private", True)
+    card = _call(runtime, "get", kind="job", id=owned)
+    assert f"parent {theirs.id}" not in card, card
+
+
+def test_a_listing_judges_a_bounded_window_and_always_says_how_to_narrow(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller who may read few runs does not scan the table: a listing
+    reads at most the scan budget. A page that is not filled says how to
+    narrow, the same words whether runs were hidden or there were none."""
+    runtime, _, parent = copied
+    conn = job_store_connection
+    older = _submit(runtime, parent, text="tansy")
+    newer = [_submit(runtime, parent, text="tansy") for _ in range(4)]
+    refused = {_record_of(conn, n) for n in newer}
+    monkeypatch.setattr(job_handler, "_COPIED_SCAN_CAP", 3)
+    limits: list[int | None] = []
+    real = jobapi.runs
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        limits.append(kwargs.get("limit"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(jobapi, "runs", counting)
+    with gate.credential(lambda kind, id: id not in refused):
+        hidden = _call(runtime, "search", kind="job", job_type=WORK)
+        searched = _call(runtime, "search", kind="job", q="tansy")
+    assert older not in _rows(hidden) and _rows(hidden) == [], hidden
+    assert limits and max(x or 0 for x in limits) <= 3, limits
+    assert len(_rows(searched)) <= 1, searched
+    hint = "only the newest 3 matching runs are read"
+    assert hint in hidden
+    assert "only the 3 best-ranked matching jobs are read" in searched
+    empty = _call(runtime, "search", kind="job", job_type=WORK, status="failed")
+    assert _rows(empty) == [] and hint in empty
+
+
+# ── review round 2 (codex aa14f66cd) ────────────────────────────────────────
+
+
+#: The card's one line in place of outputs under a run grant (rule C).
+WITHHELD = "outputs are not shown under a run grant yet"
+
+
+def test_a_run_grant_is_shown_no_outputs_only_that_they_are_withheld(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Coordinator rule C: an output does not record the run that produced
+    it. Another run files a result under the destination job's record, once
+    with a record of its own and once without one; a grant covering only
+    the destination job reads its card with no output at all, a retry's
+    included, and one line saying outputs are withheld (also on a card
+    with no outputs). An unscoped caller sees every output."""
+    from precis.tools import core as tools_core
+
+    runtime, _, parent = copied
+    conn = job_store_connection
+    destination = _submit(runtime, parent)
+    bare = _submit(runtime, parent)
+    record = _record_of(conn, destination)
+    producer = _submit(runtime, parent)
+    recordless, _ = jobrun.put(conn, WORK, "ssh_node", ACTOR, parent=parent)
+    for number, title in ((producer, "Larkspur"), (recordless, "Cornflower")):
+        assert jobrun.take(conn, number, HOLDER, timedelta(minutes=5)) is not None
+        jobrun.result(
+            conn, number, HOLDER, "job_result", ACTOR, title=title, under=record
+        )
+    assert jobrun.close(conn, destination, "failed", error="first try")
+    retry = jobrun.retry(conn, destination, ACTOR)
+    assert jobrun.take(conn, retry, HOLDER, timedelta(minutes=5)) is not None
+    jobrun.result(conn, retry, HOLDER, "job_result", ACTOR, title="Bellflower")
+    unscoped = _call(runtime, "get", kind="job", id=destination)
+    for title in ("Larkspur", "Cornflower", "Bellflower"):
+        assert title in unscoped, unscoped
+    assert WITHHELD not in unscoped
+    door = _door(runtime)
+    for granted, number in (
+        # Every attempt of the destination granted: the other producers'
+        # results are still not its own.
+        ((f"jo{destination}", f"jo{retry}"), destination),
+        ((f"jo{destination}",), destination),
+        ((f"jo{bare}",), bare),
+    ):
+        _slice_grant(runtime, monkeypatch, *granted)
+        with tools_core.request_credential(None):
+            card = door.get(id=number).body
+        assert _has_card(card, number), card
+        for title in ("Larkspur", "Cornflower", "Bellflower"):
+            assert title not in card, (granted, card)
+        assert "## outputs" not in card, card
+        assert WITHHELD in card, card
+    # A credential that judges by kind (personal, capability) is not a run
+    # grant; one that does not say which it is is taken as one.
+    kinds = tools_core.CredentialReads(lambda kind, id: True, by_run=False)
+    with gate.credential(kinds):
+        assert "Larkspur" in _call(runtime, "get", kind="job", id=destination)
+    with gate.credential(lambda kind, id: True):
+        card = _call(runtime, "get", kind="job", id=destination)
+    assert "Larkspur" not in card and WITHHELD in card
+
+
+# ── review round 4: the run-scoped card is an allow-list ────────────────────
+
+
+def _labels(card: str) -> set[str]:
+    """The label of every line of a scoped card."""
+    found: set[str] = set()
+    for line in card.splitlines():
+        if line.startswith("# jo"):
+            found.add("# jo")
+        elif line.startswith("## timeline"):
+            found.add("## timeline")
+        elif line.startswith("- "):
+            found.add("-")
+        elif line == WITHHELD:
+            found.add(WITHHELD)
+        else:
+            found.add(line.split(":", 1)[0])
+    return found
+
+
+def test_a_run_grant_reads_a_card_built_from_the_allow_list_only(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A grant on a retry reads a card whose lines are exactly the allow-
+    list: no attempt ordinal or "retry of", no parent, no executor, origin
+    or priority, no record text, no outputs, no event on another record and
+    no gap where one was: the newest 20 are counted after that filter."""
+    from precis.tools import core as tools_core
+
+    runtime, _, parent = copied
+    conn = job_store_connection
+    first = _submit(runtime, parent, text="snapdragon request")
+    assert jobrun.close(conn, first, "failed", error="first try")
+    retry = jobrun.retry(conn, first, ACTOR)
+    for i in range(job_handler._COPIED_TIMELINE):
+        jobrun.event(conn, retry, f"own.step{i}", "worker", {"text": "x"})
+    jobrun.event(conn, retry, "parent.assessed", "worker", {}, record=parent)
+    assert jobrun.close(conn, retry, "failed", error="second try")
+    full = _call(runtime, "get", kind="job", id=retry)
+    assert "attempt 2" in full and f"retry of jo{first}" in full, full
+    _slice_grant(runtime, monkeypatch, f"jo{retry}")
+    door = _door(runtime)
+    with tools_core.request_credential(None):
+        card = door.get(id=retry).body
+    for absent in (
+        "attempt",
+        "retry of",
+        "parent",
+        "executor",
+        "origin",
+        "prio",
+        "snapdragon",
+        "## outputs",
+        "parent.assessed",
+        "worker",
+    ):
+        assert absent not in card, (absent, card)
+    assert not re.search(rf"jo{first}\b", card), card
+    events = [line for line in card.splitlines() if line.startswith("- ")]
+    assert len(events) == job_handler._COPIED_TIMELINE, card
+    assert "state: failed" in card, card
+    assert "error" not in card and "second try" not in card, card
+    # Every line carries a label of the allow-list, and every label is used.
+    assert _labels(card) == set(job_handler.SCOPED_CARD_LABELS), card
+    assert card.splitlines()[0] == f"# jo{retry}", card
+
+
+# ── closing round: the scoped card shows nothing derived from run.error ─────
+
+
+def _scoped_read(runtime: PrecisRuntime, number: int) -> str:
+    from precis.tools import core as tools_core
+
+    with tools_core.request_credential(None):
+        return _door(runtime).get(id=number).body
+
+
+def _set_error(conn: psycopg.Connection[Any], number: int, error: str | None) -> None:
+    conn.execute("UPDATE job.run SET error = %s WHERE id = %s", (error, number))
+
+
+def _assert_error_blind(
+    runtime: PrecisRuntime,
+    conn: psycopg.Connection[Any],
+    number: int,
+    parent: int,
+    leaked: str,
+) -> None:
+    """The scoped card is byte-identical whatever the run's error says."""
+    card = _scoped_read(runtime, number)
+    for absent in ("error", leaked, f"td{parent}", f"todo {parent}", "STATUS"):
+        assert absent not in card, (absent, card)
+    assert _labels(card) == set(job_handler.SCOPED_CARD_LABELS), card
+    for other in (None, "", "plain", f"todo {parent + 1} is closed (STATUS:done)"):
+        _set_error(conn, number, other)
+        assert _scoped_read(runtime, number) == card, (other, card)
+
+
+def test_a_child_grant_reads_no_owner_reason_from_a_cancel(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """owner_hold.cancel_queued copies the owner's reason into each queued
+    child's error. A grant on the child alone reads that it is cancelled,
+    never why the owner was closed."""
+    from precis.jobrun import owner_hold
+
+    runtime, _, parent = copied
+    conn = job_store_connection
+    child = _submit(runtime, parent)
+    reason = f"td{parent} closed STATUS:won't-do by the owner"
+    assert child in owner_hold.cancel_queued(conn, [parent], reason)
+    run = jobapi.get(conn, child)
+    assert run is not None and run.error == reason and run.state == "cancelled"
+    _slice_grant(runtime, monkeypatch, f"jo{child}")
+    card = _scoped_read(runtime, child)
+    assert "state: cancelled" in card, card
+    _assert_error_blind(runtime, conn, child, parent, "won't-do")
+
+
+def test_a_child_grant_reads_no_todo_status_from_a_slice_rejection(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """run_slice._todo_rejection names the todo and its terminal status in
+    the failure reason. A grant on the child alone reads that it failed,
+    never the todo's id or disposition."""
+    from precis.workers.job_types import run_slice
+
+    runtime, _, parent = copied
+    conn = job_store_connection
+    child = _submit(runtime, parent)
+    monkeypatch.setattr(run_slice, "_todo_ref", lambda store, todo_id: object())
+    monkeypatch.setattr(
+        run_slice, "_terminal_status", lambda store, todo_id: "won't-do"
+    )
+    reason = run_slice._todo_rejection(object(), parent)
+    assert reason is not None and str(parent) in reason and "won't-do" in reason
+    assert jobrun.close(conn, child, "failed", error=reason)
+    _slice_grant(runtime, monkeypatch, f"jo{child}")
+    card = _scoped_read(runtime, child)
+    assert "state: failed" in card, card
+    _assert_error_blind(runtime, conn, child, parent, "won't-do")
+
+
+def test_an_id_max_continuation_reads_no_more_than_the_scan_budget(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The id_max bound is part of the run query: the newer runs above it
+    are never read, however many there are."""
+    runtime, _, parent = copied
+    numbers = [_submit(runtime, parent) for _ in range(5)]
+    monkeypatch.setattr(job_handler, "_COPIED_SCAN_CAP", 2)
+    limits: list[int | None] = []
+    real = jobapi.runs
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        limits.append(kwargs.get("limit"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(jobapi, "runs", counting)
+    body = _call(runtime, "search", kind="job", page_size=1, id_max=numbers[1])
+    assert _rows(body) == [numbers[1]], body
+    assert limits and max(x or 0 for x in limits) <= 2, limits
 
 
 def test_a_legacy_kind_skipped_for_a_missing_root_keeps_the_layout_reason(

@@ -2008,7 +2008,9 @@ def _slice_request_refusal(request: Any, ctx: Context) -> str | None:
             getattr(core._get_runtime(), "store", None), refs
         )
     for verb, payload in calls:
-        denied = slice_reader_scope.refusal(grant_scope, verb, payload, refs, fixes)
+        denied = slice_reader_scope.refusal(
+            grant_scope, verb, payload, refs, fixes, copied_jobs=core.copied_jobs()
+        )
         if denied is not None:
             return core._get_runtime().render_error(denied)
     return None
@@ -2127,11 +2129,13 @@ def _install_personal_scope_gate(fastmcp: FastMCP) -> None:
                 from precis.runtime.dispatch import _KIND_GATE
                 from precis.runtime.scope import request_domain
 
+                # The runs a slice grant names are read off the event loop.
+                runs = await core.request_runs(ctx)
                 gate_token = _KIND_GATE.set(core._capability_kind_gate(ctx))
                 try:
                     with (
                         request_domain(core._asgi_scope(ctx).get(_SCOPE_DOMAIN)),
-                        core.request_credential(ctx),
+                        core.request_credential(ctx, runs=runs),
                     ):
                         result = await handler(request)
                 finally:
