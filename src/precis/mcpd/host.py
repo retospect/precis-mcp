@@ -32,11 +32,12 @@ server).
 from __future__ import annotations
 
 import importlib
+import inspect
 import json
 import logging
 import os
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, fields
 from functools import cache
 from typing import Any
 
@@ -127,7 +128,11 @@ def build_dispatch(kinds: Mapping[str, type[Plugin]] | None = None) -> Dispatch:
 @cache
 def get_host() -> Host:
     """The one host of this process."""
-    return Host(build_dispatch(), unavailable=runtime_unavailable)
+    return Host(
+        build_dispatch(),
+        unavailable=runtime_unavailable,
+        copied_cross_kind_kinds=runtime_copied_cross_kind_kinds,
+    )
 
 
 def runtime_unavailable() -> dict[str, str]:
@@ -141,6 +146,25 @@ def runtime_unavailable() -> dict[str, str]:
         for kind, v in verdicts.items()
         if not v.loaded and v.reason != "store required"
     }
+
+
+def _copied_cross_kind_kinds(runtime: Any) -> tuple[str, ...] | None:
+    """Available copied-database cross-kind search kinds for ``runtime``, or
+    ``None`` when ``runtime`` is not on a copied database."""
+    if not getattr(getattr(runtime, "hub", None), "copied_database", False):
+        return None
+    selector = getattr(runtime, "copied_cross_kind_kinds", None)
+    if selector is None:
+        return ()
+    return tuple(str(kind) for kind in selector())
+
+
+def runtime_copied_cross_kind_kinds() -> tuple[str, ...] | None:
+    """Available copied-database cross-kind search kinds on the process
+    runtime, or ``None`` when it is not on a copied database."""
+    from precis.tools import core
+
+    return _copied_cross_kind_kinds(core._get_runtime())
 
 
 # ------------------------------------------------------------------ errors
@@ -450,6 +474,47 @@ def _mode_choices(kind: str, action: Action) -> tuple[str, ...]:
     return tuple(registry.handler_class(kind).door_choices("search").get("mode", ()))
 
 
+def _cross_kind_keys(copied_kinds: Sequence[str] | None) -> tuple[str, ...]:
+    """Keys the served cross-kind search accepts beyond ``q``, derived from
+    its declaration (gr8888457).
+
+    ``copied_kinds`` is ``None`` on an uncopied database; on a copied database
+    it is the selection from
+    :meth:`~precis.runtime.dispatch.DispatchMixin.copied_cross_kind_kinds`.
+    When no copied handler is available, ``_dispatch_copied`` refuses with
+    ``Unsupported`` before checking keys, so help omits the key list. When at
+    least one handler is available, copied cross-kind search dispatches to
+    ``ContentHandler.search``, whose ``_Query`` dataclass owns the accepted
+    keys. On an uncopied database, it uses the legacy fan-out
+    (``_FAN_OUT_CONSUMED``) and source-search triggers
+    (``_SOURCE_SEARCH_TRIGGERS`` & ``_SOURCE_SEARCH_CONSUMED``), intersected
+    with the public ``core.search`` parameters so internal channels stay out
+    of help.
+    """
+    if copied_kinds is not None:
+        if not copied_kinds:
+            return ()
+        from precis.content import _search as content_search
+
+        return tuple(f.name for f in fields(content_search._Query) if f.name != "q")
+    from precis.runtime import search as runtime_search
+    from precis.tools import core
+
+    accepted = runtime_search._FAN_OUT_CONSUMED | (
+        runtime_search._SOURCE_SEARCH_TRIGGERS & runtime_search._SOURCE_SEARCH_CONSUMED
+    )
+    sorts = runtime_search._SOURCE_SEARCH_SORTS
+    items: list[str] = []
+    for name in inspect.signature(core.search).parameters:
+        if name == "q" or name not in accepted:
+            continue
+        if name == "sort" and sorts:
+            items.append(f"sort ({' or '.join(sorts)})")
+        else:
+            items.append(name)
+    return tuple(items)
+
+
 def _cross_kind(t: Any) -> bool:
     """A ``t`` that today's cross-kind search answers: none, ``*``, a list,
     a named set of kinds (``source``)."""
@@ -483,12 +548,16 @@ class Host:
         dispatch: Dispatch,
         *,
         unavailable: Callable[[], Mapping[str, str]] | None = None,
+        copied_cross_kind_kinds: Callable[[], Sequence[str] | None] | None = None,
         batch_bytes: int | None = None,
     ) -> None:
         self.dispatch = dispatch
         self.registry: Registry = dispatch.registry
         #: ``{kind: reason}`` of kinds that are registered and cannot be used
         self.unavailable = unavailable
+        #: available copied-database cross-kind search kinds, or ``None`` when
+        #: the served runtime is not on a copied database
+        self.copied_cross_kind_kinds = copied_cross_kind_kinds
         if batch_bytes is None:
             try:
                 batch_bytes = int(os.environ.get(BATCH_BYTES_ENV, BATCH_BYTES))
@@ -680,6 +749,21 @@ class Host:
             lines.append(line)
         return "\n".join(lines)
 
+    def _copied_cross_kind_kinds(self) -> tuple[str, ...] | None:
+        """Available copied-database cross-kind search kinds, or ``None``
+        when the served runtime is not on a copied database.
+
+        Uses the injected probe when set (``get_host()`` wires the live
+        runtime); otherwise inspects an already-initialized runtime without
+        booting one, so dry help needs no store.
+        """
+        if self.copied_cross_kind_kinds is not None:
+            found = self.copied_cross_kind_kinds()
+            return None if found is None else tuple(found)
+        from precis.tools import core
+
+        return _copied_cross_kind_kinds(core._runtime)
+
     def _search_page(self) -> str:
         kinds = sorted(k for a in self.registry.searchers() for k in a.kinds)
         every = [a.package for a in self.registry.searchers() if not a.kinds]
@@ -695,8 +779,10 @@ class Host:
             " them.",
         ]
         lines += self._mode_lines()
+        across = _cross_kind_keys(self._copied_cross_kind_kinds())
+        if across:
+            lines.append("Across kinds: " + ", ".join(across) + ".")
         lines += [
-            "Across kinds: page_size, sort (relevance or recency), since, until.",
             "Several searches: "
             + render(
                 "search",

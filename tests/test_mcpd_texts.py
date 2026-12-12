@@ -17,19 +17,30 @@ selected: an example must hold on either.
 
 from __future__ import annotations
 
+import inspect
 import json
 from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, fields
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from mcp.types import CallToolResult, TextContent
 
+from precis.config import PrecisConfig
+from precis.content import _search as content_search
 from precis.content import registry
 from precis.content.handler import ContentHandler
+from precis.dispatch import Hub
 from precis.mcpd import texts
 from precis.mcpd.calls import extract
-from precis.mcpd.host import Host, build_dispatch
+from precis.mcpd.host import Host, build_dispatch, runtime_copied_cross_kind_kinds
+from precis.runtime import PrecisRuntime
+from precis.runtime import search as runtime_search
 from precis.skill_audit import dry_run, judgeable
+from precis.tools import core
 
 #: ``PRECIS_CORE_KINDS`` values the examples must hold under: the legacy
 #: wrappers (unset) and every core kind the registry declares
@@ -300,3 +311,184 @@ def test_no_text_names_one_mode_list_for_every_kind() -> None:
         for value in ("words", "meaning", "verbatim"):
             assert f"{value}," not in text and f", {value}" not in text, (name, value)
     assert '"search?"' in texts.SEARCH and "`mode`" in texts.SEARCH
+
+
+# ------------------------------------ cross-kind keys on search? (gr8888457)
+
+
+def _across_kinds(page: str) -> tuple[str, ...]:
+    """The bare key names listed on the ``Across kinds:`` line of ``search?``."""
+    lines = [line for line in page.splitlines() if line.startswith("Across kinds: ")]
+    assert len(lines) == 1, f"expected one Across kinds line:\n{page}"
+    body = lines[0].removeprefix("Across kinds: ").rstrip(".")
+    return tuple(item.split(" (", 1)[0].strip() for item in body.split(", "))
+
+
+def test_search_page_across_kinds_matches_copied_database_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PRECIS_CORE_KINDS", ",".join(sorted(registry.entries())))
+    copied_host = Host(build_dispatch(), copied_cross_kind_kinds=lambda: ("memory",))
+    listed = _across_kinds(_page(copied_host, "search?"))
+    declared = tuple(f.name for f in fields(content_search._Query) if f.name != "q")
+    assert listed == declared
+    assert "limit" in listed and "offset" in listed
+    assert "page_size" not in listed and "sort" not in listed
+
+
+def test_every_copied_across_kinds_key_is_accepted_by_served_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every key ``search?`` lists across kinds on a copied database is accepted
+    by the real copied-database cross-kind dispatch; refused legacy keys stay off."""
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory")
+    handler = registry.handler_class("memory")(Mock(), actor="tester")
+    fake_record = SimpleNamespace(id=1, type="memory", owner=None)
+
+    class StubContent:
+        _embed = object()
+
+        def get(self, *_args: Any, **_kwargs: Any) -> list[Any]:
+            return [fake_record]
+
+        def find(self, *, count: bool | str = False, **_kwargs: Any) -> list[Any] | int:
+            return 0 if count else []
+
+    @contextmanager
+    def fake_request(*, actor: str | None = None) -> Iterator[Any]:
+        yield StubContent()
+
+    monkeypatch.setattr(handler, "_request", fake_request)
+    hub = Hub(copied_database=True)
+    handler._register_with(hub)
+    runtime = PrecisRuntime(config=PrecisConfig(), hub=hub)
+    monkeypatch.setattr(core, "_runtime", runtime)
+    monkeypatch.setattr(core, "_get_runtime", lambda: runtime)
+
+    copied_host = Host(build_dispatch())
+    assert runtime.copied_cross_kind_kinds() == ("memory",)
+    assert runtime_copied_cross_kind_kinds() == ("memory",)
+    listed = _across_kinds(_page(copied_host, "search?"))
+    assert listed == tuple(
+        f.name for f in fields(content_search._Query) if f.name != "q"
+    )
+
+    samples: dict[str, dict[str, Any]] = {
+        "mode": {"q": "hello", "mode": "words"},
+        "tags": {"q": "hello", "tags": ["SPACE:repo-dev"]},
+        "without": {"q": "hello", "without": ["STATUS:closed"]},
+        "since": {"q": "hello", "since": "2026-01-01T00:00:00Z"},
+        "until": {"q": "hello", "until": "2027-01-01T00:00:00Z"},
+        "under": {"q": "hello", "under": 1},
+        "parent": {"q": "hello", "parent": 1},
+        "owner": {"q": "hello", "owner": "tester"},
+        "where": {"q": "hello", "where": {"type": "reference"}},
+        "limit": {"q": "hello", "limit": 5},
+        "offset": {"q": "hello", "offset": 0},
+        "view": {"q": "hello", "view": "summary"},
+        "count": {"count": True},
+    }
+    assert set(listed) == set(samples), (
+        f"listed cross-kind keys drifted from samples: {set(listed) ^ set(samples)}"
+    )
+    for key in listed:
+        result = copied_host.execute("search", samples[key])
+        assert not (isinstance(result, CallToolResult) and result.isError), (
+            key,
+            result,
+        )
+
+    for refused_key, payload in (
+        ("page_size", {"q": "hello", "page_size": 5}),
+        ("sort", {"q": "hello", "sort": "recency"}),
+    ):
+        assert refused_key not in listed
+        result = copied_host.execute("search", payload)
+        assert isinstance(result, CallToolResult) and result.isError
+        body = "".join(b.text for b in result.content if isinstance(b, TextContent))
+        assert "[error:BadInput]" in body and refused_key in body
+
+
+@pytest.mark.parametrize(
+    ("core_kinds_env", "register_memory"),
+    [
+        pytest.param(None, False, id="core-kinds-unset"),
+        pytest.param(None, True, id="core-kinds-unset-with-registered-handler"),
+        pytest.param("memory", False, id="configured-kind-unregistered"),
+    ],
+)
+def test_copied_cross_kind_empty_selection_omits_keys_and_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+    core_kinds_env: str | None,
+    register_memory: bool,
+) -> None:
+    """On a copied database with no available cross-kind handler, ``search?``
+    omits the ``Across kinds:`` key list and cross-kind search refuses with
+    ``Unsupported``."""
+    if core_kinds_env is None:
+        monkeypatch.delenv("PRECIS_CORE_KINDS", raising=False)
+    else:
+        monkeypatch.setenv("PRECIS_CORE_KINDS", core_kinds_env)
+
+    hub = Hub(copied_database=True)
+    if register_memory:
+        handler = registry.handler_class("memory")(Mock(), actor="tester")
+        handler._register_with(hub)
+    runtime = PrecisRuntime(config=PrecisConfig(), hub=hub)
+    monkeypatch.setattr(core, "_runtime", runtime)
+    monkeypatch.setattr(core, "_get_runtime", lambda: runtime)
+
+    assert runtime.copied_cross_kind_kinds() == ()
+    assert runtime_copied_cross_kind_kinds() == ()
+
+    for copied_host in (
+        Host(build_dispatch()),
+        Host(
+            build_dispatch(),
+            copied_cross_kind_kinds=runtime_copied_cross_kind_kinds,
+        ),
+    ):
+        page = _page(copied_host, "search?")
+        assert "Across kinds:" not in page, page
+        result = copied_host.execute("search", {"q": "hello", "limit": 5})
+        assert isinstance(result, CallToolResult) and result.isError
+        body = "".join(b.text for b in result.content if isinstance(b, TextContent))
+        assert "[error:Unsupported]" in body
+
+
+def test_search_page_across_kinds_derives_from_query_declaration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing ``_Query`` changes the copied-database help line: no hand list."""
+
+    @dataclass
+    class FakeQuery:
+        q: str | None = None
+        alpha: int = 1
+        beta: str | None = None
+
+    monkeypatch.setattr(content_search, "_Query", FakeQuery)
+    copied_host = Host(build_dispatch(), copied_cross_kind_kinds=lambda: ("memory",))
+    assert _across_kinds(_page(copied_host, "search?")) == ("alpha", "beta")
+
+
+def test_search_page_across_kinds_matches_legacy_declarations(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    accepted = runtime_search._FAN_OUT_CONSUMED | (
+        runtime_search._SOURCE_SEARCH_TRIGGERS & runtime_search._SOURCE_SEARCH_CONSUMED
+    )
+    expected = tuple(
+        name
+        for name in inspect.signature(core.search).parameters
+        if name != "q" and name in accepted
+    )
+    listed = _across_kinds(_page(host, "search?"))
+    assert listed == expected
+    assert {"page_size", "sort", "since", "until"} <= set(listed)
+    assert not ({"include_ref_ids", "exclude_ref_ids", "top_k"} & set(listed))
+
+    monkeypatch.setattr(
+        runtime_search, "_SOURCE_SEARCH_SORTS", ("relevance", "recency", "custom")
+    )
+    assert "sort (relevance or recency or custom)" in _page(host, "search?")

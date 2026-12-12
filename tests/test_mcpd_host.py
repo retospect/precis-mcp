@@ -177,6 +177,28 @@ def test_search_help_is_built_by_the_host(host: Host, fake: FakeCore) -> None:
     assert fake.calls == []
 
 
+def test_search_help_across_kinds_tracks_copied_database() -> None:
+    page = text_of(
+        one(
+            stub_host(copied_cross_kind_kinds=lambda: ("memory",)),
+            "search",
+            path="search?",
+        )
+    )
+    across = next(
+        line for line in page.splitlines() if line.startswith("Across kinds: ")
+    )
+    assert "limit" in across and "offset" in across
+    assert "page_size" not in across and "sort" not in across
+    assert len(page) < 1500
+
+    empty_page = text_of(
+        one(stub_host(copied_cross_kind_kinds=lambda: ()), "search", path="search?")
+    )
+    assert "Across kinds:" not in empty_page
+    assert len(empty_page) < 1500
+
+
 def test_help_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(host_module, "HELP_LIMIT", 200)
     result = one(stub_host(), "get", path="?")

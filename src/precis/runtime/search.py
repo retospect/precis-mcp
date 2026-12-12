@@ -160,6 +160,12 @@ _SOURCE_SEARCH_CONSUMED: frozenset[str] = frozenset(
     }
 )
 
+#: Keys that route a cross-kind search to the source-search primitive
+#: (:meth:`SearchMixin._is_source_search_request`), and the ``sort=`` values
+#: that trigger it. Shared between routing and ``search?`` help (gr8888457).
+_SOURCE_SEARCH_SORTS: tuple[str, ...] = ("relevance", "recency")
+_SOURCE_SEARCH_TRIGGERS: frozenset[str] = frozenset({"sort", "since", "until"})
+
 #: No-op spellings the source search accepts without applying: the
 #: paper-search ``view='index'``/``'ids'`` aliases for the default ranked
 #: render, and ``per_paper=1`` — exactly the one-chunk-per-ref collapse
@@ -1361,9 +1367,13 @@ class SearchMixin(RuntimeShape):
         never hijacks an existing call shape.
         """
         sort = str(args.get("sort") or "").strip().lower()
-        if sort in ("relevance", "recency"):
+        if sort in _SOURCE_SEARCH_SORTS:
             return True
-        return args.get("since") is not None or args.get("until") is not None
+        return any(
+            args.get(key) is not None
+            for key in _SOURCE_SEARCH_TRIGGERS
+            if key != "sort"
+        )
 
     def _routes_to_source_search(
         self, verb: str, kind: Any, args: dict[str, Any]

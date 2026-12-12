@@ -3387,6 +3387,10 @@ class DispatchMixin(RuntimeShape):
             )
         return response
 
+    def copied_cross_kind_kinds(self) -> tuple[str, ...]:
+        """Configured core kinds with a registered handler for copied cross-kind search."""
+        return tuple(sorted(k for k in core_kinds() if self.hub.handler_for(k)))
+
     def _dispatch_copied(self, verb: str, args: dict[str, Any]) -> Response:
         """Keep every untyped or unavailable door outside legacy resolution.
 
@@ -3431,7 +3435,7 @@ class DispatchMixin(RuntimeShape):
             kind is None
             or (isinstance(kind, str) and self._is_cross_kind_request(kind))
         ):
-            enabled = sorted(k for k in core_kinds() if self.hub.handler_for(k))
+            enabled = self.copied_cross_kind_kinds()
             requested = (
                 [self._expand_kind_code(k.strip()) for k in kind.split(",")]
                 if isinstance(kind, str) and "," in kind
