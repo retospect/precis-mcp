@@ -1,7 +1,9 @@
 """Todo declarations on the shared Content doors.
 
 Todos keep prose on the record and discussion in ordered comment pieces.
-The handler owns under so tree scopes reach Content without legacy expansion.
+The handler owns under so tree scopes reach Content without legacy expansion,
+and put places a new todo under a todo the caller may write (parent_id,
+precis.content.placement).
 Execution and plan metadata are excluded here: accepting those keys
 would bypass their domain validation. The plan markers are system tags: only
 the factory makes a tree a plan or takes it out of one. Closing by done or won't-do releases
@@ -29,6 +31,7 @@ class TodoHandler(ContentHandler):
     terminal_statuses = tuple(sorted(TERMINAL_TODO_STATUSES))
     log_puts = False
     owns_under = True
+    placeable = True
     release_namespaces = (CLAIM_NAMESPACE,)
     release_statuses = ("done", "won't-do")
     tag_rules = (

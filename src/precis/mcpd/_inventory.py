@@ -275,6 +275,10 @@ def argument_set(cls: type[Handler], verb: str) -> dict[str, Arg]:
             content_args["id"] = Arg(
                 "id", str | int | None, None, "param", _location(func)
             )
+        if verb == "put" and cls.placeable:
+            content_args["parent_id"] = Arg(
+                "parent_id", str | int | None, None, "param", _location(func)
+            )
         if (
             verb == "tag"
             and cls.comment_type is not None

@@ -436,6 +436,48 @@ def ancestor_markers(content: Content, id: int) -> list[tuple[Any, ...]]:
     return list(reversed(chain))
 
 
+def chain(content: Content, id: int) -> list[Record]:
+    """``id`` then every structural ancestor, retired records included.
+
+    Unlike :func:`ancestors` and :func:`ancestor_markers` (the tick's live
+    walk: Content's tree stops at a retired record), this reads the whole
+    parent chain one record at a time, whatever its liveness or kind, until
+    a record with no parent, a missing one or a cycle. Retiring a record
+    leaves its children in place and restoring it reconnects them, so a
+    decision about where a record may be placed must see past it. Readers:
+    the todo door's placement (content.placement: the plan refusal through
+    :func:`chain_markers` and the depth guard); the tick reads
+    :func:`ancestor_markers`.
+    """
+    rows: list[Record] = []
+    seen: set[int] = set()
+    current: int | None = id
+    while current is not None and current not in seen:
+        row = read.one(content, current)
+        if row is None:
+            break
+        rows.append(row)
+        seen.add(current)
+        if len(rows) > 10_000:
+            raise ValueError("Ancestor chain exceeds 10,000 records")
+        current = row.parent
+    return rows
+
+
+def chain_markers(rows: Sequence[Record]) -> list[tuple[Any, ...]]:
+    """:func:`ancestor_markers` rows for a :func:`chain`, farthest first.
+
+    Every todo on the chain, retired or not, reports its markers: the
+    ``plan-root`` tag counts whatever the record's liveness, because a
+    retired root can be restored.
+    """
+    return [
+        (row.id, read.meta(row), status.status(row), ROOT_TAG in row.tags)
+        for row in reversed(rows)
+        if row.type == "todo"
+    ]
+
+
 def repo_tags(content: Content, ids: Iterable[int]) -> list[tuple[int, str]]:
     """Nearest live todo's repo tags; other kinds traversed, 25-edge old cap."""
     out: list[tuple[int, str]] = []

@@ -207,6 +207,8 @@ def _additions(cls: type[ContentHandler], verb: str) -> set[str]:
         added |= cls.data_keys
     if verb == "put" and cls.comment_type is not None:
         added.add("id")
+    if verb == "put" and cls.placeable:
+        added.add("parent_id")
     if verb == "tag" and cls.comment_type is not None and cls.tag is ContentHandler.tag:
         added.add("reason")
     if verb == "get" and cls.terminal_statuses:

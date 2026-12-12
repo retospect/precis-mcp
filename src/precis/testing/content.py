@@ -1056,9 +1056,10 @@ def declared_arguments(handler: type[ContentHandler], verb: str) -> set[str]:
     signature here, so a hook that also repeats them gives the same set.
 
     Without the hook the additions are the data keys on put and edit, ``id``
-    on put where the kind has comments, ``reason`` on the shared tag door
-    where it has comments (``precis.content._reason``), and ``offset`` on get
-    where it has an open listing.
+    on put where the kind has comments, ``parent_id`` on put where it is
+    placeable, ``reason`` on the shared tag door where it has comments
+    (``precis.content._reason``), and ``offset`` on get where it has an
+    open listing.
     """
     declared = {
         name
@@ -1072,6 +1073,8 @@ def declared_arguments(handler: type[ContentHandler], verb: str) -> set[str]:
         declared |= handler.data_keys
     if verb == "put" and handler.comment_type is not None:
         declared.add("id")
+    if verb == "put" and handler.placeable:
+        declared.add("parent_id")
     from precis.content.handler import ContentHandler as Shared
 
     if verb == "tag" and handler.comment_type is not None and handler.tag is Shared.tag:

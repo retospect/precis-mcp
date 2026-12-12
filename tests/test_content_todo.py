@@ -302,7 +302,13 @@ def test_lander_tool_calls_append_a_comment_then_close_and_release(
     assert piece.handle in core.put(kind="todo", id=1, text=text)
     assert "Released " + claim in core.tag(kind="todo", id=1, add=["STATUS:done"])
     content.put.assert_called_once_with(
-        "todo_comment", title=text, text=text, tags=(), data=None, under=1
+        "todo_comment",
+        title=text,
+        text=text,
+        tags=(),
+        data=None,
+        under=1,
+        parent=None,
     )
     assert content.tag.call_args_list == [
         call([1], add=["STATUS:done"], remove=[]),

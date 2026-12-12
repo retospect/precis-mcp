@@ -517,7 +517,13 @@ def test_comment_composition_borrows_one_transaction(
     pool.connection.assert_called_once_with()
     transaction.assert_called_once_with()
     content.put.assert_called_once_with(
-        "gripe_comment", title=text, text=text, tags=(), data=None, under=1
+        "gripe_comment",
+        title=text,
+        text=text,
+        tags=(),
+        data=None,
+        under=1,
+        parent=None,
     )
     content.tag.assert_called_once_with(1, add=["STATUS:done"])
     content.link.assert_called_once_with(1, "cites", 2)

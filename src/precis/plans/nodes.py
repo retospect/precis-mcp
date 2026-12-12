@@ -34,9 +34,12 @@ children belong to the tick and the templates, not here.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Sequence
 from typing import Any, Literal, NotRequired, TypedDict
 
 from mcp_dispatch_pg import Content
+
+from precis.todo import TERMINAL_TODO_STATUSES
 
 NodeKind = Literal["task", "phase", "gate", "loop", "generator"]
 
@@ -330,6 +333,43 @@ def node_kind(meta: dict[str, Any] | None) -> NodeKind | None:
     if meta.get("op") is not None:
         return "task"
     return None
+
+
+def plan_root(markers: Iterable[Sequence[Any]]) -> int | None:
+    """The plan root a chain of ancestor markers sits under, any status.
+
+    ``markers`` are ``(id, meta, status, self_root)`` rows, farthest
+    ancestor first and the record itself last (todocore.plan.ancestor_markers,
+    or the old table's todo_ancestors_with_plan_markers). The answer is the
+    highest plan marker: a ``plan-root`` record or a gate / loop / generator
+    / phase node, so a root inside another root's subtree folds into the
+    outer. Status is not read: the todo door's placement refusal decides
+    "is or is under a plan" here, live or closed, so reopening a plan never
+    brings in a child placed while it was closed.
+    """
+    for rid, meta, _status, self_root in markers:
+        if self_root or node_kind(dict(meta or {})) in (
+            "gate",
+            "loop",
+            "generator",
+            "phase",
+        ):
+            return int(rid)
+    return None
+
+
+def live_plan_root(markers: Iterable[Sequence[Any]]) -> int | None:
+    """The live plan root a chain of ancestor markers sits under, or None.
+
+    :func:`plan_root` over the markers whose status is not terminal: the
+    plan tick's ``_plan_root_of`` (in_live_plan) decides "belongs to a live
+    plan" here.
+    """
+    return plan_root(
+        marker
+        for marker in markers
+        if str(marker[2] or "open") not in TERMINAL_TODO_STATUSES
+    )
 
 
 #: A slice's verdict when it correctly delivers nothing: the first non-empty

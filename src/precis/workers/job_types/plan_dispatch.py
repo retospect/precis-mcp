@@ -685,6 +685,7 @@ from precis.plans.nodes import (
     any_verdict,
     finish_mint,
     generator_verdict,
+    live_plan_root,
     node_kind,
     unwrap_verdict_line,
 )
@@ -8102,17 +8103,7 @@ def _plan_root_of(store: Any, ref_id: int) -> int | None:
             if todocore_read.on_core("todo")
             else todorows_tree.todo_ancestors_with_plan_markers(conn, ref_id=ref_id)
         )
-    for rid, meta, status, self_root in rows:
-        if str(status or "open") in TERMINAL_TODO_STATUSES:
-            continue
-        if self_root or node_kind(dict(meta or {})) in (
-            "gate",
-            "loop",
-            "generator",
-            "phase",
-        ):
-            return int(rid)
-    return None
+    return live_plan_root(rows)
 
 
 def in_live_plan(store: Any, ref_id: int) -> bool:

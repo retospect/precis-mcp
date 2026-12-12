@@ -559,6 +559,7 @@ NOT_PROSE = frozenset(
         "relation",
         "target",
         "replaced_by",
+        "parent_id",
         "mode",
         "view",
         "expect",

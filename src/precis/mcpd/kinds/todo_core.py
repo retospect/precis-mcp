@@ -118,6 +118,7 @@ class Todo(Plugin):
         link: str | int | None = None,
         rel: str | None = None,
         id: str | int | None = None,
+        parent_id: str | int | None = None,
     ) -> str:
         """Store prose or a comment, logging opted-in attempts before validation.
 
@@ -130,6 +131,7 @@ class Todo(Plugin):
             link: One existing readable record to link on creation; never lazily creates targets, e.g. "me12".
             rel: Alias for relation on link; initial relation on put defaults to related-to, e.g. "cites".
             id: Existing record to append to: a comment where the kind declares comments (tags and link apply to that record), or pieces at the end of its body where the kind keeps one, e.g. 12.
+            parent_id: Existing live record of this kind, one you may write, to create the new record under as its structural parent (what tree and plan reads follow; not a graph link); not with id. One that is missing, of another kind, or not yours to see or write answers as absent; a retired one you may see answers Gone; one in a plan, live or closed, is refused (put the todo without parent_id and link it to the plan node); a parent 9 deep takes no child; more than one handle is refused, e.g. "td12".
 
         Returns:
             Created record handle and title.

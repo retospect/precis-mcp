@@ -11,7 +11,8 @@ open listings here, so later kinds share the same transaction and paging rules.
 Release namespaces and statuses let tag changes drop leases in that transaction.
 Rendering hooks consume one Record; the base composes batches and fisheyes.
 Door signatures declare shared arguments; data_keys extends put/edit, and the
-comment/list declarations enable put's id and the open listing's offset.
+comment/list declarations enable put's id and the open listing's offset;
+placeable enables put's parent_id (placement.py).
 Search's _Query table owns its accepted names and types. The
 typed tool inventory reads these same declarations, without legacy runtime
 arguments. Finite choices below also drive validation.
@@ -47,7 +48,7 @@ from mcp_dispatch_pg.content import EmbedFailed
 from psycopg import Connection
 
 import precis.content as api
-from precis.content import _relations, _search, gate
+from precis.content import _relations, _search, gate, placement
 from precis.content.user_secret import refuse_tags, refuse_user_secret
 from precis.derive.policy import GENERIC, DerivePolicy
 from precis.errors import (
@@ -258,6 +259,8 @@ class ContentHandler(Handler):
     #: Tag names (or ``"namespace:"``) only the system writer adds or removes.
     system_tags: ClassVar[tuple[str, ...]] = ()
     read_only_put: ClassVar[gate.ReadOnlyPut | None] = None
+    #: put takes parent_id, a structural parent of this kind (placement.py).
+    placeable: ClassVar[bool] = False
     comment_preview_chars: ClassVar[int] = 400
     get_views: ClassVar[tuple[str, ...]] = (
         "full",
@@ -1087,6 +1090,7 @@ class ContentHandler(Handler):
                     _log.info(json.dumps(payload, ensure_ascii=False, default=str))
             commenting = self.comment_type is not None and "id" in fields
             subject = fields.pop("id") if commenting else None
+            parent_handle = placement.take(self, fields, commenting=commenting)
             values = self._data(meta, data, fields)
             if not isinstance(text, str) or (
                 title is not None and not isinstance(title, str)
@@ -1119,6 +1123,11 @@ class ContentHandler(Handler):
                         self, content, subject_handle, argument="id", kind=self.type
                     )
                     if subject_handle is not None
+                    else None
+                )
+                placed = (
+                    placement.parent(self, content, parent_handle)
+                    if parent_handle is not None
                     else None
                 )
                 target = None
@@ -1161,6 +1170,7 @@ class ContentHandler(Handler):
                     tags=granted.piece if parent is not None else new_tags,
                     data=values or None,
                     under=parent.id if parent is not None else None,
+                    parent=placed.id if placed is not None else None,
                 )
                 source = parent if parent is not None else row
                 if parent is not None and new_tags:
@@ -1191,7 +1201,8 @@ class ContentHandler(Handler):
                 )
             else:
                 response = Response(
-                    body=f"Created {row.handle} — {row.title}", ref_id=row.id
+                    body=f"Created {row.handle}{placement.under(placed)} — {row.title}",
+                    ref_id=row.id,
                 )
         except (BadInput, NotFound, Gone, Denied, Unsupported) as error:
             if self.log_puts:
