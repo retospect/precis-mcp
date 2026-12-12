@@ -368,5 +368,5 @@ def test_the_whole_graph_tick_still_runs_dry_on_the_stop(
     plan_dispatch._dispatch(ctx, plan_dispatch.SPEC)
     assert len(calls) == 1
     assert calls[0]["dry_run"] is True
-    assert calls[0]["roots"] is None
+    assert "roots" not in calls[0]
     assert "prio 0" in calls[0]["reason"]
