@@ -71,6 +71,11 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     # The first cut is pinned to release.cut_host and held without one
     # (gr713351); the hold and the pin are pinned in test_plan_dispatch.
     monkeypatch.setattr(R, "cut_host", lambda store: "node-a")
+    # Pin deploy's backup-window clock outside the default 00:30-04:30Z
+    # window (gr8888661); tests of the window override rd._utcnow directly.
+    monkeypatch.setattr(
+        rd, "_utcnow", lambda: datetime(2026, 11, 16, 12, 0, tzinfo=UTC)
+    )
     psettings.invalidate()
     # These op tests exercise approval, pins and rollout bookkeeping;
     # shared ancestry and exact-head CI refusal cases live in test_release_gate.

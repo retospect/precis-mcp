@@ -301,7 +301,7 @@ class TestPoolGates:
         assert breaker.gate_tier(Tier.BIG, transport="claude_p", store=store) is None
 
     def test_consume_cap_upserts_then_restarts_after_reset(self, store: Any) -> None:
-        now = datetime.now(UTC)
+        now = NOW
         window = 3600.5
 
         def spend(amount: int, limit: int, at: datetime) -> bool:
@@ -337,7 +337,7 @@ class TestPoolGates:
     def test_consume_cap_refuses_other_keys(
         self, store: Any, caplog: pytest.LogCaptureFixture
     ) -> None:
-        now = datetime.now(UTC)
+        now = NOW
         with caplog.at_level("WARNING", logger="precis.utils.llm.accounts"):
             for profile, axis in (("example-sub", "minutes"), ("Example Sub", "calls")):
                 assert not consume_cap(

@@ -26,6 +26,7 @@ from precis.utils.llm.router import Tier
 from tests._lane_rows import seed_lane, use_lanes
 
 POOL = "llm:codex:weekly"
+NOW = datetime(2026, 12, 9, 14, 40, tzinfo=UTC)
 
 
 def _pool(until: datetime | None, source: str = "provider") -> Any:
@@ -167,7 +168,7 @@ def _codex_offering() -> decide.Offering:
 
 
 def _ledger(account: accounts.Account, until: datetime | None) -> decide.Ledger:
-    now = datetime.now(UTC)
+    now = NOW
     pool = accounts.Pool(
         provider=POOL,
         capacity=1,
@@ -212,9 +213,9 @@ def test_router_refuses_a_pool_parked_account_until_t(
     req = decide.SliceRequest("review")
     r = Requirement(tier_floor=Tier.SMALL)
     o = _codex_offering()
-    parked = _ledger(account, datetime.now(UTC) + timedelta(hours=16))
+    parked = _ledger(account, NOW + timedelta(hours=16))
     assert decide._rejection(o, req, r, parked) == ("availability", "pool exhausted")
-    ended = _ledger(account, datetime.now(UTC) - timedelta(seconds=1))
+    ended = _ledger(account, NOW - timedelta(seconds=1))
     assert decide._rejection(o, req, r, ended) is None
 
 
