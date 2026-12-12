@@ -436,6 +436,18 @@ def test_registry_loads_struct_search() -> None:
 # ── AGOX compat shims (ase 3.29 namespace, numpy 2.5 scalar strictness) ──
 
 
+@pytest.fixture
+def _restore_sys_path():
+    """agox imports ray, whose __init__ inserts ray/thirdparty_files into sys.path
+    for the rest of the session (and the vendored dists trip the env guard)."""
+    saved = list(sys.path)
+    try:
+        yield
+    finally:
+        sys.path[:] = saved
+
+
+@pytest.mark.usefixtures("_restore_sys_path")
 def test_compat_shim_reexports_ase_constraint_names() -> None:
     """ase 3.29 hid IndexedConstraint/slice2enlist behind ase.constraints.constraint;
     AGOX imports them from ase.constraints. Idempotent."""
