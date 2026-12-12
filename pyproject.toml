@@ -995,6 +995,51 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
+name = "lane_adapters declare, registry and testing reach no layer above them, even indirectly (gr8888411)"
+type = "forbidden"
+source_modules = [
+    "precis.lane_adapters.declare",
+    "precis.lane_adapters.registry",
+    "precis.lane_adapters.testing",
+]
+# Not indirect either: `plans/` reads specs through these, so they reach no
+# first-party package at all. The factory reads adapters; an adapter never
+# reads the factory.
+forbidden_modules = [
+    "precis.workers",
+    "precis.plans",
+    "precis.handlers",
+    "precis.store",
+    "precis.server",
+    "precis.cli",
+    "precis.jobs",
+    "precis.jobrows",
+    "precis.jobapi",
+    "precis.utils",
+    "precis.content",
+    "precis_web",
+]
+
+[[tool.importlinter.contracts]]
+name = "lane_adapters is below workers and plans (gr8888411)"
+type = "forbidden"
+source_modules = ["precis.lane_adapters"]
+# Direct imports only: a vendor module's function half (step 6) may call
+# into `precis.utils` (run_as, the llm helpers), which reach workers
+# indirectly. No adapter imports the factory itself.
+allow_indirect_imports = true
+forbidden_modules = [
+    "precis.workers",
+    "precis.plans",
+    "precis.handlers",
+    "precis.store",
+    "precis.server",
+    "precis.cli",
+    "precis.jobs",
+    "precis_web",
+]
+
+[[tool.importlinter.contracts]]
 name = "jobrows and jobapi are below their worker, domain and store callers"
 type = "forbidden"
 source_modules = ["precis.jobrows", "precis.jobapi"]

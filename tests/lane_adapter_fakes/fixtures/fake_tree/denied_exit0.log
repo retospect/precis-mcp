@@ -1,0 +1,1 @@
+{"type": "result", "status": "success", "result": "Done, but the push was refused.", "denied_actions": ["git push"]}
