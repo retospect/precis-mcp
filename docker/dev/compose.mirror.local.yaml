@@ -129,6 +129,8 @@ services:
       # same scheme precis-gate already uses below.
       MYPY_CACHE_DIR: /home/precis/.cache/mypy
       RUFF_CACHE_DIR: /home/precis/.cache/ruff
+      PYTEST_ADDOPTS: "-o cache_dir=/tmp/precis-pytest-cache"
+      PYTHONPYCACHEPREFIX: /tmp/precis-pycache
     volumes:
       # Same mount compose.yaml's precis-dev carries (gr496615, uv env warm
       # offline + the cache dirs above) — the mirror file had drifted and
@@ -176,6 +178,8 @@ services:
       PRECIS_TEST_PG_URL: postgresql://postgres@precis-test-db:5432/precis_test
       MYPY_CACHE_DIR: /home/precis/.cache/mypy
       RUFF_CACHE_DIR: /home/precis/.cache/ruff
+      PYTEST_ADDOPTS: "-o cache_dir=/tmp/precis-pytest-cache"
+      PYTHONPYCACHEPREFIX: /tmp/precis-pycache
       # One BLAS/OpenMP thread per xdist worker — uncapped, six torch-touching
       # workers each size a pool to all 15 cores and the gate "wedges" for an
       # hour with no wedged test to name (gr345784). Mirrors scripts/test's

@@ -15,6 +15,7 @@ hiding behind a stamp.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -68,6 +69,7 @@ case "${1:-}" in
             exit 0
             ;;
           python) exit "${FAKE_SMOKE_RC:-0}" ;;
+          sh) exit "${FAKE_VERSIONS_RC:-0}" ;;
         esac
       fi
       prev="$a"
@@ -91,11 +93,14 @@ def _stage(tmp_path: Path) -> tuple[Path, Path, Path]:
     shutil.copy2(REPO / "scripts" / "build-image", tree / "scripts" / "build-image")
     for lib in (
         "autocatpath-wheel.sh",
+        "dev-image-hash.sh",
         "docker-disk.sh",
         "git-network.sh",
         "git_network.py",
     ):
         shutil.copy2(REPO / "scripts" / "lib" / lib, tree / "scripts" / "lib" / lib)
+    (tree / "docker").mkdir()
+    (tree / "docker" / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
     shutil.copy2(REPO / "uv.lock", tree / "uv.lock")
     compose = tree / "compose.yaml"
     compose.write_text("services: {}\n", encoding="utf-8")
@@ -128,11 +133,14 @@ def _run_build(
     extra_env: dict[str, str] | None = None,
     *,
     lock_text: str | None = None,
+    dockerfile_text: str | None = None,
     args: tuple[str, ...] = (),
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     tree, compose, fakebin = _stage(tmp_path)
     if lock_text is not None:
         (tree / "uv.lock").write_text(lock_text, encoding="utf-8")
+    if dockerfile_text is not None:
+        (tree / "docker" / "Dockerfile").write_text(dockerfile_text, encoding="utf-8")
     log = tmp_path / "docker.log"
     log.write_text("", encoding="utf-8")
     env = dict(os.environ)
@@ -172,6 +180,13 @@ def test_passing_smoke_retags_latest_from_the_temp_tag(tmp_path: Path) -> None:
     build = next(line for line in builds if " build " in line)
     assert "override.yaml" in build
     assert f"--build-arg AUTOCATPATH_REV={commit} " in build
+    lock_sha = hashlib.sha256(lock_text.encode("utf-8")).hexdigest()
+    df_sha = hashlib.sha256(b"FROM scratch\n").hexdigest()
+    inputs_sha = hashlib.sha256(
+        f"uv.lock:{lock_sha}\ndocker/Dockerfile:{df_sha}\n".encode()
+    ).hexdigest()
+    assert f"--build-arg PRECIS_UV_LOCK_SHA256={lock_sha} " in build
+    assert f"--build-arg PRECIS_DEV_INPUTS_SHA256={inputs_sha} " in build
     override = [line for line in log if line.startswith("override: ")]
     temp = next(
         line.split('image: "')[1].rstrip('"') for line in override if "image:" in line
@@ -181,8 +196,59 @@ def test_passing_smoke_retags_latest_from_the_temp_tag(tmp_path: Path) -> None:
     assert len(smoke) == 1
     assert temp in smoke[0]
     assert smoke[0].endswith("-c import autocatpath")
+    ver = [line for line in _calls(log, "run") if "--entrypoint sh" in line]
+    assert len(ver) == 1
+    assert temp in ver[0]
+    assert " -i " in ver[0]
+    assert "git --version" in ver[0]
+    assert "rg --version" in ver[0]
+    assert "sshd" in ver[0]
+    assert "-V 2>&1" in ver[0]
+    assert "/etc/ssh/ssh_host_*" in ver[0]
+    assert "check-dev-tool-versions.py" in ver[0]
+    assert "--git-version=" in ver[0]
+    assert "--rg-version=" in ver[0]
+    assert "--sshd-version=" in ver[0]
     assert f"docker tag {temp} precis-dev" in log
-    assert log.index(f"docker tag {temp} precis-dev") > log.index(smoke[0])
+    assert log.index(ver[0]) > log.index(smoke[0])
+    assert log.index(f"docker tag {temp} precis-dev") > log.index(ver[0])
+
+
+def test_dev_inputs_build_arg_moves_on_dockerfile_change_while_lock_stays_same(
+    tmp_path: Path,
+) -> None:
+    commit = "b" * 40
+    lock_text = (
+        '[[package]]\nname = "autocatpath"\n'
+        f'source = {{ git = "https://example.invalid/engine#{commit}" }}\n'
+    )
+    p1, log1 = _run_build(
+        tmp_path / "a", lock_text=lock_text, dockerfile_text="FROM scratch\n# a\n"
+    )
+    p2, log2 = _run_build(
+        tmp_path / "b", lock_text=lock_text, dockerfile_text="FROM scratch\n# b\n"
+    )
+    assert p1.returncode == 0, p1.stderr
+    assert p2.returncode == 0, p2.stderr
+    b1 = next(line for line in _calls(log1, "compose") if " build " in line)
+    b2 = next(line for line in _calls(log2, "compose") if " build " in line)
+    lock_sha = hashlib.sha256(lock_text.encode("utf-8")).hexdigest()
+    assert f"PRECIS_UV_LOCK_SHA256={lock_sha}" in b1
+    assert f"PRECIS_UV_LOCK_SHA256={lock_sha}" in b2
+    tok1 = next(t for t in b1.split() if t.startswith("PRECIS_DEV_INPUTS_SHA256="))
+    tok2 = next(t for t in b2.split() if t.startswith("PRECIS_DEV_INPUTS_SHA256="))
+    assert tok1 != tok2
+
+
+def test_failed_tool_version_check_leaves_latest_alone_and_exits_nonzero(
+    tmp_path: Path,
+) -> None:
+    proc, log = _run_build(tmp_path, {"FAKE_VERSIONS_RC": "1"})
+    assert proc.returncode != 0
+    assert _calls(log, "tag") == []
+    assert _calls(log, "rmi") == []
+    assert "dev-tool version check failed" in proc.stderr
+    assert "left untouched" in proc.stderr
 
 
 def test_tag_flag_publishes_only_the_distribution_tag_after_smoke(

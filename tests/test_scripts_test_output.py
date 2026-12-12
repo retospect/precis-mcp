@@ -307,8 +307,9 @@ def test_prewarm_silences_pysbd_import() -> None:
         [
             sys.executable,
             "-c",
-            "import pysbd, pathlib; "
-            "assert any((pathlib.Path(pysbd.__path__[0]) / '__pycache__').glob('*.pyc'))",
+            "import importlib.util, pathlib, pysbd; "
+            "assert pysbd.__file__ and pathlib.Path("
+            "importlib.util.cache_from_source(pysbd.__file__)).exists()",
         ],
         capture_output=True,
         text=True,

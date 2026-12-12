@@ -46,3 +46,17 @@ def test_gate_service_tool_cache_off_worktree(
         f"{compose_file.name}: {service} must mount the gate-cache volume "
         f"or {key} points at the container overlay and never persists"
     )
+
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES, ids=lambda p: p.name)
+def test_precis_dev_pycache_prefix_off_worktree(compose_file: Path) -> None:
+    """precis-dev bind-mounts /app from the host; once host and container run
+    the same Python + pytest versions, reading host-written __pycache__/*.pyc
+    breaks inspect.getsource inside /app (gr8888951)."""
+    doc = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
+    env = doc["services"]["precis-dev"].get("environment", {})
+    prefix = env.get("PYTHONPYCACHEPREFIX", "")
+    assert prefix.startswith("/") and not prefix.startswith("/app"), (
+        f"{compose_file.name}: precis-dev PYTHONPYCACHEPREFIX={prefix!r} — "
+        "must live outside /app so container pytest never loads host .pyc files"
+    )

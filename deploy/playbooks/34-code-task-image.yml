@@ -9,13 +9,14 @@
 # `precis-agent`, gr210220). Unlike 33 there is no build-context transfer
 # problem: the `code-task` stage COPYs nothing from the repo ("rent the
 # toolchain, own nothing" — see the stage header in docker/Dockerfile), so
-# the whole context is the Dockerfile itself, shipped as one file.
+# the context is just the Dockerfile plus uv.lock (bind-mounted during build
+# to read the ruff/mypy/pytest pins, never copied into the image).
 #
-# STALENESS PROBE: keyed on the **Dockerfile content hash** (label
-# `org.precis.dockerfile-sha`), NOT the moving git sha — the Dockerfile
-# is this build's ONLY input, so a git-sha key would re-trigger the
-# (long, egress-dependent) build on every main-moving deploy for no
-# content change. Missing image / missing label / different hash →
+# STALENESS PROBE: keyed on the **Dockerfile + locked dev-tool pins hash**
+# (label `org.precis.dockerfile-sha`), NOT the moving git sha — the Dockerfile
+# and those three tool pins are this build's ONLY inputs, so a git-sha key
+# would re-trigger the (long, egress-dependent) build on every main-moving
+# deploy for no content change. Missing image / missing label / different hash →
 # rebuild; SAME → skipped. `-e precis_force_code_task_build=true`
 # overrides. `org.precis.sha` is still stamped as provenance only.
 # The build is wrapped in `timeout` — a sandbox host whose container
@@ -25,8 +26,8 @@
 # egress is blocked, build the image on the controller (full egress,
 # same arm64) and hand-carry it:
 #   docker build --target code-task -t code-task:latest \
-#     --label "org.precis.dockerfile-sha=$(shasum -a 256 docker/Dockerfile | awk '{print $1}')" \
-#     -f docker/Dockerfile docker/
+#     --label "org.precis.dockerfile-sha=<hash from task below>" \
+#     -f docker/Dockerfile .
 #   docker save code-task:latest | gzip | ssh <host> 'gunzip | podman load'
 # — the probe then converges on the label and skips.
 #
@@ -118,9 +119,15 @@
       register: _ct_digest_probe
       changed_when: false
 
-    - name: Hash the Dockerfile (the build's only input — the staleness key)
+    - name: Hash the Dockerfile and locked dev-tool pins (the staleness key)
       ansible.builtin.shell:
-        cmd: shasum -a 256 "{{ playbook_dir }}/../../docker/Dockerfile" | awk '{print $1}'
+        cmd: >-
+          python3 -c 'import hashlib, pathlib, re;
+          root = pathlib.Path("{{ playbook_dir }}/../..");
+          pkgs = dict(re.findall(r"(?m)^name = \"([^\"]+)\"\nversion = \"([^\"]+)\"$", (root / "uv.lock").read_text(encoding="utf-8")));
+          h = hashlib.sha256((root / "docker/Dockerfile").read_bytes());
+          h.update(" ".join(f"{n}=={pkgs[n]}" for n in ("ruff", "mypy", "pytest")).encode());
+          print(h.hexdigest())'
       delegate_to: localhost
       become: false
       run_once: true
@@ -146,7 +153,7 @@
              or (_ct_label.rc != 0)
              or ((_ct_label.stdout | trim | replace("'", '')) != (_ct_df_hash.stdout | trim)) }}
 
-    - name: Stage the build dir (Dockerfile-only context)
+    - name: Stage the build dir (Dockerfile + uv.lock context)
       ansible.builtin.file:
         path: "{{ _ct_build_dir }}"
         state: directory
@@ -155,12 +162,15 @@
       become: true
       when: _ct_stale | bool
 
-    - name: Ship docker/Dockerfile (the only context the code-task stage needs)
+    - name: Ship docker/Dockerfile and uv.lock (the build inputs code-task needs)
       ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../../docker/Dockerfile"
-        dest: "{{ _ct_build_dir }}/Dockerfile"
+        src: "{{ playbook_dir }}/../../{{ item.src }}"
+        dest: "{{ _ct_build_dir }}/{{ item.dest }}"
         owner: "{{ _ct_build_user }}"
         mode: "0644"
+      loop:
+        - { src: docker/Dockerfile, dest: Dockerfile }
+        - { src: uv.lock, dest: uv.lock }
       become: true
       when: _ct_stale | bool
 

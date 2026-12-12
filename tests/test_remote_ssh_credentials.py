@@ -36,9 +36,16 @@ PHRASE = "Synthetic-Test-Only-Passphrase42!"
 
 @pytest.fixture
 def short_scratch() -> Iterator[Path]:
-    parent = Path.cwd() / ".scratch" / "ss"
-    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="s-", dir=parent) as directory:
+    # Keep Unix-socket scratch off the repo bind mount (virtiofs on Lima/Colima
+    # rejects os.chmod on AF_UNIX sockets with EINVAL) and short enough for
+    # sun_path <= 100 bytes; resolve() clears macOS /tmp -> /private/tmp so
+    # credentials._scratch_root's canonical-path check holds.
+    base = (
+        Path("/tmp").resolve()
+        if Path("/tmp").is_dir()
+        else Path(tempfile.gettempdir()).resolve()
+    )
+    with tempfile.TemporaryDirectory(prefix="ps-", dir=base) as directory:
         yield Path(directory)
 
 
