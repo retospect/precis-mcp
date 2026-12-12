@@ -366,7 +366,12 @@ def retired_refusal(tool: str, item: Mapping[str, Any]) -> DispatchError | None:
         return None
     message, fixed = found
     path = f"{parts[0]}/{parts[1]}"
-    return _bad(f"{path}: {message}", render(tool, path, **fixed))
+    # The corrected call may be on another path (a delete's comment=<number>
+    # on a kind whose comments are evidence becomes a put).
+    to = str(fixed.pop("path", path))
+    verb = to.rsplit("/", 1)[-1]
+    tool = next((t for t, verbs in TOOL_VERBS.items() if verb in verbs), tool)
+    return _bad(f"{path}: {message}", render(tool, to, **fixed))
 
 
 # ------------------------------------------------------------------ labels

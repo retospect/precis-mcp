@@ -807,7 +807,10 @@ class Write:
 
     verb: str
     #: The existing records the write changes; empty when it creates one.
+    #: For a write to a piece, the root it is judged under.
     subjects: Sequence[Record] = ()
+    #: The existing pieces (comments) the write changes under its subjects.
+    pieces: Sequence[Record] = ()
     add: Sequence[str] = ()
     remove: Sequence[str] = ()
     #: Prose this same call stores: a new body or a new comment.
@@ -829,7 +832,8 @@ def check_write(
 
     Runs inside the door's transaction, before anything is stored. A put from
     a run that may not write keeps only its kind's declared tags and its
-    stamp.
+    stamp. A run that may not write changes no existing piece: the filing
+    channel only adds.
 
     A ``user_secret:`` addition is refused first, for the system writer too:
     every door's tag additions pass here, and the system return below skips
@@ -838,6 +842,10 @@ def check_write(
     refuse_tags(write.add, kind=door.type)
     if who.system:
         return Granted(list(write.add))
+    if who.read_only and write.pieces:
+        refusal = read_only_refusal(write.verb, door.type, None, write.args)
+        assert refusal is not None
+        raise refusal
     granted = Granted(list(write.add))
     if who.read_only and write.verb == "put":
         granted = _read_only_grant(write, door, content)

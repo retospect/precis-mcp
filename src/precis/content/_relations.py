@@ -6,7 +6,8 @@ get would be given, including named cross-kind targets; any other target
 answers as absent. The package owns namespace replacement and canonical edge
 storage. Tag changes pass the kind's declared rules in the same transaction
 (gate.check_write); a reason= comment beside them is judged as a put under
-each subject, before either is stored (_reason).
+each subject, before either is stored (_reason). Delete hands one of the
+kind's own comments to _comment_delete before the record path.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from mcp_dispatch_pg import Content, Record
 
 import precis.content as api
-from precis.content import _reason, gate
+from precis.content import _comment_delete, _reason, gate
 from precis.errors import BadInput, Gone, NotFound
 from precis.mcpd.verbcall import render_verb
 from precis.protocol import Response
@@ -428,6 +429,16 @@ def delete(
         _one(handler, replaced_by, "replaced_by") if replaced_by is not None else None
     )
     with handler._request() as content:
+        piece = _comment_delete.comment(handler, content, handle)
+        if piece is not None:
+            return _comment_delete.delete(
+                handler,
+                content,
+                handle,
+                piece,
+                replaced_by=successor_handle,
+                restore=restore,
+            )
         row = _record(
             handler, content, handle, argument="id", kind=handler.type, retired=restore
         )

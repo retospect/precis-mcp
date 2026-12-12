@@ -118,8 +118,10 @@ The details body
 reads alone via `view='body'` (title + untruncated `todo_body` — the call a
 `… cut:` marker names when the whole card can't fit). The ref's `meta`
 dict (workspace, llm_tier, op, …) reads via `view='meta'`.
-Hide a stale one with
-`destroy {"path": "todo/delete", "id": 122, "comment": 2}` (`"restore": true` undoes it).
+A comment is part of the todo's record (the workflow reads briefs,
+verdicts and answers from them), so it is never deleted or hidden, yours
+included: correct a stale one with a new comment, e.g.
+`create {"path": "todo/put", "id": 122, "text": "correction: step 2 is already done"}`.
 Edit the details body in place with `create {"path": "todo/edit", "id": 122, "mode": "find-replace", "find": "old", "text": "new"}` (or `mode='insert'`).
 
 ## Why did an automatic planner stop?

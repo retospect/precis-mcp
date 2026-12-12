@@ -27,7 +27,9 @@ before borrowing the content connection, avoiding nested pool checkouts.
 Kinds may declare a comment piece type and terminal statuses. The base appends
 pieces, tags and links atomically, renders bounded comment previews, and lists
 live nonterminal records through the same search paging path. Read doors accept
-their declared pieces by handle; mutations still require the owning thing type.
+their declared pieces by handle; delete retires or restores the kind's own
+comment, judged under its root (_comment_delete); other mutations still
+require the owning thing type.
 Kinds opting into log_puts record the full put payload before validation and
 one outcome when the attempt ends, including comments and refused calls. Gripe
 opts in so a failed write leaves its prose in the server log; memory does not.

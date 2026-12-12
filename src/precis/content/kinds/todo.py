@@ -28,6 +28,8 @@ class TodoHandler(ContentHandler):
     code = "td"
     default_tags = ("STATUS:open",)
     comment_type = "todo_comment"
+    # Workflow code decides from live comments (_comment_delete).
+    comments_are_evidence = True
     terminal_statuses = tuple(sorted(TERMINAL_TODO_STATUSES))
     log_puts = False
     owns_under = True

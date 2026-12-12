@@ -262,19 +262,42 @@ def _batches(scans: list[FileScan]) -> None:
 
 def _retire_core(paths: list[Path], *, write: bool) -> int:
     """Rewrite each retired core spelling to the served call its refusal names
-    (``precis.skill_audit.retired_core_calls``); print one line per site."""
+    (``precis.skill_audit.retired_core_calls``); print one line per site.
+
+    A site no single call serves (a batch whose corrected members need two
+    tools) is left as written and reported on stderr, and so is a batch whose
+    ``calls`` the public host refuses to read (unreadable: its members cannot
+    be judged); the exit status is then 1, so a caller never takes an
+    unusable or unchecked site for success."""
     from precis.skill_audit import retired_core_calls
 
+    unserved = 0
     for path in paths:
         text = path.read_text(encoding="utf-8")
         sites = list(retired_core_calls(text))
         for example, served in reversed(sites):
             start, end = example.span
+            if served is not None and not isinstance(served, str):
+                unserved += 1
+                print(
+                    f"{path}:{example.line}: {text[start:end]} -> unreadable: the"
+                    f" host refuses its calls ({served.message})",
+                    file=sys.stderr,
+                )
+                continue
+            if served is None:
+                unserved += 1
+                print(
+                    f"{path}:{example.line}: {text[start:end]} -> no single call"
+                    " serves it: split it into one call per tool by hand",
+                    file=sys.stderr,
+                )
+                continue
             print(f"{path}:{example.line}: {text[start:end]} -> {served}")
             text = text[:start] + served + text[end:]
-        if write and sites:
+        if write and any(isinstance(served, str) for _, served in sites):
             path.write_text(text, encoding="utf-8")
-    return 0
+    return 1 if unserved else 0
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -3515,9 +3515,11 @@ class DispatchMixin(RuntimeShape):
             from precis.utils.callform import TOOL, render
 
             message, fixed = found
+            # The corrected call may be on another path (retired_call).
+            to = str(fixed.pop("path", f"{kind}/{verb}"))
             raise BadInput(
                 f"{kind}/{verb}: {message}",
-                next=render(TOOL.get(verb, verb), f"{kind}/{verb}", **fixed),
+                next=render(TOOL.get(to.rsplit("/", 1)[-1], verb), to, **fixed),
             )
         if not (verb == "put" and _put_denied()):
             # A run that may not write files with its kind's declared tags

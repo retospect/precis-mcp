@@ -89,16 +89,19 @@ a record. Restore the original with:
 destroy {"path": "memory/delete", "id": "me42", "restore": true}
 ```
 
-## Hide a stale comment on a gripe or todo
+## Correct a stale comment on a gripe or todo
 
 ```python
-destroy {"path": "gripe/delete", "id": 470905, "comment": 7}  # hide comment 7
-destroy {"path": "gripe/delete", "id": 470905, "comment": 7, "restore": true}  # undo
+create {"path": "gripe/put", "id": "gr42", "text": "correction: the slug test was wrong; it fails on any slug"}
+create {"path": "todo/put", "id": "td122", "text": "correction: step 2 is already done"}
 ```
 
-This does not delete the ref: the comment drops out of the default read (it
-stays searchable, and `view='comments'` shows it marked `[hidden]`). The body
-and comments of other refs are refused.
+Comments on a gripe or todo are part of its record: the workflow reads them
+(reports, verdicts, briefs, answers), so a comment there is not deleted or
+hidden, yours included. `gripe/delete` or `todo/delete` naming a comment is
+refused with "comments on a gripe are part of its record; add a comment that
+corrects it" (and `comment=<number>` the same way). Add a new comment that
+says what was wrong.
 
 ## Delete a chunk or section from a markdown / tex file
 ## Remove one part of a file without rewriting the whole thing

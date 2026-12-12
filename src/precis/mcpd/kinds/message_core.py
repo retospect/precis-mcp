@@ -154,6 +154,9 @@ class Message(Plugin):
     ) -> str:
         """Retire or restore a record, optionally naming a live successor.
 
+        On a kind whose comments are part of its record (gripe, todo) a
+        comment is not deleted: add a comment that corrects it.
+
         Args:
             id: Existing record handle or numeric id; get/tag also accept ordered lists, e.g. "me12".
             replaced_by: Optional live successor of the same kind; tags/edges stay on the retired record, e.g. "me13".

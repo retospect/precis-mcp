@@ -48,7 +48,7 @@ from mcp_dispatch_pg.content import EmbedFailed
 from psycopg import Connection
 
 import precis.content as api
-from precis.content import _relations, _search, gate, placement
+from precis.content import _comment_delete, _relations, _search, gate, placement
 from precis.content.user_secret import refuse_tags, refuse_user_secret
 from precis.derive.policy import GENERIC, DerivePolicy
 from precis.errors import (
@@ -245,6 +245,11 @@ class ContentHandler(Handler):
     data_docs: ClassVar[Mapping[str, str]] = {}
     default_tags: ClassVar[tuple[str, ...]] = ()
     comment_type: ClassVar[str | None] = None
+    #: The kind's workflow decides from its live comments, so retiring or
+    #: restoring one is a write to that workflow: only the system writer
+    #: may (_comment_delete). A caller corrects a comment with a new one.
+    #: Every kind with a comment_type says so in its own class body.
+    comments_are_evidence: ClassVar[bool] = False
     log_puts: ClassVar[bool] = False
     terminal_statuses: ClassVar[tuple[str, ...]] = ()
     release_namespaces: ClassVar[tuple[str, ...]] = ()
@@ -305,7 +310,16 @@ class ContentHandler(Handler):
         spelling and names this corrected call, never aliasing it. extent's
         rungs and eye-ladder view labels become view plus depth; ring and the
         +recall suffix have no equivalent here and are dropped (named as cut).
+        A delete's ``comment=<number>`` becomes the call that applies to the
+        kind; when that call is on another path, the arguments carry it as
+        ``path`` (_comment_delete.number_correction).
         """
+        if verb == "delete":
+            found = _comment_delete.number_correction(cls, arguments)
+            if found is None:
+                return None
+            message, path, fixed = found
+            return message, {"path": path, **fixed}
         if verb != "get":
             return None
         old: list[str] = [key for key in ("extent", "ring") if key in arguments]
@@ -1451,6 +1465,16 @@ class ContentHandler(Handler):
         restore: bool = False,
         **unsupported: Any,
     ) -> Response:
-        """Retire or restore a record, optionally naming a live successor."""
+        """Retire or restore a record, optionally naming a live successor.
+
+        On a kind whose comments are part of its record (gripe, todo) a
+        comment is not deleted: add a comment that corrects it.
+        """
+        # The bound id and restore go to the correction too, so the direct
+        # door names the same call as the public host's retired-call hook.
+        named = {"id": id} if id is not None else {}
+        _comment_delete.refuse_number(
+            self, {**named, **({"restore": True} if restore else {}), **unsupported}
+        )
         self._refuse(unsupported)
         return _relations.delete(self, id, replaced_by, restore)

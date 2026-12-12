@@ -86,6 +86,7 @@ class LedgerHandler(ContentHandler):
     type = "gate-ledger"
     code = "gl"
     comment_type = "gate-ledger_comment"
+    comments_are_evidence = False
     owner_private = True
     spec = KindSpec(kind=type, title="Ledger", description="A toy owned kind.")
 

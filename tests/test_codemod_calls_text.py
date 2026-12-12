@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
+from mcp_dispatch import DispatchError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -316,3 +319,206 @@ def test_unknown_layer_is_refused(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["run", "--layers", "sql", "--write"]) == 2
     assert "sql" in capsys.readouterr().err
     assert path.read_text(encoding="utf-8") == "get(kind='paper')\n"
+
+
+# ------------------------------------- retire-core: the served call must plan
+
+#: A legacy delete of one gripe comment by number; core serves a correcting
+#: put (``create``), not a delete.
+_COMMENT_DELETE = '{"path": "gripe/delete", "id": 42, "comment": 7}'
+
+
+def _plans(monkeypatch: pytest.MonkeyPatch, text: str) -> list[Any]:
+    """Every call in ``text`` planned by the real public host, batch members
+    one by one, as ``Host.execute`` plans them."""
+    from precis.content import copied_layout_kinds
+    from precis.mcpd.host import get_host
+    from precis.skill_audit import Example, read_examples
+
+    monkeypatch.setenv("PRECIS_CORE_KINDS", ",".join(copied_layout_kinds()))
+    get_host.cache_clear()
+    try:
+        host = get_host()
+        plans = []
+        for item in read_examples(text):
+            assert isinstance(item, Example), item
+            batch = host.registry.batch(item.arguments, item.tool)
+            calls = [item.arguments] if batch is None else batch.calls
+            plans += [host._plan(item.tool, call) for call in calls]
+        return plans
+    finally:
+        get_host.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        f"destroy {_COMMENT_DELETE}",
+        f'destroy {{"calls": [{_COMMENT_DELETE}]}}',
+        f'destroy {{"calls": [{_COMMENT_DELETE}, {_COMMENT_DELETE}]}}',
+    ],
+)
+def test_the_served_comment_correction_plans_on_the_public_host(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, written: str
+) -> None:
+    """codex S14 round 2: the batch's tool is the corrected members' tool,
+    so the rewrite is a create the host plans, not a destroy it refuses."""
+    (refused,) = {str(p.error) for p in _plans(monkeypatch, written)}
+    assert "part of its record" in refused, refused
+    doc = tmp_path / "x.md"
+    doc.write_text(f"```\n{written}\n```\n", encoding="utf-8")
+    assert main(["retire-core", "--write", str(doc)]) == 0
+    served = doc.read_text(encoding="utf-8").strip("`\n")
+    assert served.startswith("create "), served
+    plans = _plans(monkeypatch, served)
+    assert plans and all(p.error is None for p in plans), [p.error for p in plans]
+    assert all(p.run is not None for p in plans)
+
+
+def test_retire_core_fails_on_a_batch_no_single_tool_serves(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A real delete beside a comment correction needs a destroy and a create:
+    the codemod writes no single call for it and exits non-zero."""
+    from precis.content import copied_layout_kinds
+    from precis.skill_audit import retired_core_calls
+
+    monkeypatch.setenv("PRECIS_CORE_KINDS", ",".join(copied_layout_kinds()))
+    written = (
+        f'destroy {{"calls": [{{"path": "gripe/delete", "id": 5}}, {_COMMENT_DELETE}]}}'
+    )
+    doc = tmp_path / "x.md"
+    doc.write_text(f"```\n{written}\n```\n", encoding="utf-8")
+    assert [
+        served for _, served in retired_core_calls(doc.read_text(encoding="utf-8"))
+    ] == [None]
+    assert main(["retire-core", "--write", str(doc)]) == 1
+    assert doc.read_text(encoding="utf-8") == f"```\n{written}\n```\n"
+    assert "split it into one call per tool" in capsys.readouterr().err
+
+
+#: A real delete of a whole gripe: core serves it on ``destroy``.
+_REAL_DELETE = '{"path": "gripe/delete", "id": 5}'
+#: A retired ``extent`` read: core serves it on ``get``.
+_EXTENT_GET = '{"path": "gripe/get", "id": 4, "extent": "summary"}'
+
+
+def _text(member: str) -> str:
+    """``member`` as a JSON string: a batch member sent as text."""
+    return json.dumps(member)
+
+
+def _retire(tmp_path: Path, written: str) -> tuple[int, str]:
+    """``retire-core --write`` on one fenced call: its exit and the text after."""
+    doc = tmp_path / "x.md"
+    doc.write_text(f"```\n{written}\n```\n", encoding="utf-8")
+    code = main(["retire-core", "--write", str(doc)])
+    return code, doc.read_text(encoding="utf-8").strip("`\n")
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        f'destroy {{"calls": {_text(f"[{_COMMENT_DELETE}]")}}}',
+        f'destroy {{"calls": [{_text(_COMMENT_DELETE)}]}}',
+    ],
+    ids=["json-text-list", "json-text-member"],
+)
+def test_a_comment_delete_sent_as_text_is_found_and_corrected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, written: str
+) -> None:
+    """codex S14 round 3: the host decodes a ``calls`` list sent as JSON text,
+    and a member sent as JSON text, and refuses the legacy comment delete in
+    each. The codemod reads ``calls`` through the same parser, so it finds the
+    site and writes a create the host plans."""
+    (refused,) = {str(p.error) for p in _plans(monkeypatch, written)}
+    assert "part of its record" in refused, refused
+    code, served = _retire(tmp_path, written)
+    assert code == 0
+    assert served.startswith("create "), served
+    plans = _plans(monkeypatch, served)
+    assert len(plans) == 1 and plans[0].error is None, plans[0].error
+    assert plans[0].run is not None
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        f'destroy {{"calls": [{_COMMENT_DELETE}, {_text(_COMMENT_DELETE)}]}}',
+        f'get {{"calls": [{_EXTENT_GET}, {_text(_EXTENT_GET)}]}}',
+    ],
+    ids=["comment-delete", "extent"],
+)
+def test_a_mixed_object_and_text_batch_is_rewritten_whole(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, written: str
+) -> None:
+    """An object member and a text member with the same retired spelling: the
+    rewrite corrects both, so every member of the served batch plans; none
+    keeps the retired spelling inside text."""
+    assert all(p.error is not None for p in _plans(monkeypatch, written))
+    code, served = _retire(tmp_path, written)
+    assert code == 0
+    assert '\\"' not in served and "extent" not in served, served
+    plans = _plans(monkeypatch, served)
+    assert len(plans) == 2, served
+    assert all(p.error is None and p.run is not None for p in plans), [
+        p.error for p in plans
+    ]
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        f'destroy {{"calls": [{_REAL_DELETE}, {_text(_COMMENT_DELETE)}]}}',
+        f'destroy {{"calls": [{_text(_REAL_DELETE)}, {_COMMENT_DELETE}]}}',
+        f'destroy {{"calls": [{_text(_REAL_DELETE)}, {_text(_COMMENT_DELETE)}]}}',
+        f'destroy {{"calls": {_text(f"[{_REAL_DELETE}, {_COMMENT_DELETE}]")}}}',
+    ],
+    ids=["text-correction", "text-delete", "both-text", "json-text-list"],
+)
+def test_an_encoded_real_delete_beside_a_correction_still_needs_a_split(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    written: str,
+) -> None:
+    """However the members are encoded, a real delete (``destroy``) beside a
+    comment correction (``create``) is no single call: the codemod leaves the
+    site whole, never half rewritten, and exits non-zero."""
+    from precis.content import copied_layout_kinds
+
+    monkeypatch.setenv("PRECIS_CORE_KINDS", ",".join(copied_layout_kinds()))
+    code, after = _retire(tmp_path, written)
+    assert code == 1
+    assert after == written
+    assert "split it into one call per tool" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        'destroy {"calls": "not json at all ]["}',
+        f'destroy {{"calls": [{_text("[" + _COMMENT_DELETE + "]")}]}}',
+        f'destroy {{"calls": [{_COMMENT_DELETE}], "path": "gripe/delete"}}',
+    ],
+    ids=["not-json", "member-is-a-list", "beside"],
+)
+def test_a_batch_the_host_cannot_read_is_reported_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    written: str,
+) -> None:
+    """Where the host refuses the encoding of ``calls`` its members cannot be
+    judged: the codemod reports the site unreadable, keeps it, exits 1."""
+    from precis.mcpd.host import get_host
+
+    get_host.cache_clear()
+    with pytest.raises(DispatchError):
+        get_host().registry.batch(json.loads(written.split(" ", 1)[1]), "destroy")
+    code, after = _retire(tmp_path, written)
+    assert code == 1
+    assert after == written
+    assert "unreadable" in capsys.readouterr().err

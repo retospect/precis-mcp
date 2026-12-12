@@ -327,7 +327,14 @@ def retired_core_hits(root: Path) -> dict[str, list[Hit]]:
     for path in paths:
         text = path.read_text(encoding="utf-8")
         hits = [
-            Hit(example.line, f"-> {served}")
+            Hit(
+                example.line,
+                f"-> {served}"
+                if isinstance(served, str)
+                else "-> one call per tool (split by hand)"
+                if served is None
+                else f"-> unreadable batch: {served.message}",
+            )
             for example, served in retired_core_calls(text)
         ]
         if path.suffix == ".yaml":

@@ -506,10 +506,10 @@ create {"path": "gripe/put", "id": 42, "text": "only triggers when the slug has 
 
 Putting to an *existing* gripe appends a `gripe_comment` chunk —
 same verb as create, the `id` presence routes it to append.
-There is no separate `comment=` field. To hide a stale comment from the
-default read (it stays searchable, and `view='comments'` shows it marked
-`[hidden]`): `destroy {"path": "gripe/delete", "id": 42, "comment": 3}`; undo with
-`"comment": 3, "restore": true`. This never deletes the gripe.
+There is no separate `comment=` field. A comment is part of the gripe's
+record (the workflow reads its comments), so it is never deleted or hidden,
+yours included: correct a stale one with a new comment that says what was
+wrong, e.g. `create {"path": "gripe/put", "id": 42, "text": "correction: it also triggers without a hyphen"}`.
 
 A comment can carry an edge and tag edits in the same call, in one
 transaction (a bad target, `rel=` or tag writes nothing): closing a

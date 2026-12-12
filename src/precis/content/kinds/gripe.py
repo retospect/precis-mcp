@@ -157,6 +157,8 @@ class GripeHandler(ContentHandler):
     code = "gr"
     default_tags = ("STATUS:open",)
     comment_type = "gripe_comment"
+    # Workflow code decides from live comments (_comment_delete).
+    comments_are_evidence = True
     log_puts = True
     terminal_statuses = ("done", "wontfix")
     #: Statuses whose addition runs the close cascade (``_relations.cascade``).
