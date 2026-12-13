@@ -848,7 +848,8 @@ def test_llm_call_runs_with_no_lock_or_open_tx(store: Any, hub: Any) -> None:
     across every LLM call (the prod 13:20Z block, other lanes queued
     behind it). The lock now scopes only the decide-and-claim
     transaction, so inside ``client.complete`` this pass's advisory key
-    has no granted pg_locks row and no backend sits idle-in-transaction."""
+    has no granted pg_locks row in this database and no backend sits
+    idle-in-transaction."""
     import precis.workers.card_describe as cd
 
     ref_id = _put_structure(hub)
@@ -872,7 +873,9 @@ def test_llm_call_runs_with_no_lock_or_open_tx(store: Any, hub: Any) -> None:
                         conn.execute(
                             "SELECT count(*) FROM pg_locks "
                             "WHERE locktype = 'advisory' AND granted "
-                            "AND classid = %s AND objid = %s",
+                            "AND classid = %s AND objid = %s "
+                            "AND database = (SELECT oid FROM pg_database "
+                            "WHERE datname = current_database())",
                             (key_hi, key_lo),
                         ).fetchone()[0]
                     )
