@@ -2616,8 +2616,35 @@ _remote_gate_admit() {
 
 remote_gate_wait() {
     # Bound recovery if another same-ref push repeatedly cancels this run.
-    local sha run_id="" verdict dispatched=0 recoveries=0 t0 deadline
+    local sha run_id="" verdict dispatched=0 recoveries=0 seen_run=0 t0 deadline
+    local pick_id="" pick_status="" pick_event=""
     sha="$(git rev-parse HEAD)"
+
+    _rgw_pick_run() {
+        local row=""
+        pick_id=""
+        pick_status=""
+        pick_event=""
+        row="$(gh run list --workflow check.yml --branch "ci/${BRANCH}" --commit "${sha}" --limit 20 \
+            --json databaseId,headSha,status,conclusion,event,createdAt \
+            --jq '
+                def newest: sort_by([.createdAt, .databaseId]) | .[-1];
+                [.[] | select(.headSha == "'"${sha}"'")] as $runs
+                | (([$runs[] | select((.status // "") != "" and .status != "completed")] | newest)
+                   // ([$runs[] | select(.status == "completed" and (.conclusion // "") != "cancelled")] | newest)
+                   // ([$runs[] | select(.status == "completed")] | newest)
+                   // empty)
+                | [(.databaseId | tostring), (.status // ""), (.event // "")] | join("\u001f")' 2>/dev/null)" || return 1
+        [[ -z "$row" ]] && return 0
+        IFS=$'\x1f' read -r pick_id pick_status pick_event <<< "$row"
+        [[ -n "$pick_id" ]] || return 1
+        return 0
+    }
+
+    _rgw_live() {
+        [[ -n "$1" && "$1" != "completed" ]]
+    }
+
     t0="$(date +%s)"
     deadline=$(( t0 + 60 * ${PRECIS_REMOTE_CI_TIMEOUT_MIN:-150} ))
     _remote_gate_admit "${PRECIS_REMOTE_GATE_SLOTS:-2}" "${PRECIS_REMOTE_GATE_WAIT_MIN:-60}" \
@@ -2631,26 +2658,66 @@ remote_gate_wait() {
             return 1
         fi
         if [[ -z "$run_id" ]]; then
-            run_id="$(gh run list --workflow check.yml --branch "ci/${BRANCH}" --limit 10 \
-                --json databaseId,headSha \
-                --jq ".[] | select(.headSha==\"${sha}\") | .databaseId" 2>/dev/null | head -1 || true)"
-            if [[ -z "$run_id" ]]; then
-                if (( dispatched == 0 && $(date +%s) - t0 > 600 )); then
-                    say "no check run after 10 min — push event likely dropped; dispatching check.yml on ci/${BRANCH} explicitly"
-                    gh workflow run check.yml --ref "ci/${BRANCH}" 2>/dev/null || true
-                    dispatched=1
-                fi
+            if ! _rgw_pick_run; then
                 sleep 20; continue
             fi
+            if [[ -z "$pick_id" ]]; then
+                if [[ "$seen_run" == 0 ]] && (( dispatched == 0 && $(date +%s) - t0 > 600 )); then
+                    if ! _rgw_pick_run; then
+                        say "check.yml run list failed at the dispatch deadline — not dispatching blind"
+                    elif [[ -n "$pick_id" ]]; then
+                        if [[ "$pick_event" == "push" ]]; then
+                            say "following run ${pick_id} (${pick_status}); push-event run for ${sha:0:8} appeared before dispatch — no workflow_dispatch sent"
+                        else
+                            say "following run ${pick_id} (${pick_status}); check.yml run for ${sha:0:8} appeared before dispatch — no workflow_dispatch sent"
+                        fi
+                    else
+                        say "no check run after 10 min — push event likely dropped; dispatching check.yml on ci/${BRANCH} explicitly"
+                        gh workflow run check.yml --ref "ci/${BRANCH}" 2>/dev/null || true
+                        dispatched=1
+                        sleep 20; continue
+                    fi
+                fi
+                if [[ -z "$pick_id" ]]; then
+                    sleep 20; continue
+                fi
+            fi
+            run_id="$pick_id"
+            seen_run=1
             echo "check run ${run_id} → $(gh run view "$run_id" --json url --jq .url 2>/dev/null || echo "gh run view ${run_id}")"
+            if _rgw_live "$pick_status"; then
+                say "following run ${run_id} (${pick_status}) — live check.yml run for ${sha:0:8}"
+            else
+                say "following run ${run_id} (${pick_status}); no live check.yml run for ${sha:0:8}"
+            fi
         fi
         verdict=0
         scripts/ship-wait --once "$run_id" >/dev/null || verdict=$?
         case "$verdict" in
             0) say "remote gate GREEN (run ${run_id})"; return 0 ;;
             3) # cancelled
-                if (( recoveries < 2 )); then
-                    say "previous run ${run_id} was cancelled — rerunning check.yml on the same sha"
+                if ! _rgw_pick_run; then
+                    say "run ${run_id} was cancelled; re-listing check.yml runs failed — not rerunning blind"
+                    sleep 20
+                elif [[ -z "$pick_id" ]]; then
+                    say "run ${run_id} was cancelled; re-listing found no check.yml runs — not rerunning blind"
+                    sleep 20
+                elif _rgw_live "$pick_status"; then
+                    if [[ "$pick_id" != "$run_id" ]]; then
+                        say "following run ${pick_id} (${pick_status}); run ${run_id} was cancelled by the ci/** group"
+                        run_id="$pick_id"
+                        echo "check run ${run_id} → $(gh run view "$run_id" --json url --jq .url 2>/dev/null || echo "gh run view ${run_id}")"
+                    else
+                        say "run ${run_id} is ${pick_status} again — continuing to follow it"
+                    fi
+                    sleep 20
+                elif [[ "$pick_id" != "$run_id" ]]; then
+                    say "following run ${pick_id} (${pick_status}); run ${run_id} was cancelled and no check.yml run for ${sha:0:8} is live"
+                    run_id="$pick_id"
+                    echo "check run ${run_id} → $(gh run view "$run_id" --json url --jq .url 2>/dev/null || echo "gh run view ${run_id}")"
+                    sleep 20
+                elif (( recoveries < 2 )); then
+                    say "run ${run_id} was cancelled and no check.yml run for ${sha:0:8} is live — rerunning check.yml on the same sha"
                     # Rerun in place; pushing or dispatching can cancel a newer per-ref run.
                     if ! gh run rerun "$run_id" 2>/dev/null; then
                         echo "✖ could not rerun cancelled check run ${run_id}" >&2
