@@ -639,15 +639,25 @@ def _preview(
 
 
 def _replay(args: argparse.Namespace) -> int:
-    """``--replay``: drain the pending dir. Unlike the notify path this is
-    an operator verb, so it reports honestly — exit 1 while anything is
-    left pending."""
-    if os.environ.get("PRECIS_LAND_NOTIFY", "1") == "0":
+    """Preview the local journal, or drain it and exit 1 while notes remain."""
+    if not args.dry_run and os.environ.get("PRECIS_LAND_NOTIFY", "1") == "0":
         print("land-notify replay: PRECIS_LAND_NOTIFY=0 — skipped")
         return 1
     files = sorted(args.pending_dir.glob("*.json"))
     if not files:
         print(f"land-notify replay: nothing pending in {args.pending_dir}")
+        return 0
+    if args.dry_run:
+        for path in files:
+            try:
+                note = json.loads(path.read_text(encoding="utf-8"))
+                label = note.get("label") or path.stem
+            except (OSError, ValueError, AttributeError) as e:
+                print(
+                    f"land-notify replay: {path.name} unreadable ({type(e).__name__})"
+                )
+                continue
+            print(f"land-notify replay: {path.name} would post {label}")
         return 0
     try:
         base, run = _transport()
