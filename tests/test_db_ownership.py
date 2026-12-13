@@ -10,9 +10,9 @@ Each test reproduces prod's ownership on the session clone (every object in
 public/vault owned by agent_rw, CREATE on public), runs the cutover exactly as
 ``scripts/db-own-cutover`` does (``cutover.sql`` + migration 0286), checks
 ``verify.sql`` and then the behaviour under ``SET LOCAL ROLE`` — all in ONE
-transaction that is rolled back, so the clone and the cluster's roles end as
-they started. Roles agent_rw/agent_ro/precis_system are created NOLOGIN once
-(cluster-global, idempotent) as in tests/test_secrets_vault_class.py.
+transaction that is rolled back, so the clone ends as it started. The
+cluster-global precis_system role is owned by this fixture's teardown; shared
+agent_rw/agent_ro roles are adopted or created idempotently as before.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import psycopg
 import pytest
 from psycopg import sql
 
+from tests._cluster_roles import temporary_cluster_roles
 from tests.conftest import (
     PG_TEST_DSN,
     _active_dsn,
@@ -38,7 +39,9 @@ _LAYOUT = _REPO / "src" / "precis" / "migrations" / "0286_db_ownership.sql"
 _TEST_KEY = "test-vault-key-dbown-0123456789"
 
 #: Roles prod has before the cutover; the cutover creates the other three.
-_PREEXISTING = ("agent_rw", "agent_ro", "precis_system")
+#: precis_system is temporary because baseline generation rejects it.
+_TEMPORARY_ROLES = ("precis_system",)
+_SHARED_ROLES = ("agent_rw", "agent_ro")
 
 #: Prod's state today (verify.sql run read-only, 2026-10-22): checks that
 #: are red before the cutover and the simulation must reproduce.
@@ -101,7 +104,7 @@ $sim$;
 
 def _ensure_roles(dsn: str) -> None:
     with psycopg.connect(dsn, autocommit=True) as conn:
-        for role in _PREEXISTING:
+        for role in _SHARED_ROLES:
             try:
                 conn.execute(
                     sql.SQL(
@@ -114,7 +117,7 @@ def _ensure_roles(dsn: str) -> None:
 
 
 @pytest.fixture(scope="module")
-def owner_dsn() -> str:
+def owner_dsn() -> Iterator[str]:
     """Keyed superuser DSN on the session clone; skips without postgres."""
     if not _pg_available():
         pytest.skip(f"postgres unreachable at {PG_TEST_DSN}")
@@ -126,9 +129,10 @@ def owner_dsn() -> str:
         if not (row and row[0]):
             pytest.skip("db-own cutover needs a superuser test role")
         conn.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto")
-    _ensure_roles(dsn)
-    _provision_vault_key(dsn, _TEST_KEY)  # 0239: a vault._key row, not a GUC
-    return dsn
+    with temporary_cluster_roles(dsn, _TEMPORARY_ROLES):
+        _ensure_roles(dsn)
+        _provision_vault_key(dsn, _TEST_KEY)  # 0239: a vault._key row, not a GUC
+        yield dsn
 
 
 @pytest.fixture

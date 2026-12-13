@@ -14,19 +14,22 @@ Mechanics tested on the real test DB:
 
 Simulating a foreign ``session_user`` needs real non-superuser roles: ``SET
 SESSION AUTHORIZATION`` swaps it for the connection (the superuser test role
-may issue it). Roles are created once, idempotently — they are cluster-global,
-so tests must not race DROP/CREATE.
+may issue it). Roles are cluster-global, so the unexpected test roles are
+created under the baseline dump's role lock and dropped by this fixture's own
+teardown; the shared app roles stay adopted/created idempotently as before.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import ExitStack
 
 import psycopg
 import pytest
 from psycopg import sql
 
 from precis.store import Store
+from tests._cluster_roles import temporary_cluster_roles
 from tests.conftest import (
     PG_TEST_DSN,
     _active_dsn,
@@ -35,11 +38,12 @@ from tests.conftest import (
 )
 
 _TEST_KEY = "test-vault-key-0123456789"
-_ROLES = ("precis_system", "agent_rw", "agent_ro", "precis_ingress", "t_vault_other")
+_TEMPORARY_ROLES = ("precis_system", "t_vault_other")
+_SHARED_ROLES = ("agent_rw", "agent_ro", "precis_ingress")
 
 
 @pytest.fixture(scope="module")
-def vault_dsn() -> str:
+def vault_dsn() -> Iterator[str]:
     """Roles + a keyed DSN. Skips cleanly without postgres."""
     if not _pg_available():
         pytest.skip(f"postgres unreachable at {PG_TEST_DSN}")
@@ -49,41 +53,47 @@ def vault_dsn() -> str:
             admin.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto")
         except psycopg.errors.InsufficientPrivilege:
             pytest.skip("pgcrypto not installed")
-        for role in _ROLES:
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(temporary_cluster_roles(dsn, _TEMPORARY_ROLES))
+        except psycopg.errors.InsufficientPrivilege:
+            pytest.skip("test role cannot CREATE ROLE — vault tests need it")
+        with psycopg.connect(dsn, autocommit=True) as admin:
+            for role in _SHARED_ROLES:
+                try:
+                    admin.execute(
+                        sql.SQL(
+                            "DO $$ BEGIN IF to_regrole({lit}) IS NULL THEN "
+                            "CREATE ROLE {ident} NOLOGIN; END IF; END $$"
+                        ).format(lit=sql.Literal(role), ident=sql.Identifier(role))
+                    )
+                except psycopg.errors.InsufficientPrivilege:
+                    pytest.skip("test role cannot CREATE ROLE — vault tests need it")
+                except (psycopg.errors.DuplicateObject, psycopg.errors.UniqueViolation):
+                    pass  # a sibling xdist worker created it first
+            # Prod's prerequisite for the per-transaction reader role (pool.py).
             try:
-                admin.execute(
-                    sql.SQL(
-                        "DO $$ BEGIN IF to_regrole({lit}) IS NULL THEN "
-                        "CREATE ROLE {ident} NOLOGIN; END IF; END $$"
-                    ).format(lit=sql.Literal(role), ident=sql.Identifier(role))
-                )
-            except psycopg.errors.InsufficientPrivilege:
-                pytest.skip("test role cannot CREATE ROLE — vault tests need it")
-            except (psycopg.errors.DuplicateObject, psycopg.errors.UniqueViolation):
-                pass  # a sibling xdist worker created it first
-        # Prod's prerequisite for the per-transaction reader role (pool.py).
-        try:
-            admin.execute("GRANT agent_ro TO agent_rw")
-        except psycopg.errors.UniqueViolation:
-            pass  # a sibling xdist worker granted it first
-        # Prod membership: the service roles reach 0257's agent_rw-only reveal
-        # EXECUTE through it; the class gate then decides which names.
-        try:
-            admin.execute("GRANT agent_rw TO precis_system, precis_ingress")
-        except psycopg.errors.UniqueViolation:
-            pass  # a sibling xdist worker granted it first
-        # 0257's agent_rw grant is role-guarded and the template DB migrates
-        # before this role exists, so give it what prod's agent_rw has.
-        admin.execute(
-            "GRANT EXECUTE ON FUNCTION vault.reveal(text), "
-            "vault.reveal(text, text, text, integer, integer, text), "
-            "vault.reveal(text, bigint), "
-            "vault.reveal(text, bigint, text, text, integer, integer, text) "
-            "TO agent_rw"
-        )
-        admin.execute("DELETE FROM vault.secrets")
-    _provision_vault_key(dsn, _TEST_KEY)  # 0239: a vault._key row, not a GUC
-    return dsn
+                admin.execute("GRANT agent_ro TO agent_rw")
+            except psycopg.errors.UniqueViolation:
+                pass  # a sibling xdist worker granted it first
+            # Prod membership: the service roles reach 0257's agent_rw-only reveal
+            # EXECUTE through it; the class gate then decides which names.
+            try:
+                admin.execute("GRANT agent_rw TO precis_system, precis_ingress")
+            except psycopg.errors.UniqueViolation:
+                pass  # a sibling xdist worker granted it first
+            # 0257's agent_rw grant is role-guarded and the template DB migrates
+            # before this role exists, so give it what prod's agent_rw has.
+            admin.execute(
+                "GRANT EXECUTE ON FUNCTION vault.reveal(text), "
+                "vault.reveal(text, text, text, integer, integer, text), "
+                "vault.reveal(text, bigint), "
+                "vault.reveal(text, bigint, text, text, integer, integer, text) "
+                "TO agent_rw"
+            )
+            admin.execute("DELETE FROM vault.secrets")
+        _provision_vault_key(dsn, _TEST_KEY)  # 0239: a vault._key row, not a GUC
+        yield dsn
 
 
 @pytest.fixture

@@ -21,6 +21,8 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from tests._cluster_roles import temporary_cluster_roles
+
 pytestmark = pytest.mark.db
 
 
@@ -249,15 +251,18 @@ def test_check_refuses_a_role_that_does_not_own_the_old_tables(
 ) -> None:
     from precis.port.runner import PortError, Runner
 
-    with _connect(old_database) as connection:
-        connection.execute(
-            "DO $$ BEGIN IF to_regrole('port_other_owner') IS NULL THEN "
-            "CREATE ROLE port_other_owner; END IF; END $$"
-        )
-        connection.execute("ALTER TABLE _migrations OWNER TO port_other_owner")
-    with pytest.raises(PortError, match=r"Connect as port_other_owner") as refused:
-        Runner().check(old_database)
-    assert "owns the old tables" in str(refused.value)
+    with temporary_cluster_roles(old_database, ("port_other_owner",)):
+        try:
+            with _connect(old_database) as connection:
+                connection.execute("ALTER TABLE _migrations OWNER TO port_other_owner")
+            with pytest.raises(
+                PortError, match=r"Connect as port_other_owner"
+            ) as refused:
+                Runner().check(old_database)
+            assert "owns the old tables" in str(refused.value)
+        finally:
+            with _connect(old_database) as connection:
+                connection.execute("ALTER TABLE _migrations OWNER TO CURRENT_USER")
 
 
 def test_check_refuses_another_connected_session_even_when_it_is_idle(

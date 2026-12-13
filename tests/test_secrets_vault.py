@@ -14,9 +14,11 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from psycopg import sql
 
 from precis import secrets as vault
 from precis.store import Store
+from tests._cluster_roles import temporary_cluster_roles
 from tests.conftest import (
     PG_TEST_DSN,
     _active_dsn,
@@ -67,22 +69,22 @@ def test_key_table_and_helper_unreadable_by_non_owner() -> None:
     """
     if not _pg_available():
         pytest.skip("postgres unreachable")
+    dsn = _active_dsn()
     role = "probe_vault_" + uuid.uuid4().hex[:8]
-    with psycopg.connect(_active_dsn(), autocommit=True) as conn:
-        conn.execute(f'CREATE ROLE "{role}" NOLOGIN')
-        try:
-            conn.execute(f'SET ROLE "{role}"')
-            with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                conn.execute("SELECT k FROM vault._key")
-            with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                conn.execute("SELECT vault._key()")
-            conn.execute("RESET ROLE")
-            assert conn.execute(
-                "SELECT has_function_privilege('public', 'vault._key()', 'EXECUTE')"
-            ).fetchone() == (False,)
-        finally:
-            conn.execute("RESET ROLE")
-            conn.execute(f'DROP ROLE "{role}"')
+    with temporary_cluster_roles(dsn, (role,)):
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            try:
+                conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(role)))
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    conn.execute("SELECT k FROM vault._key")
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    conn.execute("SELECT vault._key()")
+                conn.execute("RESET ROLE")
+                assert conn.execute(
+                    "SELECT has_function_privilege('public', 'vault._key()', 'EXECUTE')"
+                ).fetchone() == (False,)
+            finally:
+                conn.execute("RESET ROLE")
 
 
 @pytest.fixture(autouse=True)
