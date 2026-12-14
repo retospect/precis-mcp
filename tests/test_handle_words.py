@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -9,15 +10,7 @@ import pytest
 
 from precis.dispatch import Hub
 from precis.errors import BadInput, Denied, NotFound
-from precis.handle_words import (
-    _ADJECTIVES,
-    _COLORS,
-    _NOUNS,
-    pair_residue,
-    to_number,
-    to_words,
-    to_words2,
-)
+from precis.handle_words import pair_residue, to_number, to_words, to_words2
 from precis.handlers.handle import HandleHandler
 from precis.runtime import PrecisRuntime
 from precis.runtime.dispatch import _KIND_GATE
@@ -26,20 +19,28 @@ from precis.store.types import ChunkInsert
 from precis.tools import core
 
 
-def test_lists_distinct() -> None:
-    allw = _COLORS + _ADJECTIVES + _NOUNS
-    assert len(allw) == len(set(allw)) == 384
+def test_spoken_ids_keep_the_original_word_at_every_position() -> None:
+    """A reordered vocabulary would silently rename existing references."""
+    words = [
+        to_words(index << shift).split()[position]
+        for position, shift in enumerate((14, 7, 0))
+        for index in range(128)
+    ]
+    assert len(set(words)) == 384
+    assert hashlib.sha256("\n".join(words).encode()).hexdigest() == (
+        "3c6efed354f3ce049aa4629c3655fdbeeed19ce0f463b64271f8c027ac9cb3a3"
+    )
 
 
 @pytest.mark.parametrize(
-    "n", [0, 1, 127, 128, 16383, 16384, 648264, 2097151, 2097152, 10**9]
+    "n", [0, 1, 127, 128, 16383, 16384, 648264, 2097151, 2097152, 10**9, 2**63 - 1]
 )
 def test_roundtrip(n: int) -> None:
     assert to_number(to_words(n)) == n
 
 
 def test_known_and_distinct() -> None:
-    assert to_words(0).split() == [_COLORS[0], _ADJECTIVES[0], _NOUNS[0]]
+    assert to_words(0) == "amber active acorn"
     assert len(to_words(648264).split()) == 3
     assert len({to_words(i) for i in range(5000)}) == 5000
     assert len(to_words(2097152).split()) == 4
@@ -53,7 +54,7 @@ def test_parse_tolerant_and_strict() -> None:
     with pytest.raises(ValueError):
         to_number("zzz brave dog")
     with pytest.raises(ValueError):
-        to_number(f"{_COLORS[0]} {to_words(5)}")
+        to_number(f"active {to_words(5)}")
 
 
 def test_handler_both_directions() -> None:

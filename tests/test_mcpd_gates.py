@@ -953,6 +953,37 @@ def wire(
     return asyncio.run(go())
 
 
+def test_oracle_source_access_follows_oracle_scope_over_mcp(
+    monkeypatch: pytest.MonkeyPatch, fake: FakeCore
+) -> None:
+    """Whole traditions need Oracle access even in a batch with an allowed read."""
+    from precis.data.oracle import TRADITIONS
+    from precis.mcpd.kinds.oracle import Oracle
+
+    host = Host(build_dispatch({**STUB_KINDS, "oracle": Oracle}))
+    monkeypatch.setattr(host_module, "get_host", lambda: host)
+    monkeypatch.setitem(TOKENS, "oracle-reader", _cap("read:oracle"))
+    listing = {"path": "package-file/get"}
+    source = {**listing, "id": "oracle/stoic.yaml"}
+    memory = {"path": "memory/get", "id": "me1"}
+    denied = wire(
+        host,
+        monkeypatch,
+        "cap-read-memory",
+        ("get", listing),
+        ("get", source),
+        ("get", {"calls": [memory, source]}),
+    )
+    assert all(r.isError for r in denied)
+    assert not fake.calls
+    names, body = wire(
+        host, monkeypatch, "oracle-reader", ("get", listing), ("get", source)
+    )
+    assert not names.isError and "oracle/stoic.yaml" in text_of(names)
+    assert not body.isError
+    assert text_of(body) == (TRADITIONS / "stoic.yaml").read_text(encoding="utf-8")
+
+
 def test_install_token_reaches_core_with_every_tool(
     dispatch_server: Host, monkeypatch: pytest.MonkeyPatch, fake: FakeCore
 ) -> None:

@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 import yaml
-from mcp_dispatch import DispatchError
+from mcp_dispatch import Bound, DispatchError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -339,12 +339,16 @@ def _plans(monkeypatch: pytest.MonkeyPatch, text: str) -> list[Any]:
     get_host.cache_clear()
     try:
         host = get_host()
-        plans = []
+        plans: list[Any] = []
         for item in read_examples(text):
             assert isinstance(item, Example), item
             batch = host.registry.batch(item.arguments, item.tool)
             calls = [item.arguments] if batch is None else batch.calls
-            plans += [host._plan(item.tool, call) for call in calls]
+            for call in calls:
+                try:
+                    plans.append(host.resolve(item.tool, call))
+                except DispatchError as exc:
+                    plans.append(exc)
         return plans
     finally:
         get_host.cache_clear()
@@ -363,7 +367,7 @@ def test_the_served_comment_correction_plans_on_the_public_host(
 ) -> None:
     """codex S14 round 2: the batch's tool is the corrected members' tool,
     so the rewrite is a create the host plans, not a destroy it refuses."""
-    (refused,) = {str(p.error) for p in _plans(monkeypatch, written)}
+    (refused,) = {str(p) for p in _plans(monkeypatch, written)}
     assert "part of its record" in refused, refused
     doc = tmp_path / "x.md"
     doc.write_text(f"```\n{written}\n```\n", encoding="utf-8")
@@ -371,8 +375,7 @@ def test_the_served_comment_correction_plans_on_the_public_host(
     served = doc.read_text(encoding="utf-8").strip("`\n")
     assert served.startswith("create "), served
     plans = _plans(monkeypatch, served)
-    assert plans and all(p.error is None for p in plans), [p.error for p in plans]
-    assert all(p.run is not None for p in plans)
+    assert plans and all(isinstance(p, Bound) for p in plans), plans
 
 
 def test_retire_core_fails_on_a_batch_no_single_tool_serves(
@@ -433,14 +436,13 @@ def test_a_comment_delete_sent_as_text_is_found_and_corrected(
     and a member sent as JSON text, and refuses the legacy comment delete in
     each. The codemod reads ``calls`` through the same parser, so it finds the
     site and writes a create the host plans."""
-    (refused,) = {str(p.error) for p in _plans(monkeypatch, written)}
+    (refused,) = {str(p) for p in _plans(monkeypatch, written)}
     assert "part of its record" in refused, refused
     code, served = _retire(tmp_path, written)
     assert code == 0
     assert served.startswith("create "), served
     plans = _plans(monkeypatch, served)
-    assert len(plans) == 1 and plans[0].error is None, plans[0].error
-    assert plans[0].run is not None
+    assert len(plans) == 1 and isinstance(plans[0], Bound), plans
 
 
 @pytest.mark.parametrize(
@@ -457,15 +459,13 @@ def test_a_mixed_object_and_text_batch_is_rewritten_whole(
     """An object member and a text member with the same retired spelling: the
     rewrite corrects both, so every member of the served batch plans; none
     keeps the retired spelling inside text."""
-    assert all(p.error is not None for p in _plans(monkeypatch, written))
+    assert all(isinstance(p, DispatchError) for p in _plans(monkeypatch, written))
     code, served = _retire(tmp_path, written)
     assert code == 0
     assert '\\"' not in served and "extent" not in served, served
     plans = _plans(monkeypatch, served)
     assert len(plans) == 2, served
-    assert all(p.error is None and p.run is not None for p in plans), [
-        p.error for p in plans
-    ]
+    assert all(isinstance(p, Bound) for p in plans), plans
 
 
 @pytest.mark.parametrize(

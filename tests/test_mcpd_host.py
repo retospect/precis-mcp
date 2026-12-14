@@ -9,7 +9,6 @@ uses the real stateless runtime.
 
 from __future__ import annotations
 
-import importlib
 import json
 import sys
 from typing import Any
@@ -114,35 +113,18 @@ def test_build_dispatch_registers_the_explicit_list_and_static() -> None:
     assert names == {"memory", "paper", "gripe", "plain", "calc", "time"}
 
 
-def test_kinds_are_imported_lazily(monkeypatch: pytest.MonkeyPatch) -> None:
-    def missing(name: str) -> Any:
-        raise ModuleNotFoundError(f"No module named {name!r}", name=name)
-
-    monkeypatch.setattr(host_module.importlib, "import_module", missing)
-    assert set(build_dispatch().registry.names()) == {"calc", "time"}
-    monkeypatch.undo()
-
-    def broken(name: str) -> Any:
-        raise ModuleNotFoundError("No module named 'rdkit'", name="rdkit")
-
-    monkeypatch.setattr(host_module.importlib, "import_module", broken)
-    with pytest.raises(ModuleNotFoundError, match="rdkit"):
-        build_dispatch()
-
-
-def test_lazy_import_reads_kinds_when_they_land(
+def test_only_the_default_host_discovers_wrappers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class Landed:
-        KINDS = {"memory": STUB_KINDS["memory"]}
+    from precis.mcpd import kinds
 
-    real = importlib.import_module
-    monkeypatch.setattr(
-        host_module.importlib,
-        "import_module",
-        lambda name: Landed if name == "precis.mcpd.kinds" else real(name),
-    )
-    assert "memory" in build_dispatch().registry.names()
+    def broken() -> None:
+        raise ModuleNotFoundError("missing wrapper dependency")
+
+    monkeypatch.setattr(kinds, "all_kinds", broken)
+    assert set(build_dispatch({}).registry.names()) == {"calc", "time"}
+    with pytest.raises(ModuleNotFoundError, match="missing wrapper dependency"):
+        build_dispatch()
 
 
 # -------------------------------------------------------------------- help
@@ -398,6 +380,29 @@ def test_batch_of_valid_writes_runs_all(host: Host, fake: FakeCore) -> None:
         ],
     )
     assert not result.isError and fake.verbs == ["put", "edit"]
+
+
+def test_runtime_failure_does_not_cancel_an_independent_write(
+    host: Host, fake: FakeCore
+) -> None:
+    def reply(verb: str, kwargs: dict[str, Any]) -> str:
+        if kwargs.get("title") == "first":
+            return "[error:Conflict] duplicate title"
+        return "saved"
+
+    fake.reply = reply
+    result = one(
+        host,
+        "create",
+        calls=[
+            {"path": "memory/put", "title": "first"},
+            {"path": "memory/put", "title": "second"},
+        ],
+    )
+    assert fake.verbs == ["put", "put"]
+    assert "1 ok, 1 failed (1)" in text_of(result)
+    assert "saved" in text_of(result)
+    assert not result.isError
 
 
 def test_batch_is_an_error_only_when_every_item_failed(

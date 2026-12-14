@@ -31,10 +31,8 @@ server).
 
 from __future__ import annotations
 
-import importlib
 import inspect
 import json
-import logging
 import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
@@ -42,7 +40,7 @@ from functools import cache
 from typing import Any
 
 from mcp.types import CallToolResult, ImageContent, TextContent
-from mcp_dispatch import BAD_INPUT, SEARCH, Dispatch, DispatchError, Plugin
+from mcp_dispatch import BAD_INPUT, SEARCH, Bound, Dispatch, DispatchError, Plugin
 from mcp_dispatch.registry import (
     Action,
     Batch,
@@ -59,13 +57,9 @@ from precis.mcpd import texts
 from precis.mcpd.call import PrecisCall
 from precis.mcpd.calls import render
 from precis.mcpd.static_host import register_static
-from precis.mcpd.verbcall import kind_of_handle, render_verb
+from precis.mcpd.verbcall import TOOL, kind_of_handle, render_verb
 from precis.mcpd.wire import LEGACY_VERBS, TOOL_DEFAULT_VERB, TOOL_VERBS, path_parts
 
-log = logging.getLogger(__name__)
-
-#: tools whose batches are checked whole before any call runs
-WRITE_TOOLS = frozenset({"create", "destroy"})
 #: bytes of one help page
 HELP_LIMIT = 24_000
 #: bytes of all answers of one batch, unless this env var says otherwise
@@ -85,23 +79,6 @@ _NOT_ARGS = frozenset({"ctx", "call", "kind"})
 # ------------------------------------------------------------ registration
 
 
-def _wrapper_kinds() -> Mapping[str, type[Plugin]]:
-    """``precis.mcpd.kinds.KINDS`` (the built-in table) plus the wrappers the
-    ``precis.mcpd_kinds`` entry points name, imported when the host is built,
-    so the host works before the wrappers land and picks them up when they
-    do."""
-    try:
-        module = importlib.import_module("precis.mcpd.kinds")
-    except ModuleNotFoundError as exc:
-        if exc.name != "precis.mcpd.kinds":
-            raise
-        log.warning("precis.mcpd.kinds is not there: serving no kind wrappers")
-        return {}
-    # A staged wrapper module can predate the selection helper.
-    discover = getattr(module, "all_kinds", lambda: module.KINDS)
-    return dict(discover())
-
-
 def build_dispatch(kinds: Mapping[str, type[Plugin]] | None = None) -> Dispatch:
     """The library's host for precis: four tools, no library guides, every
     kind wrapper, precis-static's calc (guarded) and time.
@@ -118,7 +95,11 @@ def build_dispatch(kinds: Mapping[str, type[Plugin]] | None = None) -> Dispatch:
         builtin_skills=False,
         doc_limit=12_000,
     )
-    for name, plugin in (_wrapper_kinds() if kinds is None else kinds).items():
+    if kinds is None:
+        from precis.mcpd.kinds import all_kinds
+
+        kinds = all_kinds()
+    for name, plugin in kinds.items():
         dispatch.add(name, plugin)
     register_static(dispatch.registry)
     dispatch.add_initial_message(texts.INSTRUCTIONS)
@@ -212,7 +193,7 @@ def infer_create_verb(keys: Mapping[str, Any]) -> str:
 
 
 def _verb_for(tool: str, rest: Mapping[str, Any]) -> str:
-    return infer_create_verb(rest) if tool == "create" else TOOL_VERBS[tool][0]
+    return infer_create_verb(rest) if tool == "create" else TOOL_DEFAULT_VERB[tool]
 
 
 def _real_kind(registry: Registry, token: str) -> str:
@@ -394,7 +375,7 @@ def retired_refusal(tool: str, item: Mapping[str, Any]) -> DispatchError | None:
     # on a kind whose comments are evidence becomes a put).
     to = str(fixed.pop("path", path))
     verb = to.rsplit("/", 1)[-1]
-    tool = next((t for t, verbs in TOOL_VERBS.items() if verb in verbs), tool)
+    tool = TOOL.get(verb, tool)
     return _bad(f"{path}: {message}", render(tool, to, **fixed))
 
 
@@ -427,16 +408,23 @@ def legacy_label(
 # --------------------------------------------------------------------- host
 
 
-@dataclass
+@dataclass(frozen=True)
+class RankedSearch:
+    """The runtime ranks results or resumes a previous search."""
+
+    kind: str | None
+    arguments: dict[str, Any]
+
+
+_Resolved = Bound | Help | RankedSearch
+
+
+@dataclass(frozen=True)
 class _Plan:
-    """One item, checked: help text, a refusal, or something to run."""
+    """Keep the original batch label beside the checked call or answer."""
 
     label: str
-    text: str | None = None
-    error: DispatchError | None = None
-    run: Callable[[PrecisCall], str] | None = None
-    repairs: tuple[str, ...] = ()
-    supplied: frozenset[str] | None = None
+    target: _Resolved | DispatchError
 
 
 @dataclass
@@ -604,17 +592,18 @@ class Host:
     def _batch(self, tool: str, batch: Batch, ctx: Any) -> str | CallToolResult:
         plans = [self._plan(tool, item) for item in batch.calls]
         # a write is not started while another call of its batch is wrong
-        held = tool in WRITE_TOOLS and any(p.error is not None for p in plans)
+        writes = self.registry.tools[tool].writes
+        held = writes and any(isinstance(p.target, DispatchError) for p in plans)
         dones: list[_Done] = []
         spent = 0
         for plan in plans:
-            if held and plan.run is not None:
+            if held and isinstance(plan.target, Bound):
                 done = _Done(plan.label, f"[error:NotRun] {texts.NOT_RUN}", True)
             else:
                 done = self._finish(plan, tool, ctx)
             size = len(done.text.encode("utf-8"))
             if spent and spent + size > self.batch_bytes:
-                done = self._omitted(tool, done)
+                done = self._omitted(writes, done)
             else:
                 spent += size
             dones.append(done)
@@ -623,25 +612,29 @@ class Host:
         return _result(text, all(d.is_error for d in dones), images)
 
     @staticmethod
-    def _omitted(tool: str, done: _Done) -> _Done:
+    def _omitted(writes: bool, done: _Done) -> _Done:
         if done.is_error:
             return _Done(done.label, f"[error:Omitted] {texts.OMITTED_ERROR}", True)
-        said = texts.OMITTED_WRITE if tool in WRITE_TOOLS else texts.OMITTED_READ
+        said = texts.OMITTED_WRITE if writes else texts.OMITTED_READ
         return _Done(done.label, said, False)
 
     def _finish(self, plan: _Plan, tool: str, ctx: Any) -> _Done:
-        if plan.error is not None:
-            return _Done(plan.label, render_error(plan.error), True)
-        if plan.run is None:
-            return _Done(plan.label, plan.text or "", False)
-        call = PrecisCall(ctx, tool, supplied=plan.supplied)
+        target = plan.target
+        if isinstance(target, DispatchError):
+            return _Done(plan.label, render_error(target), True)
+        if isinstance(target, Help):
+            return _Done(plan.label, target.text, False)
         try:
-            text = plan.run(call)
+            if isinstance(target, Bound):
+                call = PrecisCall(ctx, tool, supplied=target.supplied)
+                text = repaired(target.repairs, target.run(call))
+            else:
+                call = PrecisCall(ctx, tool)
+                text = call.verb(SEARCH, target.kind, **target.arguments)
         except DispatchError as exc:
             # an action's refusal (precis-static's, the library's) reads like
             # every other
             return _Done(plan.label, render_error(exc), True)
-        text = repaired(plan.repairs, text)
         stash = call.result
         if stash is None:
             # an action that never reached core: static plugins
@@ -655,11 +648,16 @@ class Host:
     def _plan(self, tool: str, item: Mapping[str, Any]) -> _Plan:
         name = label(item, tool)
         try:
-            return self._resolve(tool, item, name)
+            return _Plan(name, self.resolve(tool, item))
         except DispatchError as exc:
-            return _Plan(name, error=exc)
+            return _Plan(name, exc)
 
-    def _resolve(self, tool: str, item: Mapping[str, Any], name: str) -> _Plan:
+    def resolve(self, tool: str, item: Mapping[str, Any]) -> _Resolved:
+        """Check one item for execution or skill audit without invoking the action.
+
+        Return the prepared call, a ranked search or the host's help page.
+        Invalid requests raise DispatchError before any action runs.
+        """
         if "calls" in item:
             raise _bad(
                 'a call inside "calls" is one call: it cannot hold "calls" itself'
@@ -669,17 +667,14 @@ class Host:
             raise refusal
         path = item.get("path")
         if isinstance(path, str) and path.strip().endswith("?"):
-            return _Plan(name, text=self._help(path.strip()[:-1]))
+            return Help(_cap(self._help(path.strip()[:-1])))
         if tool == SEARCH:
-            return self._search(item, name)
-        found = self.registry.resolve(tool, item)
-        if isinstance(found, Help):
-            return _Plan(name, text=_cap(found.text))
-        return _Plan(
-            name, run=found.run, repairs=found.repairs, supplied=frozenset(found.params)
-        )
+            ranked = self._ranked_search(item)
+            if ranked is not None:
+                return ranked
+        return self.registry.resolve(tool, item)
 
-    def _search(self, item: Mapping[str, Any], name: str) -> _Plan:
+    def _ranked_search(self, item: Mapping[str, Any]) -> RankedSearch | None:
         flat = {k: v for k, v in item.items() if k not in ("path", "t")}
         t = item.get("t")
         resume = _resume(flat.pop("args")) if "args" in flat else None
@@ -689,17 +684,12 @@ class Host:
             kind = t.strip() if isinstance(t, str) else None
             if resume is not None:
                 flat["args"] = resume
-            return _Plan(name, run=lambda call: call.verb("search", kind, **flat))
+            return RankedSearch(kind, flat)
         if isinstance(t, str) and item.get("path") is None:
             refusal = self._no_search(t.strip())
             if refusal is not None:
                 raise refusal
-        found = self.registry.resolve(SEARCH, item)
-        if isinstance(found, Help):
-            return _Plan(name, text=_cap(found.text))
-        return _Plan(
-            name, run=found.run, repairs=found.repairs, supplied=frozenset(found.params)
-        )
+        return None
 
     def _no_search(self, kind: str) -> DispatchError | None:
         """The refusal for a search of an installed kind that has no search
@@ -729,13 +719,13 @@ class Host:
     def _help(self, path: str) -> str:
         parts = [p for p in path.split("/") if p]
         if parts == [SEARCH]:
-            return _cap(self._search_page())
+            return self._search_page()
         if len(parts) == 2 and parts[1] == SEARCH and parts[0] != SEARCH:
-            return _cap(self._kind_search_page(parts[0]))
+            return self._kind_search_page(parts[0])
         text = self.registry.help(path)
         if not parts:
             text = self._mark_unavailable(text)
-        return _cap(text)
+        return text
 
     def _mark_unavailable(self, text: str) -> str:
         reasons = self.unavailable() if self.unavailable is not None else {}

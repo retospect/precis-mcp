@@ -15,14 +15,15 @@ discriminator), decision 9 (runbook orchestration), decision 13
 
 from __future__ import annotations
 
-import importlib
 import logging
 import re
 from dataclasses import dataclass, field
 from importlib import resources
+from pkgutil import resolve_name
 from typing import Any, Final
 
 from precis.utils.handle_registry import code_for_kind, is_known_kind, parse
+from precis.utils.static_plugins import STATIC_GUIDE_PLUGINS as STATIC_GUIDE_PLUGINS
 
 log = logging.getLogger(__name__)
 
@@ -592,23 +593,6 @@ SLUG_RE: Final = re.compile(r"^[a-z0-9][a-z0-9\-]*$")
 #: anchor walked like the packaged root.
 SKILL_PLUGIN_GROUP: Final = "precis.skills"
 
-#: The precis-static plugins whose how-to guides precis serves as skills,
-#: ``package name -> "module:Class"``. Mirrors the names ``precis.mcpd``
-#: registers (``static_host.STATIC_PLUGINS``: calc and time as precis-static
-#: ships them; ``_inventory.STATIC_BASES``: the precis-static base classes
-#: of the chem and random wrappers). A private copy for the reason
-#: :data:`WIKILINK_RE` is one: ``precis.mcpd`` imports the handler tree
-#: and, through precis-static, sympy and pint, so this low-level module
-#: cannot import it. ``tests/test_skill_static_guides.py`` pins parity.
-#: A plugin precis does not serve (``words``) is not listed, so its guides
-#: stay out of the corpus.
-STATIC_GUIDE_PLUGINS: Final[dict[str, str]] = {
-    "calc": "precis_static.calc:Calc",
-    "time": "precis_static.time:Time",
-    "chem": "precis_static.chem:Chem",
-    "random": "precis_static.random:Random",
-}
-
 #: Subject family the precis-static guides join (they are external
 #: lookups, like the other ``tools`` skills).
 STATIC_GUIDE_FAMILY: Final = "tools"
@@ -682,9 +666,8 @@ def static_guide_texts() -> dict[str, str]:
 
     out: dict[str, str] = {}
     for package, target in STATIC_GUIDE_PLUGINS.items():
-        module_name, _, class_name = target.partition(":")
         try:
-            plugin = getattr(importlib.import_module(module_name), class_name)
+            plugin = resolve_name(target)
         except (ImportError, AttributeError) as exc:
             log.warning(
                 "precis-static plugin %r (%s) not loaded: %s", package, target, exc

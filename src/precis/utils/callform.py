@@ -148,10 +148,13 @@ TOOL: Mapping[str, str] = {
     "search": "search",
     "put": "create",
     "edit": "create",
+    "delete": "destroy",
     "tag": "create",
     "link": "create",
-    "delete": "destroy",
 }
+# The first verb listed for a tool is the default for a plugin action.
+LEGACY_VERBS = tuple(TOOL)
+TOOLS = tuple(dict.fromkeys(TOOL.values()))
 
 #: ``kind=`` values of a search that mean "every kind": the new form omits ``t``
 CROSS_ALIASES: frozenset[str] = frozenset({"*", "", "all", "any", "*all*"})

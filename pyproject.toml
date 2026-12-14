@@ -59,15 +59,13 @@ classifiers = [
 
 dependencies = [
     "mcp[cli]>=1.30,<2",
-    # The host owns skill and uses dispatch for paths, help and calltext.
-    # Let precis-static select the compatible dispatcher during the migration.
-    # Installed dispatchers with PackageFiles can also serve Oracle sources.
-    "mcp-dispatch>=0.3.2,<2",
+    # The host owns skill and uses dispatch for paths, help and package files.
+    "mcp-dispatch>=1.1.1,<2",
     # The database layout of the port: schema `core`, its migrations and the
     # functions that write it. A pre-release until the port lands.
     "mcp-dispatch-pg>=0.2.0,<0.3",
     "mcp-dispatch-store>=0.1.0,<0.2",
-    "precis-static>=0.1.1,<0.3",
+    "precis-static>=0.2,<0.3",
     "psycopg[binary,pool]>=3.3.6",
     # pgvector-python >=0.5 returns fetched vector columns as a non-iterable
     # ``Vector`` object (was a numpy array). Every raw-vector read now routes

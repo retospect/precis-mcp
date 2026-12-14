@@ -76,12 +76,10 @@ def bundled_oracle_dir() -> Path | None:
 
 def read_sources(src_dir: Path) -> Mapping[Path, bytes]:
     """Capture each source once. The digest and the parser use the same bytes."""
-    if src_dir == TRADITIONS and hasattr(OracleFiles, "package_files"):
+    if src_dir == TRADITIONS:
         # A dry run must not initialize handlers or the model router.
         registry = mcp_dispatch.Registry(builtin_skills=False, skill_search="words")
         registry.register("oracle", OracleFiles)
-        if not hasattr(registry, "files"):
-            raise ValueError("the installed dispatcher lacks a file directory")
         directory = registry.files
         return {
             src_dir / name.removeprefix("oracle/"): directory.read_bytes(name)

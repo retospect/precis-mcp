@@ -31,9 +31,10 @@ from precis.runtime.memory_batch import dispatch_memory_batch
 from precis.runtime.search import SearchMixin
 from precis.tools import core
 from precis.tools.mcp_slim import _CORE_NAMES
+from precis.utils.callform import LEGACY_VERBS as VERBS
 from precis.utils.handle_registry import STATIC_SERVED as STATIC_SERVED
+from precis.utils.static_plugins import STATIC_BASES as STATIC_BASES
 
-VERBS = ("get", "search", "put", "edit", "delete", "tag", "link")
 VERB_LEVEL = {"get": ("extent",)}
 #: ``text`` on put and edit may be a handle envelope the runtime expands
 #: before the handler sees a string (``DispatchMixin._dereference_write_args``)
@@ -148,13 +149,6 @@ def runtime_keys(cls: type[Handler], verb: str) -> dict[str, RuntimeKey]:
         for name, key in RUNTIME_KEYS.get(verb, {}).items()
         if key.applies(cls)
     }
-
-
-# These packages combine a precis handler with actions inherited from precis-static.
-STATIC_BASES = {
-    "chem": "precis_static.chem.Chem",
-    "random": "precis_static.random.Random",
-}
 
 
 @dataclass(frozen=True)

@@ -119,20 +119,24 @@ def test_served_guides_are_exactly_those_of_the_plugins_precis_serves() -> None:
     assert {s for ss in on_disk.values() for s in ss} >= set(SERVED)
 
 
-def test_table_names_the_plugins_the_host_registers() -> None:
-    """``STATIC_GUIDE_PLUGINS`` is a private copy of what ``precis.mcpd``
-    registers (it cannot import it); the two must not drift."""
-    from precis.mcpd._inventory import STATIC_BASES
+def test_static_guides_follow_the_installed_plugins_served_by_the_host() -> None:
+    """Compare the selection to the installed wheel and the live wrapper bases."""
+    from importlib.metadata import distribution
+
+    from mcp_dispatch import GROUP
+
+    from precis.mcpd.kinds import KINDS
     from precis.mcpd.static_host import STATIC_PLUGINS
 
-    expected = {
-        name: f"{cls.__module__}:{cls.__qualname__}"
-        for name, cls in STATIC_PLUGINS.items()
-    } | {
-        name: dotted.rpartition(".")[0] + ":" + dotted.rpartition(".")[2]
-        for name, dotted in STATIC_BASES.items()
-    }
+    served = {**KINDS, **STATIC_PLUGINS}
+    entries = distribution("precis-static").entry_points.select(group=GROUP)
+    expected = {ep.name: ep.value for ep in entries if ep.name in served}
     assert expected == STATIC_GUIDE_PLUGINS
+    for ep in entries:
+        if ep.name in expected:
+            plugin = served[ep.name]
+            assert isinstance(plugin, type)
+            assert issubclass(plugin, ep.load())
 
 
 def test_wikilinks_to_served_guides_resolve_in_the_corpus() -> None:

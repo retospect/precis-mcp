@@ -21,10 +21,8 @@ from typing import Any
 
 from mcp_dispatch import calltext
 
+from precis.utils.callform import TOOLS as TOOLS
 from precis.utils.callform import render as render
-
-#: The tools of the call form; ``extract`` looks for these unless told otherwise.
-TOOLS = ("get", "search", "create", "destroy")
 
 
 def _split(arguments: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:

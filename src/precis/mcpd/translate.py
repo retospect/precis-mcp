@@ -41,6 +41,7 @@ from typing import Any
 
 from precis.mcpd.renames import to_wrapper
 from precis.mcpd.verbcall import Untranslatable, plan_call
+from precis.utils.callform import LEGACY_VERBS as VERBS
 
 __all__ = [
     "Site",
@@ -55,7 +56,6 @@ __all__ = [
     "translate_text",
 ]
 
-VERBS = ("get", "search", "put", "edit", "delete", "tag", "link")
 
 #: What an old-form call looks like at its start: ``verb(`` followed by ``)``,
 #: an ellipsis or ``name=``. Prose such as ``link(s)``, ``get(self, ...)`` and

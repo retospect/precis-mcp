@@ -35,20 +35,12 @@ from precis.mcpd._inventory import (
 )
 from precis.mcpd.renames import for_kind
 from precis.protocol import Handler
+from precis.utils.callform import TOOL
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "src/precis/mcpd/kinds"
 DATA = ROOT / "scripts/data"
 MARKER = "TODO(mcpd)"
-TOOLS = {
-    "get": "get",
-    "search": "search",
-    "put": "create",
-    "edit": "create",
-    "delete": "destroy",
-    "tag": "create",
-    "link": "create",
-}
 type Glossary = dict[str, dict[str, str]]
 type SkillViews = dict[str, dict[str, list[str]]]
 
@@ -210,7 +202,7 @@ def render_method(
     params: list[Parameter],
     skill_views: list[str],
 ) -> str:
-    tool = TOOLS[verb]
+    tool = TOOL[verb]
     decorator = (
         "searches(kinds=[KIND])"
         if verb == "search"
@@ -266,12 +258,17 @@ def render_module(
         )
         hints.extend(p.hint for p in params)
     base = STATIC_BASES.get(kind)
-    dispatch_imports = {TOOLS[v].upper() for v in verbs if v != "search"}
+    parent = "Plugin"
+    if base:
+        parent = "Static" + class_name(kind)
+    elif kind == "oracle":
+        parent = "OracleFiles"
+    dispatch_imports = {TOOL[v].upper() for v in verbs if v != "search"}
     if dispatch_imports:
         dispatch_imports.add("action")
     if "search" in verbs:
         dispatch_imports.add("searches")
-    if not base:
+    if parent == "Plugin":
         dispatch_imports.add("Plugin")
     lines = [
         f'"""{cls.__module__}.{cls.__qualname__}"""',
@@ -291,8 +288,10 @@ def render_module(
     )
     if base:
         module, name = base.rsplit(".", 1)
-        lines.append(f"from {module} import {name} as Static{name}")
+        lines.append(f"from {module} import {name} as {parent}")
     lines.append("")
+    if parent == "OracleFiles":
+        lines.append("from precis.data.oracle import OracleFiles")
     if any("Ids" in hint for hint in hints):
         lines.append("from precis.mcpd.kinds._common import Ids")
     lines.extend(
@@ -305,7 +304,7 @@ def render_module(
             "EXCLUDED: dict[str, dict[str, str]] = {}",
             "",
             "",
-            f"class {class_name(kind)}({'Static' + class_name(kind) if base else 'Plugin'}):",
+            f"class {class_name(kind)}({parent}):",
             f'    """{facts.title}."""',
             "",
             "\n\n".join(methods),
@@ -333,7 +332,7 @@ def render_content_module(kind: str, cls: type[ContentHandler]) -> str:
         decorator = (
             "searches(kinds=[KIND])"
             if verb == "search"
-            else f"action({TOOLS[verb].upper()}, kinds=[KIND])"
+            else f"action({TOOL[verb].upper()}, kinds=[KIND])"
         )
         lines = [
             f"    @{decorator}",
@@ -391,13 +390,13 @@ def render_content_module(kind: str, cls: type[ContentHandler]) -> str:
                 f"            {glossary['returns'][verb]}",
                 "",
                 "        Example:",
-                f"            {TOOLS[verb]} {json.dumps(example)}",
+                f"            {TOOL[verb]} {json.dumps(example)}",
                 '        """',
                 f'        return forward_content(call, "{verb}", KIND, locals())',
             ]
         )
         methods.append("\n".join(lines))
-    imports = {TOOLS[v].upper() for v in verbs if v != "search"}
+    imports = {TOOL[v].upper() for v in verbs if v != "search"}
     imports.add("Plugin")
     if any(v != "search" for v in verbs):
         imports.add("action")

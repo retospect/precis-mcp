@@ -807,10 +807,19 @@ def test_static_action_names_are_judged_as_the_tools_verb() -> None:
     )
 
 
-def test_tool_tables_agree() -> None:
-    assert {v for vs in TOOL_VERBS.values() for v in vs} == set(LEGACY_VERBS)
-    for tool, verbs in TOOL_VERBS.items():
-        assert TOOL_DEFAULT_VERB[tool] in verbs
+def test_tool_routing_preserves_the_scope_gates_default_verbs() -> None:
+    assert dict(TOOL_VERBS) == {
+        "get": ("get",),
+        "search": ("search",),
+        "create": ("put", "edit", "tag", "link"),
+        "destroy": ("delete",),
+    }
+    assert dict(TOOL_DEFAULT_VERB) == {
+        "get": "get",
+        "search": "search",
+        "create": "put",
+        "destroy": "delete",
+    }
 
 
 @pytest.mark.parametrize(

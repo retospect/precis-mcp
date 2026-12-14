@@ -143,6 +143,8 @@ def test_dry_help_and_static_actions_need_no_runtime(
         assert run_example(_one(render("get", "calc/eval", q="1+1"))) == Outcome(
             "ok", False
         )
+        source = render("get", "package-file/get", id="oracle/stoic.yaml")
+        assert run_example(_one(source)) == Outcome("ok", False)
     finally:
         get_host.cache_clear()
 

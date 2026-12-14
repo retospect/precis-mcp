@@ -78,6 +78,8 @@ from precis.runtime._shared import (
     CROSS_KIND_SOURCE_ALIAS,
     CROSS_KIND_SOURCE_KINDS,
 )
+from precis.utils.callform import LEGACY_VERBS as VERBS
+from precis.utils.callform import TOOL
 
 if TYPE_CHECKING:
     from mcp_dispatch import DispatchError
@@ -85,9 +87,6 @@ if TYPE_CHECKING:
 
     from precis.mcpd.host import Host
 
-#: The actions a call path ends in when it reaches a precis verb
-#: (``memory/get``, ``paper/delete``); other actions are precis-static's.
-VERBS = ("get", "search", "put", "edit", "delete", "tag", "link")
 
 #: Fenced code blocks of every language (calls hide in unlabelled and
 #: ```text fences too, not just ```python) and inline code spans.
@@ -302,12 +301,10 @@ def _served_tool(path: Any, default: str) -> str:
     """The tool a call on ``path`` goes through: its legacy verb's tool, or
     ``default`` for an action that is no legacy verb (``calc/eval``) or a
     member without a path."""
-    from precis.mcpd.wire import LEGACY_VERBS, TOOL_VERBS, path_parts
+    from precis.mcpd.wire import path_parts
 
     parts = path_parts(path)
-    if parts is None or parts[1] not in LEGACY_VERBS:
-        return default
-    return next(t for t, verbs in TOOL_VERBS.items() if parts[1] in verbs)
+    return default if parts is None else TOOL.get(parts[1], default)
 
 
 def retired_core_calls(
@@ -537,42 +534,27 @@ def resolve_item(host: Host, tool: str, item: Mapping[str, Any], call: _Call) ->
     paths answer their page. Nothing reaches a handler: the wrapper forwards
     to ``call``, which decides what that is.
     """
-    from mcp_dispatch.registry import Help
+    from mcp_dispatch import Help
 
-    from precis.mcpd.host import _cross_kind, bare_refusal, retired_refusal
-    from precis.mcpd.wire import LEGACY_VERBS
+    from precis.mcpd.host import RankedSearch, _cross_kind
 
-    path = item.get("path")
-    if isinstance(path, str) and path.rstrip().endswith("?"):
-        # The host adds search help to the registry's help pages.
-        plan = host._resolve(tool, item, path)
-        return plan.text or ""
-    target = item.get("t")
-    if tool == "search" and (_cross_kind(target) or "args" in item):
-        # The host validates resume and cross-kind searches itself. Also
-        # bind the examples' flat arguments to the searcher the host uses: a
-        # comma list runs the cross-kind fan-out, like `*`, which takes its
-        # own fixed keys (runtime/search.py `_FAN_OUT_CONSUMED`), not each
-        # named kind's.
-        host._resolve(tool, item, "search")
-        flat = {key: value for key, value in item.items() if key not in {"args", "t"}}
-        if isinstance(target, str) and not _cross_kind(target):
-            host.registry.resolve(tool, {**flat, "t": target.strip()})
-        else:
-            host.registry.resolve(tool, flat)
-        return "ok"
-    refusal = bare_refusal(host.registry, tool, item) or retired_refusal(tool, item)
-    if refusal is not None:
-        raise refusal
-    bound = host.registry.resolve(tool, item)
+    bound = host.resolve(tool, item)
     if isinstance(bound, Help):
         return bound.text
-    # Static actions execute their own code. Binding already checked their
-    # arguments. Precis verbs forward to the call.
-    if bound.action.name not in LEGACY_VERBS:
+    if isinstance(bound, RankedSearch):
+        # The host checked the resume offset. Check the remaining keys
+        # against a single searcher or the registry's fan-out.
+        flat = {key: value for key, value in bound.arguments.items() if key != "args"}
+        if not _cross_kind(bound.kind):
+            flat["t"] = bound.kind
+        host.registry.resolve(tool, flat)
+        return "ok"
+    # Static actions and the package reader execute their own code. Binding
+    # already checked their arguments, so only run wrappers that forward.
+    if bound.action.name not in VERBS or bound.action.package == "package-file":
         return "ok"
     if isinstance(call, Recorder):
-        call.supplied = frozenset(bound.params)
+        call.supplied = bound.supplied
     return bound.run(call)
 
 

@@ -25,7 +25,7 @@ from precis.runtime.dispatch import _handler_accepted_kwargs
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts/gen_mcpd_wrappers.py"
 _KINDS = ("machine", "memory")
-_GEN_KINDS = (*_KINDS, "structure")
+_GEN_KINDS = (*_KINDS, "structure", "oracle")
 
 
 @pytest.fixture(scope="module")
@@ -44,6 +44,8 @@ def test_generated_packages_register_and_forward(
         "memory",
         "--kind",
         "structure",
+        "--kind",
+        "oracle",
         "--out",
         str(out),
     ]
@@ -84,6 +86,7 @@ def test_generated_packages_register_and_forward(
             assert all(p.default is None and not p.required for p in action.params)
             tool, example = action.doc.example.split(" ", 1)
             assert dispatch.registry.resolve(tool, json.loads(example))
+    assert "oracle/stoic.yaml" in dispatch.registry.files.names("oracle")
     # a renamed argument: the wrapper takes ``from_``, the handler key is ``from``
     # (the pcb wrapper, with its nested ``args.meta``, moved to precis-pcb)
     structure = packages["structure"]()

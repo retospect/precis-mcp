@@ -9,13 +9,12 @@ tradition is embedded once. Edit the source and rerun
 
 from pathlib import Path
 
-import mcp_dispatch
+from mcp_dispatch import PackageFiles, Plugin
 
 TRADITIONS = Path(__file__).with_name("traditions")
 
 
-class OracleFiles(mcp_dispatch.Plugin):
+class OracleFiles(Plugin):
     """Share the declaration with the importer without loading the MCP host."""
 
-    if hasattr(mcp_dispatch, "PackageFiles"):
-        package_files = mcp_dispatch.PackageFiles(root=TRADITIONS)
+    package_files = PackageFiles(root=TRADITIONS)

@@ -34,6 +34,8 @@ import re
 from importlib.metadata import entry_points
 from typing import Final
 
+from precis.utils.static_plugins import DIRECT
+
 log = logging.getLogger(__name__)
 
 CODE_LEN = 2
@@ -289,7 +291,7 @@ CODELESS_KINDS: Final[tuple[str, ...]] = (
 
 # Whole precis-static packages have no handler or ref, but domains and skills
 # still name them. The dispatch wrapper inventory uses the same names.
-STATIC_SERVED: Final = frozenset({"calc", "time"})
+STATIC_SERVED: Final = frozenset(DIRECT)
 
 #: Codes whose body is the row's decimal primary key and which
 #: :func:`parse` can decode to a ``(kind, is_chunk, pk)`` triple —

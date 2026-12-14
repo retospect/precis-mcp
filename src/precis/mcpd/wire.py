@@ -24,25 +24,15 @@ from dataclasses import dataclass
 from typing import Any
 
 from precis.tools.mcp_slim import fold_call
+from precis.utils.callform import LEGACY_VERBS as LEGACY_VERBS
+from precis.utils.callform import TOOL, TOOLS
 
-LEGACY_VERBS = ("get", "search", "put", "edit", "delete", "tag", "link")
-
-#: The legacy verbs each tool stands for.
-TOOL_VERBS: dict[str, tuple[str, ...]] = {
-    "get": ("get",),
-    "search": ("search",),
-    "create": ("put", "edit", "tag", "link"),
-    "destroy": ("delete",),
+#: The legacy verbs each tool stands for, in declaration order.
+TOOL_VERBS = {
+    tool: tuple(verb for verb in LEGACY_VERBS if TOOL[verb] == tool) for tool in TOOLS
 }
+TOOL_DEFAULT_VERB = {tool: verbs[0] for tool, verbs in TOOL_VERBS.items()}
 
-#: The verb an action that is not a legacy verb name (``calc/eval``) is
-#: judged as, per tool.
-TOOL_DEFAULT_VERB: dict[str, str] = {
-    "get": "get",
-    "search": "search",
-    "create": "put",
-    "destroy": "delete",
-}
 
 #: A package or action name: no whitespace, no ``?``, ``*``, ``,`` or ``/``.
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -209,5 +199,4 @@ def to_wire(
         return "search", {"t": kind.strip(), **body}
     if not isinstance(kind, str) or path_parts(f"{kind}/{verb}") is None:
         return Refusal(f"{verb} needs one kind, got {kind!r}")
-    tool = next(t for t, verbs in TOOL_VERBS.items() if verb in verbs)
-    return tool, {"path": f"{kind}/{verb}", **body}
+    return TOOL[verb], {"path": f"{kind}/{verb}", **body}

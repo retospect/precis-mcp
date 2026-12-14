@@ -15,7 +15,6 @@ from precis.jobs.oracle_sync import compute_corpus_state, maybe_reingest
 from precis.mcpd.gates import request_calls
 from precis.mcpd.host import Host, build_dispatch
 from precis.mcpd.kinds.oracle import Oracle
-from precis.mcpd.static_host import register_static
 
 
 def test_installed_traditions_keep_their_names_and_digest(
@@ -58,13 +57,9 @@ def test_source_reads_require_the_whole_oracle_grant() -> None:
     assert request_calls(registry, "get", {"calls": items}) == [expected, expected]
 
 
-@pytest.mark.skipif(
-    not hasattr(mcp_dispatch, "PackageFiles"), reason="legacy dispatcher"
-)
 def test_reader_lists_only_the_directory_and_returns_the_whole_file() -> None:
     """A read-only source has no second entry in generic semantic search."""
     host = Host(build_dispatch({"oracle": Oracle}))
-    assert hasattr(host.registry, "files")
     files = host.registry.files
     names = tuple(sorted(f"oracle/{p.name}" for p in TRADITIONS.glob("*.yaml")))
     assert files.names() == names
@@ -92,39 +87,39 @@ def test_operator_can_disable_raw_reads(
 
 
 def test_import_reads_only_registered_traditions(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The importer reads the registry's bytes even when no such file exists on disk."""
-    registry = Mock()
-    registry.files.names.return_value = (
-        "oracle/extra.yml",
-        "oracle/nested/item.yaml",
-        "oracle/readme.txt",
+    """Only top-level YAML in the declared directory belongs to the corpus."""
+    (tmp_path / "extra.yml").write_bytes(b"slug: extra")
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "nested/item.yaml").write_bytes(b"slug: nested")
+    (tmp_path / "readme.txt").write_bytes(b"info")
+    monkeypatch.setattr(
+        OracleFiles, "package_files", mcp_dispatch.PackageFiles(root=tmp_path)
     )
-    registry.files.read_bytes.return_value = b"slug: extra"
-    monkeypatch.setattr(OracleFiles, "package_files", object(), raising=False)
-    monkeypatch.setattr(mcp_dispatch, "Registry", lambda **kwargs: registry)
     assert read_sources(TRADITIONS) == {TRADITIONS / "extra.yml": b"slug: extra"}
-    registry.register.assert_called_once_with("oracle", OracleFiles)
-    registry.files.read_bytes.assert_called_once_with("oracle/extra.yml")
 
-    registry.files.read_bytes.side_effect = FileNotFoundError("extra.yml")
+
+def test_missing_source_aborts_sync_before_writing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def missing(self: mcp_dispatch.FileDirectory, name: str) -> bytes:
+        raise FileNotFoundError(name)
+
+    monkeypatch.setattr(mcp_dispatch.FileDirectory, "read_bytes", missing)
     store = Mock()
     assert maybe_reingest(store, None)["status"] == "error"
     assert not store.mock_calls
 
 
-def test_a_second_owner_cannot_use_the_oracle_grant(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_second_owner_cannot_use_the_oracle_grant(tmp_path: Path) -> None:
     """A second source disables the whole-directory reader until it has its own gate."""
-    registry = Mock(read_tool="get")
-    reader = Mock()
-    monkeypatch.setattr(mcp_dispatch, "package_file_plugin", reader, raising=False)
-    registry.files.names.return_value = ("oracle/a.yaml", "private/b.yaml")
-    register_static(registry)
-    reader.assert_not_called()
-    registry.files.names.return_value = ("oracle/a.yaml",)
-    register_static(registry)
-    reader.assert_called_once_with("get")
-    registry.register.assert_called_with("package-file", reader.return_value)
+    (tmp_path / "b.yaml").write_bytes(b"private")
+
+    class Private(mcp_dispatch.Plugin):
+        package_files = mcp_dispatch.PackageFiles(root=tmp_path)
+
+    registry = build_dispatch({"oracle": Oracle, "private": Private}).registry
+    assert registry.files.names("private") == ("private/b.yaml",)
+    assert "package-file" not in registry.names()

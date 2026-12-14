@@ -193,10 +193,10 @@ Checks mirror `core._link_check`, `core.link_put`, `core.alias_put`,
 `core.tag_namespace`, `core.tag_id` and `core.tag`: stored direction,
 symmetrical ordering, allowed endpoint types, absence of version records,
 cardinality, cycles, valid names, tag/namespace placement, matching alias
-identities and copied namespace policy. Root-based endpoint limits and
-first-colon tag names are scheduled for `mcp-dispatch-pg` 0.1.0; earlier
-package checks may still refuse these shapes. The copy inserts and checks
-its rows directly. Additional checks verify coverage,
+identities and copied namespace policy. The copy inserts and checks
+its rows directly, including root-based endpoint limits and first-colon
+tag names. See `pyproject.toml` for the required `mcp-dispatch-pg` range
+and `uv.lock` for the selected release. Additional checks verify coverage,
 counts, values, foreign-key targets, hashes, the sequence floor and absence
 of copy-generated events/work. Every count remains exact, with source
 coverage checks and a no-retired-records invariant. Failed checks include at most ten witness rows.
