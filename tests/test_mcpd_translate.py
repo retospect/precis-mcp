@@ -226,7 +226,7 @@ _CALL = re.compile(r"\b(get|create|destroy|share|search) (?=\{)")
 
 
 def _library_examples(text: str) -> list[tuple[str, dict]]:
-    """The rule of ``mcp_dispatch.skills.example_calls`` (0.3.0), in-process."""
+    """The rule of ``mcp_dispatch.skills.example_calls``, in-process."""
     decoder = json.JSONDecoder(
         parse_constant=lambda name: (_ for _ in ()).throw(ValueError(name))
     )

@@ -49,7 +49,7 @@ from precis.handlers.job import _JOB_DOOR, _JobDoor
 from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.store.revision_context import revision_context
-from precis.testing.content import ACTOR, register_type
+from precis.testing.content import ACTOR, register_type, registry_rows
 
 GATE_SOURCE = Path(__file__).resolve().parents[1] / "src/precis/content/gate.py"
 JOB_SOURCE = Path(__file__).resolve().parents[1] / "src/precis/handlers/job.py"
@@ -213,6 +213,14 @@ def test_bare_base_handlers_are_not_runtime_doors() -> None:
     assert not isinstance(DocumentHandler(pool, actor="test"), gate.Door)
 
 
+def _ensure_gripe_types(connection: psycopg.Connection[Any]) -> None:
+    """The shared clone may already contain the registered application types."""
+    existing = registry_rows(connection)
+    for slug, code in (("gripe", "gr"), ("gripe_comment", "gcm")):
+        if slug not in existing:
+            register_type(connection, type=slug, code=code)
+
+
 @pytest.mark.db
 def test_no_enabled_kind_bare_id_probe_uses_content_without_door(
     store: Store,
@@ -258,8 +266,7 @@ def test_no_enabled_kind_bare_id_probe_uses_content_without_door(
     monkeypatch.setenv("PRECIS_CORE_KINDS", "")
     monkeypatch.delenv("PRECIS_KINDS_DISABLED", raising=False)
     monkeypatch.setattr(api, "bind", lambda connection, **kw: content)
-    for slug, code in (("gripe", "gr"), ("gripe_comment", "gcm")):
-        register_type(content_db, type=slug, code=code)
+    _ensure_gripe_types(content_db)
 
     base_entries = registry.entries
     base_handler_class = registry.handler_class
@@ -397,8 +404,7 @@ def test_probe_record_type_without_door_judges_comments_by_root(
     monkeypatch.setenv("PRECIS_CORE_KINDS", "")
     monkeypatch.delenv("PRECIS_KINDS_DISABLED", raising=False)
     monkeypatch.setattr(api, "bind", lambda connection, **kw: content)
-    for slug, code in (("gripe", "gr"), ("gripe_comment", "gcm")):
-        register_type(content_db, type=slug, code=code)
+    _ensure_gripe_types(content_db)
 
     admitted_root = content.put(
         "gripe", title="Admitted gripe", text="body", owner="user:caller"

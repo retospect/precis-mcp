@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, cast
 
+import mcp_dispatch
 import pytest
 from mcp import types
 from mcp.shared.memory import create_connected_server_and_client_session
@@ -961,7 +962,7 @@ def test_every_real_action_runs_the_verb_and_kind_its_path_names() -> None:
     assert not wrong, wrong
     # precis-static's actions and the static bases of chem and random never
     # reach core; every one of them is a read
-    assert sorted(static) == [
+    expected = [
         "calc/eval",
         "chem/mol",
         "chem/rxn",
@@ -969,6 +970,9 @@ def test_every_real_action_runs_the_verb_and_kind_its_path_names() -> None:
         "time/at",
         "time/window",
     ]
+    if hasattr(mcp_dispatch, "PackageFiles"):
+        expected.append("package-file/get")
+    assert sorted(static) == sorted(expected)
     assert {f.tool for f in actions if f"{f.package}/{f.name}" in static} == {"get"}
 
 

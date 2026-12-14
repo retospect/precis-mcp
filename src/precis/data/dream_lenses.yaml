@@ -3,7 +3,7 @@
 # Home for the Part-B "lens seed" of
 # the friction-reflection design (git history). The single-stance
 # PERSONA lenses (Feynman, Einstein, Shannon, Napoleon, …) moved out of
-# this file into first-class oracle traditions — `data/oracle/{scientists,
+# this file into first-class oracle traditions — `data/oracle/traditions/{scientists,
 # leadership,artists}.yaml` — so the dream and any "consult a mind" call
 # share one source, biased via a named lens (see `utils/oracle_lens.py`).
 # The dream worker draws a persona stance from the oracle under the `sci`

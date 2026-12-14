@@ -39,7 +39,7 @@ from precis.store import Store
 
 def test_bundled_oracle_dir_finds_package_data() -> None:
     p = bundled_oracle_dir()
-    assert p is not None, "bundled data/oracle/ should ship with the package"
+    assert p is not None, "bundled data/oracle/traditions/ should ship with the package"
     assert p.is_dir()
     yamls = sorted(x.name for x in p.glob("*.yaml"))
     # Sanity: at least the canonical traditions ship.

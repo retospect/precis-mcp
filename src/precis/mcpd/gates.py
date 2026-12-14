@@ -24,6 +24,12 @@ def request_calls(
         batch = registry.batch(arguments, tool)
     except DispatchError:
         return None
-    if batch is None:
-        return [to_legacy(tool, arguments)]
-    return [to_legacy(tool, item) for item in batch.calls]
+    items = (arguments,) if batch is None else batch.calls
+    # A whole file or inventory needs access to Oracle as a whole. A
+    # particular entry's grant alone must never expose an entire tradition.
+    return [
+        ("get", {"kind": "oracle"})
+        if tool == "get" and str(item.get("path", "")).strip() == "package-file/get"
+        else to_legacy(tool, item)
+        for item in items
+    ]

@@ -9,7 +9,8 @@ unit-testable top-level surface.
 
 Modules:
     patent_watch     — saved-CQL watch runner.
-    ingest_oracles   — bulk-load wisdom YAMLs into the ``oracle`` kind.
+    ingest_oracles   — load the installed Oracle directory or private YAML files.
+                         Reconciliation hashes and ingests a single read of each file.
 """
 
 from __future__ import annotations

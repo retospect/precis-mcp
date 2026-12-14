@@ -1,4 +1,4 @@
-"""Identifier derivation for precis-mcp v2.
+"""Identifier derivation for precis-mcp.
 
 Pure functions only — no DB, no I/O, no model loads. Everything that
 mints a ``paper_id``, ``pub_id``, ``cite_key``, ``pdf_sha256``,

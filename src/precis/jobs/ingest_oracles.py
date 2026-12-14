@@ -1,7 +1,7 @@
 """``precis jobs ingest-oracles`` — load oracle wisdom into the store.
 
 V2 port of v1's ``precis-ingest-oracle``. Reads YAML files from
-``src/precis/data/oracle/`` (or a user-supplied directory) and
+``src/precis/data/oracle/traditions/`` (or a user-supplied directory) and
 ingests each one as an :class:`oracle` ref with one block per entry.
 
 Schema (per YAML file, one tradition per file)::
@@ -31,18 +31,20 @@ Modes:
 - ``--overwrite``: replace existing refs (full re-ingest of all
   blocks). Default is to skip refs that already exist.
 - ``--from <DIR>``: directory of YAML files; default is the bundled
-  ``data/oracle/``.
+  ``data/oracle/traditions/``.
 """
 
 from __future__ import annotations
 
 import logging
-from importlib import resources
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import mcp_dispatch
 import yaml
 
+from precis.data.oracle import TRADITIONS, OracleFiles
 from precis.embedder import Embedder
 from precis.store import Store
 from precis.store.types import ChunkInsert, Tag
@@ -68,29 +70,30 @@ _BUILTIN_TAG = "built-in"
 
 
 def bundled_oracle_dir() -> Path | None:
-    """Return the path to the bundled ``data/oracle/`` directory.
+    """Locate the installed sources independently of the working directory."""
+    return TRADITIONS if TRADITIONS.is_dir() else None
 
-    Resolved through ``importlib.resources`` so the lookup works in
-    both editable installs and built wheels. Returns ``None`` if
-    the package shipped without the data directory (e.g. a sdist
-    that excluded it).
-    """
-    try:
-        files = resources.files("precis.data.oracle")
-    except (ModuleNotFoundError, FileNotFoundError):
-        return None
-    # ``files`` is a Traversable; for a real on-disk package we can
-    # cast it to a Path. For zipped wheels the caller should glob
-    # via ``files.iterdir()`` instead — but precis ships as a
-    # source-tree wheel today, so the on-disk path is the only
-    # supported case.
-    try:
-        path = Path(str(files))
-    except TypeError:
-        return None
-    if not path.is_dir():
-        return None
-    return path
+
+def read_sources(src_dir: Path) -> Mapping[Path, bytes]:
+    """Capture each source once. The digest and the parser use the same bytes."""
+    if src_dir == TRADITIONS and hasattr(OracleFiles, "package_files"):
+        # A dry run must not initialize handlers or the model router.
+        registry = mcp_dispatch.Registry(builtin_skills=False, skill_search="words")
+        registry.register("oracle", OracleFiles)
+        if not hasattr(registry, "files"):
+            raise ValueError("the installed dispatcher lacks a file directory")
+        directory = registry.files
+        return {
+            src_dir / name.removeprefix("oracle/"): directory.read_bytes(name)
+            for name in directory.names("oracle")
+            if name.count("/") == 1 and name.endswith((".yaml", ".yml"))
+        }
+    # User-selected directories are private to the import job.
+    return {
+        path: path.read_bytes()
+        for pattern in ("*.yaml", "*.yml")
+        for path in sorted(src_dir.glob(pattern))
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -163,6 +166,7 @@ def _validate_doc(yaml_path: Path, doc: Any) -> dict[str, Any]:
 def ingest_paper(
     yaml_path: Path,
     *,
+    source: bytes | None = None,
     store: Store | None,
     embedder: Embedder | None,
     overwrite: bool = False,
@@ -181,11 +185,8 @@ def ingest_paper(
     swallowed into ``stats['errors']`` so one bad file can't abort a
     whole directory run.
     """
-    if not yaml_path.exists():
-        raise FileNotFoundError(yaml_path)
-
-    with open(yaml_path, encoding="utf-8") as f:
-        doc = yaml.safe_load(f)
+    raw = yaml_path.read_bytes() if source is None else source
+    doc = yaml.safe_load(raw.decode("utf-8"))
     doc = _validate_doc(yaml_path, doc)
 
     slug = str(doc["slug"]).strip()
@@ -327,7 +328,7 @@ def ingest_paper(
 
 
 def ingest_directory(
-    src_dir: Path,
+    src_dir: Path | Mapping[Path, bytes],
     *,
     store: Store | None,
     embedder: Embedder | None,
@@ -350,7 +351,7 @@ def ingest_directory(
           "per_file": {<filename>: <stats dict>, …},
         }
     """
-    yaml_files = sorted(src_dir.glob("*.yaml")) + sorted(src_dir.glob("*.yml"))
+    yaml_files = read_sources(src_dir) if isinstance(src_dir, Path) else src_dir
     if not yaml_files:
         raise FileNotFoundError(f"no YAML files in {src_dir}")
 
@@ -363,9 +364,10 @@ def ingest_directory(
         "errors": 0,
         "per_file": {},
     }
-    for yp in yaml_files:
+    for yp, content in yaml_files.items():
         stats = ingest_paper(
             yp,
+            source=content,
             store=store,
             embedder=embedder,
             overwrite=overwrite,

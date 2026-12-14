@@ -406,6 +406,8 @@ def test_a_tracked_old_lander_state_path_refuses_the_land(tmp_path: Path) -> Non
 
 @pytest.fixture
 def ops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    # The fixture creates its own checkout. A container may have no host Git metadata.
+    monkeypatch.setenv("PRECIS_SLICE_ROOT", str(tmp_path / "clone"))
     monkeypatch.setenv("PRECIS_SLICE_OPS_DIR", str(tmp_path / "ops"))
     monkeypatch.setattr(land_slice, "_LAND_ENVS", {})
     return tmp_path / "ops"

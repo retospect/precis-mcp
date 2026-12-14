@@ -3,8 +3,8 @@
 Runs at boot time on every precis-mcp process that has the oracle
 handler registered. Compares the bundled oracle YAML's
 *(wheel_version, sha256)* tuple against what's recorded in the
-``system`` table; re-ingests only when the local copy is **strictly
-newer**, holding a Postgres **transaction-scoped** advisory lock
+``system`` table. Re-ingest a newer wheel or a changed corpus at the
+same version. Hold a Postgres **transaction-scoped** advisory lock
 (``pg_try_advisory_xact_lock``) across one transaction that spans the
 whole re-ingest so concurrent boots can't race. A *session*-level lock
 would be unsafe here — through pgbouncer transaction pooling it strands
@@ -18,8 +18,8 @@ Why version + sha256:
 - ``version`` (a monotonic integer derived from ``precis.__version__``)
   prevents older boxes from stomping a newer one's ingested data
   during a rolling deploy.
-- ``sha256`` lets us skip the actual re-ingest when the wheel bumped
-  but the YAML didn't change.
+- The digest detects a checkout edit at the same version. Hash the exact
+  bytes handed to the importer so a concurrent edit waits for the next run.
 
 State is persisted via four ``system`` rows::
 
@@ -39,12 +39,17 @@ import hashlib
 import logging
 import os
 import socket
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import precis as _precis_pkg
-from precis.jobs.ingest_oracles import bundled_oracle_dir, ingest_directory
+from precis.jobs.ingest_oracles import (
+    bundled_oracle_dir,
+    ingest_directory,
+    read_sources,
+)
 from precis.utils.timeutil import now_iso
 
 if TYPE_CHECKING:
@@ -123,7 +128,10 @@ def compute_corpus_state(src_dir: Path) -> CorpusState | None:
     "nothing to ingest" and skips silently. The hash incorporates
     the filename + content so a renamed file invalidates the cache.
     """
-    yaml_files = sorted(src_dir.glob("*.yaml")) + sorted(src_dir.glob("*.yml"))
+    return _source_state(read_sources(src_dir))
+
+
+def _source_state(yaml_files: Mapping[Path, bytes]) -> CorpusState | None:
     if not yaml_files:
         return None
 
@@ -131,7 +139,7 @@ def compute_corpus_state(src_dir: Path) -> CorpusState | None:
     for yp in sorted(yaml_files, key=lambda p: p.name):
         h.update(yp.name.encode("utf-8"))
         h.update(b"\0")
-        h.update(yp.read_bytes())
+        h.update(yaml_files[yp])
         h.update(b"\0")
     return CorpusState(version=wheel_version_int(), sha256=h.hexdigest())
 
@@ -254,7 +262,12 @@ def maybe_reingest(
     if not src_dir.is_dir():
         return {"status": "no_data", "reason": f"{src_dir} is not a directory"}
 
-    local = compute_corpus_state(src_dir)
+    try:
+        sources = read_sources(src_dir)
+    except (OSError, ValueError) as exc:
+        log.warning("oracle_sync: cannot read sources: %s", exc)
+        return {"status": "error", "reason": "could not read oracle sources"}
+    local = _source_state(sources)
     if local is None:
         return {"status": "no_data", "reason": "no YAML files in dir"}
 
@@ -302,7 +315,7 @@ def maybe_reingest(
         # Non-Postgres store (test stub / no pool): can't hold a lock or
         # span a tx. Ingest directly — mirrors the old degrade-gracefully
         # path; the version+sha gate above is the only serialisation.
-        return _do_ingest(store, embedder, src_dir, local, force=force, conn=None)
+        return _do_ingest(store, embedder, sources, local, force=force, conn=None)
 
     lock_id = _advisory_lock_id()
     try:
@@ -315,7 +328,7 @@ def maybe_reingest(
                 # so bail. The (empty) tx commits and releases nothing.
                 return {"status": "locked"}
             # All writes below run inside this one tx: atomic + lock-held.
-            return _do_ingest(store, embedder, src_dir, local, force=force, conn=conn)
+            return _do_ingest(store, embedder, sources, local, force=force, conn=conn)
     except Exception as exc:
         # Any ingest error rolls the whole re-ingest back (no half-state,
         # no orphans) — boot continues; the next boot retries.
@@ -326,7 +339,7 @@ def maybe_reingest(
 def _do_ingest(
     store: Any,
     embedder: Any,
-    src_dir: Path,
+    sources: Mapping[Path, bytes],
     local: CorpusState,
     *,
     force: bool,
@@ -366,7 +379,7 @@ def _do_ingest(
     )
 
     agg = ingest_directory(
-        src_dir,
+        sources,
         store=store,
         embedder=embedder,
         overwrite=True,

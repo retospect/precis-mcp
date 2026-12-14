@@ -10,6 +10,7 @@ precis-static classes named in ``STATIC_BASES``. ``words`` is not registered.
 
 from __future__ import annotations
 
+import mcp_dispatch
 from mcp_dispatch import Plugin, Registry
 from precis_static.calc import Calc
 from precis_static.time import Time
@@ -25,7 +26,7 @@ __all__ = ["STATIC_BASES", "STATIC_PLUGINS", "register_static"]
 
 
 def register_static(registry: Registry) -> None:
-    """Register ``calc`` and ``time`` on a registry, except one the operator
+    """Register the Oracle source reader and the static plugins, except one the operator
     switched off with ``PRECIS_KINDS_DISABLED``.
 
     These packages never reach the runtime, whose gate reads that list for
@@ -36,3 +37,16 @@ def register_static(registry: Registry) -> None:
     for name, plugin in STATIC_PLUGINS.items():
         if name not in off:
             registry.register(name, plugin)
+    if {"oracle", "package-file"} & off:
+        return
+    if not hasattr(registry, "files") or not hasattr(
+        mcp_dispatch, "package_file_plugin"
+    ):
+        return
+    # The request gate authorizes whole-directory reads as Oracle reads.
+    # Do not expose a second owner under that grant.
+    names = registry.files.names()
+    if names and all(name.startswith("oracle/") for name in names):
+        registry.register(
+            "package-file", mcp_dispatch.package_file_plugin(registry.read_tool)
+        )

@@ -63,6 +63,12 @@ chunk rule) — not current status (belongs in the owning package docstring) and
 dated story (that's `git log`; there is no CHANGELOG). A doc pinned to
 invariants rots slowly; one pinned to status rots on the next commit.
 
+Keep current version numbers and dependency constraints out of prose. Point
+to `pyproject.toml` or the relevant requirements file for what is required,
+`uv.lock` for the resolved versions and `importlib.metadata.version(name)` for
+what is installed. Generate any display of those values from the same sources.
+Tests should check the metadata itself.
+
 ## Freshness contract
 
 - **Update in the same commit** that changes what the doc describes.

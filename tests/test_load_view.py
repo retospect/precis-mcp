@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -865,6 +866,8 @@ def test_invalid_enforced_db_role_still_prints_independent_readings(
         "default_probes",
         lambda s: [ClaudeProbe(s), CodexProbe(tmp_path), KimiProbe()],
     )
+    # Render at the same instant used to construct the quota window.
+    monkeypatch.setattr(view, "collect", partial(view.collect, now=NOW))
     load_cli.run(argparse.Namespace(json=False, record=False, database_url=None))
     out = capsys.readouterr().out
     assert executed == 0

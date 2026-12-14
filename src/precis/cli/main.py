@@ -103,7 +103,7 @@ def _build_parser(path: tuple[str, ...] | None = None) -> argparse.ArgumentParse
     """
     parser = argparse.ArgumentParser(
         prog="precis",
-        description="precis-mcp v2 - paper, document, state, and tool access.",
+        description="precis-mcp - paper, document, state, and tool access.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
     serve_parser = sub.add_parser(

@@ -150,17 +150,18 @@ shape (e.g. `notes--meeting~L42-58`).
 
 ## Install
 
-Use [uv](https://docs.astral.sh/uv/) and Python 3.13, the version CI tests
-on every run (uv fetches 3.13 itself if it is missing):
+The [project metadata](pyproject.toml) declares the package version, supported
+Python versions and dependency ranges. The [lockfile](uv.lock) records the
+versions used for development. Install with [uv](https://docs.astral.sh/uv/).
 
 ```bash
-uv tool install --python 3.13 'precis-mcp[all]'
+uv tool install 'precis-mcp[all]'
 ```
 
 This puts the `precis` command in its own isolated environment; upgrade
 with `uv tool upgrade precis-mcp`.
 
-**Disk space.** Measured 2026-10-20 on macOS arm64, Python 3.13:
+**Disk space.** Measured 2026-10-20 on macOS arm64:
 
 | Install | Environment size |
 |---|---|
@@ -173,7 +174,7 @@ download on first use, on top of the environment: the bge-m3 embedder
 1–2 GB). Plan for about 5 GB free for a full single-machine install, plus
 your Postgres data.
 
-Plain pip also works on Python 3.12–3.13:
+To use pip in a supported Python environment, run
 
 ```bash
 pip install 'precis-mcp[all]'

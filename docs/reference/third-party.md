@@ -66,4 +66,4 @@ harness names the scanner file itself.
 | cfdtest flow kernel | cfdtest `breakthrough_annealer` scratch repo | first-party | `src/precis_flow/` | 2026-10-20 | package `__init__` docstring |
 | acatome pdf_metadata | `acatome_extract.pdf_metadata` | first-party | `src/precis/ingest/pdf_metadata.py` | 2026-05-22 | module docstring |
 | precis v1 ports | precis v1 (`url_canonical`, math handler) | first-party | `src/precis/utils/url.py`<br>`src/precis/handlers/math.py` | 2026-04-22 | module docstrings |
-| dream-lens seeds | dream-lens persona seeds | first-party | `src/precis/data/oracle/scientists.yaml` | 2026-07-05 | yaml `description` |
+| dream-lens seeds | dream-lens persona seeds | first-party | `src/precis/data/oracle/traditions/scientists.yaml` | 2026-07-05 | yaml `description` |

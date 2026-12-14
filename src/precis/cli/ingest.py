@@ -9,7 +9,7 @@ Related ingest jobs share this module:
 - ``ingest-md`` — deprecated alias for ``ingest --kinds md``, kept
   one release cycle for back-compat.
 - ``ingest-oracles`` — seed the ``oracle`` kind from YAML wisdom
-  files (defaults to the bundled ``data/oracle/`` directory).
+  files (defaults to the bundled ``data/oracle/traditions/`` directory).
 
 The legacy ``.acatome`` bundle ingest path (``ingest-bundle`` /
 ``ingest-bundles``) was removed in B7; paper ingest now goes
@@ -104,7 +104,7 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
         default=None,
         help=(
             "Directory of oracle YAML files. Defaults to the bundled "
-            "data/oracle/ shipped with the package."
+            "data/oracle/traditions/ shipped with the package."
         ),
     )
     io.add_argument("--database-url", default=None)
@@ -347,7 +347,7 @@ def run_oracles(args: argparse.Namespace) -> None:
     """Implements ``precis jobs ingest-oracles``.
 
     Walks a directory of YAML files (defaulting to the bundled
-    ``data/oracle/``) and inserts one ``oracle`` ref per tradition
+    ``data/oracle/traditions/``) and inserts one ``oracle`` ref per tradition
     with one block per entry. Idempotent: existing refs are skipped
     unless ``--overwrite`` is passed; ``--dry-run`` reports without
     touching the DB.

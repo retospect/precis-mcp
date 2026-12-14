@@ -1,9 +1,7 @@
-"""The MCP SDK stays on 1.x until the port to mcp 2 is done.
+"""Keep the SDK range compatible with the FastMCP API Precis imports.
 
-``mcp`` 2.x renamed ``mcp.server.fastmcp.FastMCP`` to ``MCPServer``, and
-precis imports ``mcp.server.fastmcp`` in a dozen places (``precis.server``
-first). A dependency range that admits 2.x breaks every install made without
-the lock. mcp-dispatch itself declares ``mcp>=1.30,<2``; this range is the same.
+Check the requirement in the project metadata and the resolution in the
+lock. An incompatible major would break installs made without the lock.
 """
 
 from __future__ import annotations
@@ -33,7 +31,7 @@ def test_the_range_excludes_mcp_2() -> None:
     assert Version("2.0.0") not in spec
     assert Version("2.3.0") not in spec
     assert Version("1.30.0") in spec
-    assert Version("1.29.0") not in spec  # mcp-dispatch needs >=1.30
+    assert Version("1.29.0") not in spec
 
 
 def test_the_installed_mcp_is_in_the_range() -> None:

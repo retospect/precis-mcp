@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from mcp_dispatch import CREATE, GET, Plugin, action, searches
+from mcp_dispatch import CREATE, GET, action, searches
 
+from precis.data.oracle import OracleFiles
 from precis.mcpd.kinds._common import Ids
 from precis.mcpd.kinds._forward import forward
 from precis.mcpd.renames import for_kind
@@ -15,7 +16,7 @@ RENAMES = for_kind(KIND)
 EXCLUDED: dict[str, dict[str, str]] = {}
 
 
-class Oracle(Plugin):
+class Oracle(OracleFiles):
     """Curated wisdom-tradition collections consulted by random or numbered entry draw."""
 
     @action(GET, kinds=[KIND])
