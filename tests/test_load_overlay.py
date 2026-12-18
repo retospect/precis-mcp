@@ -229,7 +229,13 @@ def test_default_payload_round_trips_with_split_agy_pools() -> None:
     assert by_key["claude-fable-5-2@claude_p/claude-sub"].reasoning is not None
     assert by_key["claude-fable-5-2@claude_p/claude-sub"].reasoning.score == 72.4
     assert by_key["kimi@kimi_tree/kimi"].label == "Kimi K3.1 Pro"
-    assert "kimi-k3-1-pro-highspeed@kimi_tree/kimi" in by_key
+    assert by_key["kimi@kimi_tree/kimi"].group == "code"
+    assert "kimi-k3-1-pro-highspeed@kimi_tree/kimi" not in by_key
+    assert by_key["gpt-6.3-astra@codex_exec/codex/xhigh"].group == "plan"
+    assert by_key["gemini-4-carbon@agy/agy"].group == "exec"
+    assert "deepseek-v4-1-flash-1214-max@devin_tree/devin" in by_key
+    assert "nemotron-3-5-super-high@devin_tree/devin" in by_key
+    assert "nemotron-3-5-lightning-high@devin_tree/devin" in by_key
     billing = {o.billing for o in overlay.offerings}
     assert billing == {"subscription", "free", "local", "metered"}
     devin = {o.model: o for o in overlay.offerings if o.provider == "devin"}

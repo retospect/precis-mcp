@@ -36,6 +36,8 @@ from typing import Any, Literal
 
 from precis.load.overlay import (
     BILLING_CLASSES,
+    OFFERING_GROUP_SET,
+    OFFERING_GROUPS,
     BenchmarkScore,
     DisplayOverlay,
     OfferingOverlay,
@@ -68,6 +70,9 @@ URGENCY_BAND = 0.30
 URGENCY_DAMPING = 0.25
 #: Mild positive urgency for open zero-marginal-cost offerings (free / local).
 NO_COST_URGENCY = 0.20
+#: Supported sort orders for :func:`evaluate_availability`, CLI and web view.
+SORT_MODES = ("cleverness", "pick", "urgency", "coding", "reasoning")
+_GROUP_RANK: Mapping[str, int] = {g: i for i, g in enumerate(OFFERING_GROUPS)}
 
 _SEVERITY: Mapping[str, int] = {"open": 1, "held-bg": 2, "exhausted": 3}
 _ADMITTED: Mapping[str, tuple[bool, bool, bool]] = {
@@ -150,6 +155,8 @@ class OfferingAvailability:
     windows: tuple[WindowEval, ...]
     run: str | None = None
     host: str | None = None
+    group: str | None = None
+    vendor_class: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -476,6 +483,8 @@ def evaluate_offering(
         windows=windows,
         run=offering.run,
         host=offering.host,
+        group=offering.group,
+        vendor_class=offering.vendor_class,
     )
 
 
@@ -499,6 +508,65 @@ def billing_filter(
     return OWNED_BILLING
 
 
+def group_filter(groups: Collection[str] | None) -> tuple[str, ...] | None:
+    """Validate optional capability groups; ``None`` means no group filter."""
+    if not groups:
+        return None
+    unknown = sorted(set(groups) - OFFERING_GROUP_SET)
+    if unknown:
+        raise ValueError(
+            f"unknown group {', '.join(unknown)}; one of {', '.join(OFFERING_GROUPS)}"
+        )
+    return tuple(g for g in OFFERING_GROUPS if g in groups)
+
+
+def sort_mode(mode: str | None) -> str:
+    """Validate the sort mode (default ``cleverness``)."""
+    chosen = "cleverness" if not mode else mode.strip().lower()
+    if chosen not in SORT_MODES:
+        raise ValueError(f"unknown sort {chosen!r}; one of {', '.join(SORT_MODES)}")
+    return chosen
+
+
+def _sort_key(row: OfferingAvailability, mode: str) -> tuple[Any, ...]:
+    if mode == "cleverness":
+        return (row.cleverness_rank, row.key)
+    blocked = 0 if row.admission == "open" else 1
+    urg = row.binding_urgency
+    urg_neg = -(urg if urg is not None else -999.0)
+    if mode == "pick":
+        grp = _GROUP_RANK.get(row.group or "", len(OFFERING_GROUPS))
+        return (blocked, grp, urg_neg, row.cleverness_rank, row.key)
+    if mode == "urgency":
+        return (
+            blocked,
+            0 if urg is not None else 1,
+            urg_neg,
+            row.cleverness_rank,
+            row.key,
+        )
+    if mode == "coding":
+        sc = row.coding.score if row.coding is not None else None
+        return (
+            blocked,
+            0 if sc is not None else 1,
+            -(sc if sc is not None else 0.0),
+            urg_neg,
+            row.cleverness_rank,
+            row.key,
+        )
+    # reasoning
+    sc = row.reasoning.score if row.reasoning is not None else None
+    return (
+        blocked,
+        0 if sc is not None else 1,
+        -(sc if sc is not None else 0.0),
+        urg_neg,
+        row.cleverness_rank,
+        row.key,
+    )
+
+
 def evaluate_availability(
     overlay: DisplayOverlay,
     pools: Mapping[str, Pool] | Sequence[Pool],
@@ -507,21 +575,33 @@ def evaluate_availability(
     billing: Collection[str] | None = None,
     include_all: bool = False,
     serving: Mapping[str, Any] | None = None,
+    groups: Collection[str] | None = None,
+    exclude_vendors: Collection[str] | None = None,
+    sort: str = "cleverness",
 ) -> AvailabilityReport:
-    """Every overlay offering in the billing filter, in cleverness order, plus
+    """Every overlay offering matching the filters, sorted by ``sort``, plus
     every pool evaluated on its own (shown when the overlay failed closed)."""
     if now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
     now = now.astimezone(UTC)
     book = dict(pools) if isinstance(pools, Mapping) else {p.provider: p for p in pools}
     wanted = billing_filter(billing, include_all=include_all)
+    wanted_groups = group_filter(groups)
+    mode = sort_mode(sort)
+    excluded = (
+        {v.strip().lower() for v in exclude_vendors if v and v.strip()}
+        if exclude_vendors
+        else set()
+    )
     rows = sorted(
         (
             evaluate_offering(o, book, now, serving=serving)
             for o in overlay.offerings
             if o.billing in wanted
+            and (wanted_groups is None or o.group in wanted_groups)
+            and (not excluded or (o.vendor_class or "").lower() not in excluded)
         ),
-        key=lambda r: (r.cleverness_rank, r.key),
+        key=lambda r: _sort_key(r, mode),
     )
     raw = tuple(evaluate_window(book[k], now) for k in sorted(book))
     return AvailabilityReport(
@@ -606,6 +686,7 @@ __all__ = [
     "NO_COST_URGENCY",
     "ON_PACE",
     "OWNED_BILLING",
+    "SORT_MODES",
     "USE_QUICKLY",
     "USE_SPARINGLY",
     "WORK_CLASSES",
@@ -628,5 +709,7 @@ __all__ = [
     "fmt_reset",
     "fmt_score",
     "fmt_urgency",
+    "group_filter",
     "probe_mode",
+    "sort_mode",
 ]

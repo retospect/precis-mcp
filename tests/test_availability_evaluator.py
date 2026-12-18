@@ -585,3 +585,95 @@ def test_unstarted_full_5h_defers_to_weekly_and_idle_5h_defers_to_monthly() -> N
     ).rows
     assert free_row.binding_urgency == pytest.approx(av.NO_COST_URGENCY)
     assert paid_row.binding_urgency is None
+
+
+def test_sort_modes_group_filter_and_exclude_vendor() -> None:
+    from precis.load.overlay import BenchmarkScore
+
+    o_astra = _offering(
+        "astra@codex/codex",
+        ("llm:codex:weekly",),
+        cleverness_rank=1,
+        group="plan",
+        vendor_class="openai",
+        coding=BenchmarkScore(68.2, "terminal-bench"),
+        reasoning=BenchmarkScore(66.9, "hle-diamond"),
+    )
+    o_neon = _offering(
+        "neon@agy/agy",
+        ("llm:agy:geminiweekly",),
+        cleverness_rank=2,
+        group="plan",
+        vendor_class="google",
+        coding=BenchmarkScore(61.2, "terminal-bench"),
+        reasoning=BenchmarkScore(65.3, "hle-diamond"),
+    )
+    o_carbon = _offering(
+        "carbon@agy/agy",
+        ("llm:agy:geminiweekly",),
+        cleverness_rank=3,
+        group="exec",
+        vendor_class="google",
+        coding=BenchmarkScore(64.5, "terminal-bench"),
+    )
+    o_kimi = _offering(
+        "kimi@kimi/kimi",
+        ("llm:kimi:monthly",),
+        cleverness_rank=4,
+        group="code",
+        vendor_class="moonshot",
+        reasoning=BenchmarkScore(29.5, "hle-diamond"),
+    )
+    ov = _overlay(o_astra, o_neon, o_carbon, o_kimi)
+    pools = [
+        _pool("llm:codex:weekly", left=41, window_left=44),  # -0.04
+        _pool("llm:agy:geminiweekly", left=97, window_left=72),  # +0.26
+        _pool("llm:kimi:monthly", left=68, window_left=29, seconds=2_592_000),  # +0.73
+    ]
+
+    # pick: plan group first (neon +0.26 beats astra -0.04), then exec, then code
+    pick = evaluate_availability(ov, pools, NOW, sort="pick")
+    assert [r.key for r in pick.rows] == [
+        "neon@agy/agy",
+        "astra@codex/codex",
+        "carbon@agy/agy",
+        "kimi@kimi/kimi",
+    ]
+
+    # urgency: highest urgency across all groups
+    urg = evaluate_availability(ov, pools, NOW, sort="urgency")
+    assert [r.key for r in urg.rows] == [
+        "kimi@kimi/kimi",
+        "neon@agy/agy",
+        "carbon@agy/agy",
+        "astra@codex/codex",
+    ]
+
+    # coding: highest TB 4.1 score first, unscored last
+    coding = evaluate_availability(ov, pools, NOW, sort="coding")
+    assert [r.key for r in coding.rows] == [
+        "astra@codex/codex",
+        "carbon@agy/agy",
+        "neon@agy/agy",
+        "kimi@kimi/kimi",
+    ]
+
+    # reasoning: highest HLE-Diamond first, unscored last
+    reas = evaluate_availability(ov, pools, NOW, sort="reasoning")
+    assert [r.key for r in reas.rows] == [
+        "astra@codex/codex",
+        "neon@agy/agy",
+        "kimi@kimi/kimi",
+        "carbon@agy/agy",
+    ]
+
+    # cross-vendor reviewer for a plan-tier OpenAI run: exclude openai, keep plan
+    rev = evaluate_availability(
+        ov, pools, NOW, groups=("plan",), exclude_vendors=("openai",), sort="pick"
+    )
+    assert [r.key for r in rev.rows] == ["neon@agy/agy"]
+
+    with pytest.raises(ValueError, match="unknown sort"):
+        evaluate_availability(ov, pools, NOW, sort="bogus")
+    with pytest.raises(ValueError, match="unknown group"):
+        evaluate_availability(ov, pools, NOW, groups=("bogus",))

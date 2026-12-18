@@ -3,11 +3,19 @@
 {% block content %}
 <h1 class="text-lg font-semibold mb-1">Model availability</h1>
 <p class="text-sm text-fg-subtle mb-2">Offerings in cleverness order, bound by their most restrictive pool window, from the cached ledger. Urgency is (credits left − window left) / (window left + 0.25): positive means credits will lapse unused at the current pace. Advice appears only for open, fresh rolling windows. <a href="/llm/chain" class="text-success-strong hover:underline">Routing chains</a></p>
-<p class="text-sm mb-4">Billing:
+<p class="text-sm mb-2">Billing:
 {% for value, title in [('owned', 'Owned'), ('all', 'All'), ('metered', 'Metered')] %}
-  {% if billing == value %}<strong>{{ title }}</strong>{% else %}<a href="/llm/pools?billing={{ value }}" class="text-success-strong hover:underline">{{ title }}</a>{% endif %}{% if not loop.last %} · {% endif %}
+  {% if billing == value %}<strong>{{ title }}</strong>{% else %}<a href="/llm/pools?billing={{ value }}{% if sort|default('cleverness') != 'cleverness' %}&amp;sort={{ sort }}{% endif %}{% if group|default('all') != 'all' %}&amp;group={{ group }}{% endif %}" class="text-success-strong hover:underline">{{ title }}</a>{% endif %}{% if not loop.last %} · {% endif %}
 {% endfor %}
 <span class="text-fg-subtle">({{ report.billing|join(', ') }})</span></p>
+<p class="text-sm mb-4">Sort:
+{% for value, title in [('cleverness', 'Cleverness'), ('pick', 'Pick (group+urg)'), ('urgency', 'Urgency'), ('coding', 'Coding'), ('reasoning', 'Reasoning')] %}
+  {% if sort|default('cleverness') == value %}<strong>{{ title }}</strong>{% else %}<a href="/llm/pools?billing={{ billing }}&amp;sort={{ value }}{% if group|default('all') != 'all' %}&amp;group={{ group }}{% endif %}" class="text-success-strong hover:underline">{{ title }}</a>{% endif %}{% if not loop.last %} · {% endif %}
+{% endfor %}
+&nbsp;|&nbsp;Group:
+{% for value, title in [('all', 'All'), ('plan', 'Plan'), ('exec', 'Exec'), ('code', 'Code')] %}
+  {% if group|default('all') == value %}<strong>{{ title }}</strong>{% else %}<a href="/llm/pools?billing={{ billing }}{% if sort|default('cleverness') != 'cleverness' %}&amp;sort={{ sort }}{% endif %}&amp;group={{ value }}" class="text-success-strong hover:underline">{{ title }}</a>{% endif %}{% if not loop.last %} · {% endif %}
+{% endfor %}</p>
 {% if report.overlay_error %}
 <div class="p-2 mb-4 border border-line" role="alert"><strong>{{ report.overlay_error }}</strong>: showing raw pools.</div>
 {% if report.raw_pools %}

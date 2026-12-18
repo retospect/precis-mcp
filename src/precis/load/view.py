@@ -217,6 +217,9 @@ def collect(
     live: bool = False,
     billing: Collection[str] | None = None,
     include_all: bool = False,
+    groups: Collection[str] | None = None,
+    exclude_vendors: Collection[str] | None = None,
+    sort: str = "cleverness",
 ) -> LoadView:
     """Read the cached ledger and overlay; with ``live`` (or explicit
     ``probes``) also run the probes and fold their readings in. Nothing here
@@ -235,6 +238,9 @@ def collect(
         billing=billing,
         include_all=include_all,
         serving=serving_by_host,
+        groups=groups,
+        exclude_vendors=exclude_vendors,
+        sort=sort,
     )
     return LoadView(
         generated_at=now,

@@ -51,6 +51,29 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         "metered); repeatable or comma-separated.",
     )
     p.add_argument(
+        "--sort",
+        default="cleverness",
+        choices=("cleverness", "pick", "urgency", "coding", "reasoning"),
+        help="Sort order: cleverness (default), pick (group then urgency), "
+        "urgency, coding, or reasoning.",
+    )
+    p.add_argument(
+        "--group",
+        action="append",
+        default=None,
+        metavar="GROUP[,GROUP]",
+        help="Show only offerings in these groups (plan, exec, code); "
+        "repeatable or comma-separated.",
+    )
+    p.add_argument(
+        "--exclude-vendor",
+        action="append",
+        default=None,
+        metavar="VENDOR[,VENDOR]",
+        help="Exclude offerings with this vendor_class (e.g. openai, claude, "
+        "google) for cross-vendor review selection.",
+    )
+    p.add_argument(
         "--live",
         action="store_true",
         help="Run the local probes now and fold their readings into the view "
@@ -96,19 +119,32 @@ def _billing(values: list[str] | None) -> list[str] | None:
 
 def run(args: argparse.Namespace) -> None:
     from precis.load import view
-    from precis.load.availability import billing_filter
+    from precis.load.availability import billing_filter, group_filter, sort_mode
 
     billing = _billing(args.billing)
+    groups = _billing(getattr(args, "group", None))
+    exclude_vendors = _billing(getattr(args, "exclude_vendor", None))
+    sort = getattr(args, "sort", "cleverness") or "cleverness"
     include_all = bool(args.include_all)
     try:
         billing_filter(billing, include_all=include_all)
+        group_filter(groups)
+        sort_mode(sort)
     except ValueError as exc:
         print(f"precis load: {exc}", file=sys.stderr)
         raise SystemExit(2) from None
     live = args.live or args.record
     store = _open_store(args.database_url)
     try:
-        data = view.collect(store, live=live, billing=billing, include_all=include_all)
+        data = view.collect(
+            store,
+            live=live,
+            billing=billing,
+            include_all=include_all,
+            groups=groups,
+            exclude_vendors=exclude_vendors,
+            sort=sort,
+        )
         if args.record and store is not None:
             data = view.record(store, data)
     finally:

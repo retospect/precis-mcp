@@ -32,6 +32,8 @@ OVERLAY_ALIAS_VALUE = "model-availability"
 OVERLAY_ALIAS = "config:model-availability"
 
 BILLING_CLASSES = frozenset({"subscription", "local", "free", "metered"})
+OFFERING_GROUPS = ("plan", "exec", "code")
+OFFERING_GROUP_SET = frozenset(OFFERING_GROUPS)
 FORBIDDEN_AUTHORITY_KEYS = frozenset(
     {
         "entitlement",
@@ -64,6 +66,7 @@ _OFFERING_KEYS = frozenset(
         "aliases",
         "run",
         "host",
+        "group",
     }
 )
 _BENCHMARK_FIELDS = ("coding", "reasoning")
@@ -107,6 +110,7 @@ class OfferingOverlay:
     aliases: tuple[str, ...] = ()
     run: str | None = None
     host: str | None = None
+    group: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +211,9 @@ def _offering(key: Any, entry: Any) -> OfferingOverlay:
     extra = sorted(set(benchmarks) - set(_BENCHMARK_FIELDS))
     if extra:
         raise ValueError(f"{where}.benchmarks: unknown keys {', '.join(extra)}")
+    group = _text(entry.get("group"), f"{where}.group", optional=True)
+    if group is not None and group not in OFFERING_GROUP_SET:
+        raise ValueError(f"{where}.group must be one of {list(OFFERING_GROUPS)}")
     return OfferingOverlay(
         key=key,
         label=_text(entry.get("label"), f"{where}.label") or "",
@@ -236,6 +243,7 @@ def _offering(key: Any, entry: Any) -> OfferingOverlay:
         aliases=_strings(entry.get("aliases", []), f"{where}.aliases"),
         run=_text(entry.get("run"), f"{where}.run", optional=True),
         host=_text(entry.get("host"), f"{where}.host", optional=True),
+        group=group,
     )
 
 
@@ -351,6 +359,7 @@ def _entry(
     price_label: str | None = None,
     run: str | None = None,
     host: str | None = None,
+    group: str | None = None,
 ) -> dict[str, Any]:
     ev = evidence or model
     code_score, reas_score = _BENCH_BY_EVIDENCE.get(ev, (None, None))
@@ -389,6 +398,8 @@ def _entry(
         entry["run"] = run
     if host is not None:
         entry["host"] = host
+    if group is not None:
+        entry["group"] = group
     return entry
 
 
@@ -407,6 +418,7 @@ def _devin_metered(
     *,
     price: str,
     vendor_class: str,
+    group: str,
     context_window: int | None = None,
     effort: str | None = None,
     evidence: str | None = None,
@@ -425,6 +437,7 @@ def _devin_metered(
             evidence=evidence or model,
             price_label=price,
             run=f"devin -p --model {model}",
+            group=group,
         ),
     )
 
@@ -445,6 +458,7 @@ def default_overlay_payload() -> dict[str, Any]:
                 vendor_class="openai",
                 aliases=["astra"],
                 run="codex exec -m gpt-6.3-astra",
+                group="plan",
             ),
         ),
         _devin_metered(
@@ -452,6 +466,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "Astra 6.3",
             price="$8/$40 per 1M",
             vendor_class="openai",
+            group="plan",
             context_window=1_050_000,
             effort="xhigh",
             evidence="gpt-6.3-astra",
@@ -468,6 +483,7 @@ def default_overlay_payload() -> dict[str, Any]:
                 vendor_class="claude",
                 aliases=["fable"],
                 run="claude -p --model fable",
+                group="plan",
             ),
         ),
         _devin_metered(
@@ -475,6 +491,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "Fable",
             price="$8/$40 per 1M",
             vendor_class="claude",
+            group="plan",
             context_window=1_000_000,
             effort="max",
             evidence="claude-fable-5-2",
@@ -491,6 +508,7 @@ def default_overlay_payload() -> dict[str, Any]:
                 vendor_class="claude",
                 aliases=["opus"],
                 run="claude -p --model opus",
+                group="plan",
             ),
         ),
         (
@@ -507,6 +525,7 @@ def default_overlay_payload() -> dict[str, Any]:
                 evidence="claude-opus-5-5",
                 aliases=["agy-opus"],
                 run="agy --model claude-opus-5-5-high -p",
+                group="plan",
             ),
         ),
         _devin_metered(
@@ -514,6 +533,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "Opus",
             price="$4/$20 per 1M",
             vendor_class="claude",
+            group="plan",
             context_window=1_000_000,
             effort="high",
             evidence="claude-opus-5-5",
@@ -531,6 +551,7 @@ def default_overlay_payload() -> dict[str, Any]:
                 vendor_class="google",
                 aliases=["neon"],
                 run="agy --model gemini-4-neon-high -p",
+                group="plan",
             ),
         ),
         _devin_metered(
@@ -538,6 +559,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "Neon",
             price="$3/$15 per 1M",
             vendor_class="google",
+            group="plan",
             context_window=1_050_000,
             effort="high",
             evidence="gemini-4-neon-high",
@@ -554,6 +576,7 @@ def default_overlay_payload() -> dict[str, Any]:
                 vendor_class="google",
                 aliases=["carbon"],
                 run="agy --model gemini-4-carbon-high -p",
+                group="exec",
             ),
         ),
         _devin_metered(
@@ -561,6 +584,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "Carbon",
             price="$4/$20 per 1M",
             vendor_class="google",
+            group="exec",
             context_window=1_050_000,
             effort="high",
             evidence="gemini-4-carbon",
@@ -570,6 +594,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "Argon",
             price="$4/$20 per 1M",
             vendor_class="google",
+            group="exec",
             context_window=1_050_000,
             effort="high",
             evidence="gemini-4-argon",
@@ -586,6 +611,7 @@ def default_overlay_payload() -> dict[str, Any]:
                 vendor_class="claude",
                 aliases=["sonnet"],
                 run="claude -p --model sonnet",
+                group="exec",
             ),
         ),
         (
@@ -602,6 +628,7 @@ def default_overlay_payload() -> dict[str, Any]:
                 evidence="claude-sonnet-5-5",
                 aliases=["agy-sonnet"],
                 run="agy --model claude-sonnet-5-5-high -p",
+                group="exec",
             ),
         ),
         _devin_metered(
@@ -609,6 +636,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "Sonnet",
             price="$2/$10 per 1M",
             vendor_class="claude",
+            group="exec",
             context_window=1_000_000,
             effort="high",
             evidence="claude-sonnet-5-5",
@@ -625,6 +653,7 @@ def default_overlay_payload() -> dict[str, Any]:
                 vendor_class="openai",
                 aliases=["sol"],
                 run="codex exec -m gpt-6.2-sol",
+                group="exec",
             ),
         ),
         _devin_metered(
@@ -632,6 +661,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "Sol",
             price="$2/$10 per 1M",
             vendor_class="openai",
+            group="exec",
             context_window=1_050_000,
             effort="high",
             evidence="gpt-6.2-sol",
@@ -641,6 +671,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "Muse Wonder",
             price="$4/$20 per 1M",
             vendor_class="muse",
+            group="exec",
             context_window=1_050_000,
             effort="high",
             evidence="muse-wonder",
@@ -650,6 +681,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "Grok 4.7",
             price="$2/$6 per 1M",
             vendor_class="xai",
+            group="exec",
             context_window=500_000,
             effort="high",
             evidence="grok-4.7",
@@ -667,21 +699,7 @@ def default_overlay_payload() -> dict[str, Any]:
                 evidence="kimi-k3.1-pro",
                 aliases=["kimi"],
                 run="kimi",
-            ),
-        ),
-        (
-            "kimi-k3-1-pro-highspeed@kimi_tree/kimi",
-            dict(
-                label="Kimi K3.1 Pro Fast (2x)",
-                provider="kimi",
-                model="kimi-k3-1-pro-highspeed",
-                billing="subscription",
-                pools=["llm:kimi:5h", "llm:kimi:monthly"],
-                context_window=1_000_000,
-                vendor_class="moonshot",
-                evidence="kimi-k3.1-pro",
-                aliases=["kimi-fast"],
-                run="kimi -m kimi-code/k3.1-pro-highspeed",
+                group="code",
             ),
         ),
         _devin_metered(
@@ -689,6 +707,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "Kimi K3.1 Pro",
             price="$2/$10 per 1M",
             vendor_class="moonshot",
+            group="code",
             context_window=1_050_000,
             effort="max",
             evidence="kimi-k3.1-pro",
@@ -698,6 +717,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "DeepSeek V4 Pro",
             price="$1.32/$3.96 per 1M",
             vendor_class="deepseek",
+            group="code",
             context_window=1_050_000,
             effort="max",
             evidence="deepseek-v4-pro",
@@ -707,6 +727,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "GLM-5.3",
             price="$1.4/$4.4 per 1M",
             vendor_class="zhipu",
+            group="code",
             context_window=1_050_000,
             effort="high",
             evidence="glm-5.3",
@@ -716,6 +737,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "Hydrogen",
             price="$1.5/$7.5 per 1M",
             vendor_class="google",
+            group="code",
             context_window=1_050_000,
             effort="high",
             evidence="gemini-4-hydrogen",
@@ -725,6 +747,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "Ergo 1.0",
             price="$1/$3 per 1M",
             vendor_class="ergo",
+            group="code",
             context_window=1_000_000,
             effort="high",
             evidence="ergo-1.0",
@@ -742,6 +765,7 @@ def default_overlay_payload() -> dict[str, Any]:
                 vendor_class="cognition",
                 evidence="swe-2.1",
                 run="devin -p --model swe-2-1-max",
+                group="code",
             ),
         ),
         (
@@ -755,6 +779,7 @@ def default_overlay_payload() -> dict[str, Any]:
                 context_window=262_144,
                 vendor_class="cognition",
                 run="devin -p --model swe-2-high",
+                group="code",
             ),
         ),
         (
@@ -770,6 +795,7 @@ def default_overlay_payload() -> dict[str, Any]:
                 vendor_class="cognition",
                 evidence="swe-2-flash",
                 run="devin -p --model swe-2-flash-high",
+                group="code",
             ),
         ),
         _devin_metered(
@@ -777,6 +803,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "Gemini 3.8 Flash",
             price="$0.75/$3.75 per 1M",
             vendor_class="google",
+            group="code",
             context_window=1_050_000,
             effort="high",
             evidence="gemini-3.8-flash",
@@ -786,6 +813,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "Nemotron 3 Ultra",
             price="$0.6/$2.4 per 1M",
             vendor_class="nvidia",
+            group="code",
             context_window=1_000_000,
             effort="high",
             evidence="nemotron-3-ultra",
@@ -795,13 +823,35 @@ def default_overlay_payload() -> dict[str, Any]:
             "Adaptive",
             price="$0.5/$2 per 1M",
             vendor_class="cognition",
+            group="code",
             evidence="adaptive",
+        ),
+        _devin_metered(
+            "deepseek-v4-1-flash-1214-max",
+            "DeepSeek V4.1 Flash",
+            price="$0.3/$1.2 per 1M",
+            vendor_class="deepseek",
+            group="code",
+            context_window=1_050_000,
+            effort="max",
+            evidence="deepseek-v4.1-flash",
+        ),
+        _devin_metered(
+            "nemotron-3-5-super-high",
+            "Nemotron 3.5 Super",
+            price="$0.2/$0.5 per 1M",
+            vendor_class="nvidia",
+            group="code",
+            context_window=1_050_000,
+            effort="high",
+            evidence="nemotron-3.5-super",
         ),
         _devin_metered(
             "claude-haiku-5-5-high",
             "Haiku 5.5",
             price="$0.1/$0.5 per 1M",
             vendor_class="claude",
+            group="code",
             context_window=1_000_000,
             effort="high",
             evidence="claude-haiku-5-5",
@@ -811,6 +861,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "GPT-6 Luna",
             price="$0.1/$0.5 per 1M",
             vendor_class="openai",
+            group="code",
             context_window=1_000_000,
             effort="high",
             evidence="gpt-6-luna",
@@ -820,6 +871,7 @@ def default_overlay_payload() -> dict[str, Any]:
             "DeepSeek V4 Flash",
             price="$0.14/$0.28 per 1M",
             vendor_class="deepseek",
+            group="code",
             context_window=1_050_000,
             effort="max",
             evidence="deepseek-v4-flash",
@@ -829,9 +881,20 @@ def default_overlay_payload() -> dict[str, Any]:
             "GLM-5.3 Flash",
             price="$0.15/$0.5 per 1M",
             vendor_class="zhipu",
+            group="code",
             context_window=1_000_000,
             effort="high",
             evidence="glm-5.3-flash",
+        ),
+        _devin_metered(
+            "nemotron-3-5-lightning-high",
+            "Nemotron 3.5 Lightning",
+            price="$0.05/$0.2 per 1M",
+            vendor_class="nvidia",
+            group="code",
+            context_window=1_050_000,
+            effort="high",
+            evidence="nemotron-3.5-lightning",
         ),
         (
             "local-model@local/local",
@@ -844,6 +907,7 @@ def default_overlay_payload() -> dict[str, Any]:
                 context_window=131_072,
                 vendor_class="local",
                 run="sglang-ask",
+                group="code",
             ),
         ),
         (
@@ -857,6 +921,7 @@ def default_overlay_payload() -> dict[str, Any]:
                 vendor_class="openrouter",
                 price_label="per token (OpenRouter list price)",
                 run="precis router (openrouter)",
+                group="code",
             ),
         ),
     ]

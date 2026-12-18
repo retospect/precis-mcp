@@ -147,11 +147,28 @@ async def llm_op(request: Request) -> HTMLResponse:
 _POOL_FILTERS = ("owned", "all", *sorted(BILLING_CLASSES))
 
 
-def _pools_report(store: Any, billing: str) -> AvailabilityReport:
+def _pools_report(
+    store: Any,
+    billing: str,
+    *,
+    sort: str = "cleverness",
+    group: str | None = None,
+    exclude_vendor: str | None = None,
+) -> AvailabilityReport:
     """The shared evaluator over the cached ledger and the overlay (me8892398);
     the CLI's ``precis load`` reads the same report."""
     now = datetime.now(UTC)
     serving_by_host = {s.host: s for s in load_serving.read(store, now).rows}
+    groups = (
+        tuple(g.strip() for g in group.split(",") if g.strip())
+        if group and group != "all"
+        else None
+    )
+    excluded = (
+        tuple(v.strip() for v in exclude_vendor.split(",") if v.strip())
+        if exclude_vendor
+        else None
+    )
     return evaluate_availability(
         read_overlay(store),
         list_pools(store),
@@ -159,15 +176,37 @@ def _pools_report(store: Any, billing: str) -> AvailabilityReport:
         billing=None if billing in ("owned", "all") else (billing,),
         include_all=billing == "all",
         serving=serving_by_host,
+        groups=groups,
+        exclude_vendors=excluded,
+        sort=sort,
     )
 
 
 @pages.get("/pools", response_class=HTMLResponse)
-async def llm_pools(request: Request, billing: str = "owned") -> HTMLResponse:
+async def llm_pools(
+    request: Request,
+    billing: str = "owned",
+    sort: str = "cleverness",
+    group: str = "all",
+    exclude_vendor: str = "",
+) -> HTMLResponse:
     """Model availability from the cached ledger, without refreshing or spending."""
     if billing not in _POOL_FILTERS:
         billing = "owned"
-    report = await asyncio.to_thread(_pools_report, get_store(request), billing)
+    if sort not in availability.SORT_MODES:
+        sort = "cleverness"
+    if group != "all" and not all(
+        g.strip() in ("plan", "exec", "code") for g in group.split(",") if g.strip()
+    ):
+        group = "all"
+    report = await asyncio.to_thread(
+        _pools_report,
+        get_store(request),
+        billing,
+        sort=sort,
+        group=group,
+        exclude_vendor=exclude_vendor or None,
+    )
     return templates.TemplateResponse(
         request,
         "llm/pools.html.j2",
@@ -175,6 +214,9 @@ async def llm_pools(request: Request, billing: str = "owned") -> HTMLResponse:
             "active_tab": "llm",
             "report": report,
             "billing": billing,
+            "sort": sort,
+            "group": group,
+            "exclude_vendor": exclude_vendor,
             "fmt": availability,
         },
     )
