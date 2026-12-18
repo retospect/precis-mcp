@@ -1,11 +1,14 @@
-"""``precis load`` — vendor quota windows, local inference and host load in one view.
+"""``precis load`` — model availability, local inference and host load in one view.
 
-Spec me692970. One line per quota window (name, % used, % expected, hours
-to reset), then LOCAL INFERENCE and HOSTS. Works without a database: file
-and CLI probes still print and database-backed lines say so. ``--json``
-prints the same data. ``--record`` (off by default) passes each reading
-that has a number and an existing pool row to ``record_pool_report``; it is
-the only write and it never creates a pool row. See :mod:`precis.load`.
+Specs me692970 and me8892398. By default it reads only the cached pool
+ledger and the ``config:model-availability`` overlay (no vendor CLI runs)
+and prints the offerings in cleverness order: credits left, window left,
+urgency, next reset, admission and advice, the binding pool and its
+freshness; then LOCAL INFERENCE and HOSTS. A missing or broken overlay
+prints a banner and the raw pools. ``--live`` runs the local probes and
+folds their readings in; ``--record`` also writes each numbered reading
+into its existing pool row (the only write; never creates a row). Works
+without a database. ``--json`` prints the same data. See :mod:`precis.load`.
 """
 
 from __future__ import annotations
@@ -20,18 +23,45 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         "load",
         help="One view: vendor quota windows, local inference and host load.",
         description=(
-            "Print quota remaining against time to reset for Claude, Codex, "
-            "agy, Kimi and Devin, then local inference and host load. "
-            "Probes fail closed: a window with no figure prints "
-            "'unknown (<reason>)'. Runs without a database."
+            "Print each model offering in cleverness order with credits left, "
+            "window left, urgency, next reset and admission, from the cached "
+            "pool ledger, then local inference and host load. Owned billing "
+            "(subscription, local, free) by default. Runs without a database."
         ),
     )
-    p.add_argument("--json", action="store_true", help="Print the same data as JSON.")
+    fmt = p.add_mutually_exclusive_group()
+    fmt.add_argument("--json", action="store_true", help="Print the same data as JSON.")
+    fmt.add_argument(
+        "--toon",
+        action="store_true",
+        help="Print two compact TOON tables (availability and hosts).",
+    )
+    p.add_argument(
+        "--all",
+        action="store_true",
+        dest="include_all",
+        help="Include metered offerings too.",
+    )
+    p.add_argument(
+        "--billing",
+        action="append",
+        default=None,
+        metavar="CLASS[,CLASS]",
+        help="Show only these billing classes (subscription, local, free, "
+        "metered); repeatable or comma-separated.",
+    )
+    p.add_argument(
+        "--live",
+        action="store_true",
+        help="Run the local probes now and fold their readings into the view "
+        "(nothing is written).",
+    )
     p.add_argument(
         "--record",
         action="store_true",
-        help="Write each numbered reading into its existing llm: pool row "
-        "(the only write; needs a database; never creates a pool).",
+        help="Run the local probes and write each numbered reading into its "
+        "existing llm: pool row (the only write; needs a database; never "
+        "creates a pool).",
     )
     p.add_argument("--database-url", default=None, help="Override PRECIS_DATABASE_URL.")
 
@@ -58,18 +88,38 @@ def _open_store(database_url: str | None) -> Any | None:
         return None
 
 
+def _billing(values: list[str] | None) -> list[str] | None:
+    if not values:
+        return None
+    return [part.strip() for v in values for part in v.split(",") if part.strip()]
+
+
 def run(args: argparse.Namespace) -> None:
     from precis.load import view
+    from precis.load.availability import billing_filter
 
+    billing = _billing(args.billing)
+    include_all = bool(args.include_all)
+    try:
+        billing_filter(billing, include_all=include_all)
+    except ValueError as exc:
+        print(f"precis load: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
+    live = args.live or args.record
     store = _open_store(args.database_url)
     try:
-        data = view.collect(store)
+        data = view.collect(store, live=live, billing=billing, include_all=include_all)
         if args.record and store is not None:
             data = view.record(store, data)
     finally:
         if store is not None:
             store.close()
-    print(view.to_json(data) if args.json else view.render(data))
+    if args.json:
+        print(view.to_json(data))
+    elif getattr(args, "toon", False):
+        print(view.to_toon(data))
+    else:
+        print(view.render(data))
     if args.record and store is None:
         print("--record: no database, nothing recorded", file=sys.stderr)
         raise SystemExit(1)

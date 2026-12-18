@@ -57,45 +57,18 @@ def _light(store: Store) -> None:
 
 
 @pytest.mark.usefixtures("restore_pools")
-def test_codex_weekly_newest_valid_host(store: Store) -> None:
+def test_fleet_codex_reports_never_reach_the_ledger(store: Store) -> None:
+    """Codex windows come from the per-host quota_probe job; a fleet host
+    report (no measurement time, no reset, any window >= 10000 minutes read
+    as weekly) is not a pool signal."""
     _light(store)
-    _host(
-        store,
-        "build-a.example.com",
-        "2026-11-06T10:00:00Z",
-        {"codex": {"secondary": {"window_minutes": 10080, "used_percent": 12}}},
-    )
+    before = list_pools(store)
     _host(
         store,
         "build-b.example.com",
         "2026-11-06T11:00:00Z",
-        {
-            "codex": {
-                "primary": {"window_minutes": 300, "used_percent": 99},
-                "secondary": {"window_minutes": 10080, "used_percent": 37},
-            }
-        },
+        {"codex": {"secondary": {"window_minutes": 43200, "used_percent": 37}}},
     )
-    _host(store, "idle.example.com", "2026-11-06T12:00:00Z", {})
-    result = run_pool_refresh_pass(store)
-    assert (result.claimed, result.ok, result.failed) == (1, 1, 0)
-    pools = {pool.provider: pool for pool in list_pools(store)}
-    weekly = pools["llm:codex:weekly"]
-    assert weekly.used_reported == 37
-    assert weekly.remaining_reported == 63
-    assert weekly.limit_reported == 100
-    assert weekly.source == "provider"
-    assert weekly.reported_at == datetime(2026, 11, 6, 11, tzinfo=UTC)
-    assert weekly.resets_at is None
-    run_pool_refresh_pass(store)
-    assert list_pools(store) == list(pools.values())
-
-
-@pytest.mark.usefixtures("restore_pools")
-def test_empty_quota_leaves_pool_alone(store: Store) -> None:
-    _light(store)
-    before = list_pools(store)
-    _host(store, "idle.example.com", "2026-11-06T12:00:00Z", {})
     result = run_pool_refresh_pass(store)
     assert (result.claimed, result.ok, result.failed) == (0, 0, 0)
     assert list_pools(store) == before

@@ -1,37 +1,43 @@
-"""Allowance display shares the live pacing rules (gr623034)."""
+"""``GET /llm/pools`` renders the shared availability evaluator (me8892398)."""
 
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
-from precis.store import Store
+from precis.load import view
+from precis.load.overlay import DisplayOverlay, OfferingOverlay, empty_overlay
 from precis.utils.llm.accounts import Pool
-from precis_web.routes import _llm_pools
+from precis_web.routes import llm as llm_routes
 
-NOW = datetime(2026, 11, 17, tzinfo=UTC)
+WEEK = 604_800
 
 
-def _pool(**changes: Any) -> Pool:
+def _pool(key: str, now: datetime, **changes: Any) -> Pool:
     return replace(
         Pool(
-            provider="llm:claude:weekly",
+            provider=key,
             capacity=100,
             refill_per_sec=0,
             tokens=0,
             daily_cap=None,
             cls=None,
-            unit="credit",
+            unit="percent",
             limit_reported=100,
-            used_reported=40,
+            used_reported=20,
             remaining_reported=None,
-            reported_at=NOW,
+            reported_at=now - timedelta(minutes=5),
             source="provider",
             confidence=None,
-            reset_rule="rolling:604800",
-            resets_at=NOW + timedelta(days=1),
+            reset_rule=f"rolling:{WEEK}",
+            resets_at=now + timedelta(seconds=WEEK * 0.3),
             expires_at=None,
             parked_until=None,
             stale=False,
@@ -40,46 +46,119 @@ def _pool(**changes: Any) -> Pool:
     )
 
 
-def test_view_model_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    pools = [
-        _pool(),
-        _pool(provider="llm:kimi:promo", limit_reported=None, reset_rule=None),
+def _offering(key: str, rank: int, billing: str, pools: tuple[str, ...]) -> Any:
+    model = key.split("@", 1)[0]
+    return OfferingOverlay(
+        key=key,
+        label=f"Label {model}",
+        provider="p",
+        model=model,
+        effort=None,
+        cleverness_rank=rank,
+        billing=billing,
+        pools=pools,
+        price_label="per token" if billing == "metered" else None,
+    )
+
+
+OVERLAY = DisplayOverlay(
+    1,
+    (
+        _offering("beta@a/x", 2, "subscription", ("llm:x:7d",)),
+        _offering("alpha@a/y", 1, "subscription", ("llm:y:5h",)),
+        _offering("meter@a/z", 3, "metered", ()),
+        _offering("home@local/local", 4, "local", ()),
+    ),
+    "test",
+)
+
+
+def _pools(now: datetime) -> list[Pool]:
+    return [
+        _pool("llm:x:7d", now),
         _pool(
-            provider="llm:claude:short",
-            parked_until=NOW + timedelta(hours=2),
-            stale=True,
+            "llm:y:5h",
+            now,
+            used_reported=90,
+            reset_rule="rolling:18000",
+            resets_at=now + timedelta(seconds=18_000 * 0.9),
         ),
     ]
-    monkeypatch.setattr(_llm_pools, "list_pools", lambda store: pools)
-    rows = _llm_pools.llm_pools_view(cast(Store, object()), NOW)
-    assert [row["account"] for row in rows] == ["claude", "claude", "kimi"]
-    parked, weekly, unknown = rows
-    assert weekly["credit_left_pct"] == pytest.approx(60)
-    assert weekly["window_left_pct"] == pytest.approx(100 / 7)
-    assert weekly["relative"] == "resets in 1d 0h 0m"
-    assert weekly["pacing_state"] == "behind"
-    assert unknown["credit_left_pct"] is None
-    assert unknown["window_left_pct"] is None
-    assert unknown["pacing_state"] == "unknown"
-    assert parked["pacing_state"] == "exhausted"
-    assert parked["retry_at"] == "2026-11-17 02:00Z"
-    assert parked["stale"] is True
 
 
-def test_pools_page_renders(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    reset = datetime.now(UTC) + timedelta(days=1)
+@pytest.fixture
+def ledger(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    state: dict[str, Any] = {"overlay": OVERLAY, "pools": _pools}
+    monkeypatch.setattr(llm_routes, "read_overlay", lambda store: state["overlay"])
     monkeypatch.setattr(
-        _llm_pools, "list_pools", lambda store: [_pool(resets_at=reset)]
+        llm_routes, "list_pools", lambda store: state["pools"](datetime.now(UTC))
     )
-    response = client.get("/llm/pools")
-    assert response.status_code == 200
-    assert "claude" in response.text
-    assert "60%" in response.text
-    assert "behind" in response.text
-    assert reset.strftime("%Y-%m-%d %H:%MZ") in response.text
-    monkeypatch.setattr(_llm_pools, "list_pools", lambda store: [])
-    response = client.get("/llm/pools")
-    assert response.status_code == 200
-    assert "no pools" in response.text.lower()
+    return state
+
+
+def _labels(html: str) -> list[str]:
+    return re.findall(r'data-offering="([^"]+)"', html)
+
+
+def test_the_old_view_model_is_gone() -> None:
+    assert importlib.util.find_spec("precis_web.routes._llm_pools") is None
+
+
+def test_owned_rows_in_cleverness_order(client: TestClient, ledger: Any) -> None:
+    html = client.get("/llm/pools").text
+    assert _labels(html) == ["alpha@a/y", "beta@a/x", "home@local/local"]
+    assert "+0.91" in html and "use quickly" in html
+    assert "-0.70" in html and "use sparingly" in html
+    assert "[llm:x:7d]" in html and "fresh, 5m ago" in html
+    assert "<strong>local</strong>" in html
+    assert 'href="/llm/pools?billing=all"' in html
+
+
+@pytest.mark.parametrize(
+    ("billing", "keys"),
+    [
+        ("all", ["alpha@a/y", "beta@a/x", "meter@a/z", "home@local/local"]),
+        ("metered", ["meter@a/z"]),
+        ("local", ["home@local/local"]),
+        ("bogus", ["alpha@a/y", "beta@a/x", "home@local/local"]),
+    ],
+)
+def test_billing_filter(
+    client: TestClient, ledger: Any, billing: str, keys: list[str]
+) -> None:
+    html = client.get(f"/llm/pools?billing={billing}").text
+    assert _labels(html) == keys
+
+
+def test_a_broken_overlay_shows_the_banner_and_raw_pools(
+    client: TestClient, ledger: Any
+) -> None:
+    ledger["overlay"] = empty_overlay(
+        "config", "overlay missing (config:model-availability)"
+    )
+    html = client.get("/llm/pools").text
+    assert 'role="alert"' in html and "overlay missing" in html
+    assert "llm:x:7d" in html and "llm:y:5h" in html and "+0.91" in html
+    assert _labels(html) == []
+    ledger["pools"] = lambda now: []
+    assert "No pools recorded." in client.get("/llm/pools").text
+
+
+def test_web_and_cli_json_read_the_same_report(
+    client: TestClient, ledger: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    monkeypatch.setattr(view, "_overlay", lambda store: OVERLAY)
+    monkeypatch.setattr(
+        view,
+        "_pools",
+        lambda store: view.PoolBook({p.provider: p for p in _pools(now)}),
+    )
+    data = json.loads(view.to_json(view.collect(None, now=now, include_all=True)))
+    rows = data["availability"]["rows"]
+    html = client.get("/llm/pools?billing=all").text
+    assert _labels(html) == [r["key"] for r in rows]
+    for row in rows:
+        if row["binding_urgency"] is not None:
+            assert f"{row['binding_urgency']:+.2f}" in html
+        assert row["admission"] in html

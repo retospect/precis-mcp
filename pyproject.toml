@@ -958,6 +958,32 @@ forbidden_modules = [
 # carved subset's own outbound edges stay inside the wheel's graph too.
 
 [[tool.importlinter.contracts]]
+name = "the quota probe core is DB-free (me8892397)"
+type = "forbidden"
+source_modules = [
+    "precis.load.readings",
+    "precis.load.agy",
+    "precis.load.codex",
+    "precis.load.pools",
+    "precis.load.collect",
+    "precis.load.manifest",
+    "precis.load.overlay",
+]
+forbidden_modules = ["precis.store", "psycopg", "precis_web", "precis.utils.llm"]
+# The per-host quota_probe job runs these on worker hosts; a later standalone
+# worker takes them over unchanged. tests/test_quota_probe_job.py also checks
+# the runtime import set in a fresh interpreter.
+
+[[tool.importlinter.contracts]]
+name = "the availability evaluator never reaches for the database (me8892398)"
+type = "forbidden"
+source_modules = ["precis.load.availability"]
+forbidden_modules = ["precis.store", "psycopg", "precis_web", "precis.load.overlay_store"]
+# Direct imports only: it takes Pool, pacing and the reset-rule grammar from
+# precis.utils.llm.accounts, whose module also holds the ledger reads.
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
 name = "slack bridge shares asa_bot runtime but never the web app"
 type = "forbidden"
 source_modules = ["asa_slack"]
@@ -1418,6 +1444,10 @@ module = [
     "ansible.*",
     "anki",
     "anki.*",
+    # mcp-dispatch-jobs is not a dependency yet: only the declaration
+    # manifest precis.load.manifest imports it (tests importorskip it).
+    "mcp_dispatch_jobs",
+    "mcp_dispatch_jobs.*",
     "autocatpath",
     "autocatpath.*",
     # the pcb and se kinds ship as their own packages: tests that need them

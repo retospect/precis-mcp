@@ -1729,7 +1729,7 @@ SERVICES: tuple[ServiceSpec, ...] = (
         label="Pool refresh",
         category="health",
         kind=ServiceKind.PASS,
-        one_line="10-minute model-free Codex fleet usage and Devin pause refresh; "
+        one_line="10-minute model-free Devin pause refresh; "
         "dark until service_config lights it.",
         doc_skill="precis-llm-ops-help",
     ),

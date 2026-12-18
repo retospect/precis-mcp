@@ -165,8 +165,17 @@ def copied(
     return content_db
 
 
-def _args(*, json: bool = False, record: bool = False) -> argparse.Namespace:
-    return argparse.Namespace(json=json, record=record, database_url=None)
+def _args(
+    *, json: bool = False, record: bool = False, live: bool = False
+) -> argparse.Namespace:
+    return argparse.Namespace(
+        json=json,
+        record=record,
+        live=live,
+        include_all=False,
+        billing=None,
+        database_url=None,
+    )
 
 
 def test_load_prints_every_source_and_writes_nothing(
@@ -176,12 +185,22 @@ def test_load_prints_every_source_and_writes_nothing(
     load_cli.run(_args())
     out = capsys.readouterr().out
     assert _writes(copied) == before
-    assert "claude  5h" in out and "expected 100%" in out
-    assert "codex   week" in out and "used  12%" in out
-    assert "unknown (agy binary not found)" in out
-    assert "unknown (plan figure only in the Kimi TUI /usage (me848843))" in out
+    # Default: the cached ledger only, no probe runs. No overlay is seeded
+    # in this database, so the raw pools print under the banner.
+    assert "MODEL AVAILABILITY" in out and "LIVE PROBES" not in out
+    assert "showing raw pools" in out and "llm:codex:weekly" in out
     assert "gpu1" in out and "running   4" in out
     assert "mac1" in out and "slices   3" in out
+    load_cli.run(_args(live=True))
+    out = capsys.readouterr().out
+    assert _writes(copied) == before
+    probes = out.split("LIVE PROBES")[1]
+    assert "claude  5h" in probes and "left  60%" in probes
+    assert "codex   week" in probes and "left  88%" in probes
+    assert "unknown (agy-not-found)" in probes
+    assert "unknown (plan figure only in the Kimi TUI /usage (me848843))" in probes
+    raw = next(x for x in out.splitlines() if x.startswith("llm:codex:weekly"))
+    assert " 88% " in raw and "fresh" in raw
     assert "RECORDED" not in out
 
 

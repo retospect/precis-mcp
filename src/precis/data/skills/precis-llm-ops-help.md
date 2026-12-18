@@ -110,6 +110,14 @@ background calls (`subscription_cap`).
 resets. Neither has a known limit and both are estimates, not
 provider-reported balances, so both read `pacing=unknown` by design.
 
+`llm:codex:5h`, `llm:codex:weekly` and the four Antigravity pools
+(`llm:agy:geminiweekly`, `llm:agy:gemini5h`, `llm:agy:3pweekly`,
+`llm:agy:3p5h`) are filled by the per-host `quota_probe` job: it reads that
+host's newest Codex rollout and `agy usage --json`, and writes only while
+the owner's `quota_probe:grants` setting names that host, the job's
+principal and its accounts. The agy pools are observation-only: no account
+draws from them yet, so they never pause a lane.
+
 ## What would the router choose for a task kind? /preview
 
 `get {"path": "llm/get", "id": "/preview", "task_kind": "claim.verify"}`

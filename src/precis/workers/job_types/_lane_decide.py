@@ -42,10 +42,20 @@ the decision's free-before-paid capacity order mirrors
 resolved model anchor the ``legacy_model``/``legacy_adapter`` tie-break
 — a dead-even shadow pick lands on the lane the chain ran, so ``agree``
 measures real disagreement.
+
+Availability (me8892398, Slice 4): the ledger also carries the raw
+``llm:`` pool rows and the display overlay, so each offering's pool keys
+resolve per offering (:func:`~precis.utils.llm.decide.resolve_pool_keys`
+— AGY Gemini and AGY Claude draw on their own buckets), the request's
+vendor exclusion reads the actual model vendor, and fresh quota urgency
+breaks ties among equally admitted lanes. The stamp records the chosen
+offering's binding window under ``availability``; the live pick is
+untouched.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -55,6 +65,7 @@ from precis.plans import lanes as _lanes
 from precis.workers.job_types._slice_adapters import ADAPTERS
 
 if TYPE_CHECKING:
+    from precis.load.overlay import DisplayOverlay
     from precis.plans.lanes import Lane, Rung
     from precis.utils.llm import decide
 
@@ -71,6 +82,7 @@ def offerings_for(
     accts: Mapping[str, Any],
     *,
     pin: str | None = None,
+    overlay: DisplayOverlay | None = None,
 ) -> tuple[decide.Offering, ...]:
     """The ``decide()`` view of a lane table.
 
@@ -81,7 +93,9 @@ def offerings_for(
     Disabled lanes stay in the table (enabled=False) so the rejection
     list records them; parked/at-cap/backed-off state rides the pool,
     not the flag — the pick treats those as temporary holds, not the
-    human switch.
+    human switch. ``overlay`` resolves each offering's ``llm:`` pools
+    (:func:`~precis.utils.llm.decide.resolve_pool_keys`); the synthetic
+    cap pool always stays.
     """
     from precis.utils.llm import decide
 
@@ -106,23 +120,38 @@ def offerings_for(
         if pin and pin not in models and lane.accepts_model(pin):
             models = (*models, pin)
         for model in models:
-            out.append(
-                decide.Offering(
-                    decide.offering_key(model, lane.adapter, lane.name),
-                    model,
-                    provider=lane.vendor,
-                    account=lane.name,
-                    adapter=lane.adapter,
-                    billing=lane.cost_class,
-                    capacity_class=lane.cost_class,
-                    locality="cloud",
-                    pool_keys=pool_keys,
-                    lane=lane.name,
-                    capability=capability,
-                    enabled=lane.enabled,
-                )
+            offering = decide.Offering(
+                decide.offering_key(model, lane.adapter, lane.name),
+                model,
+                provider=lane.vendor,
+                account=lane.name,
+                adapter=lane.adapter,
+                billing=lane.cost_class,
+                capacity_class=lane.cost_class,
+                locality="cloud",
+                pool_keys=pool_keys,
+                lane=lane.name,
+                capability=capability,
+                enabled=lane.enabled,
             )
+            resolved = decide.resolve_pool_keys(offering, overlay)
+            if resolved != pool_keys:
+                offering = dataclasses.replace(offering, pool_keys=resolved)
+            out.append(offering)
     return tuple(out)
+
+
+def _overlay(store: Any) -> DisplayOverlay | None:
+    """The display overlay, ``None`` when missing, invalid or unreadable —
+    the shadow then reads each lane account's own pools."""
+    try:
+        from precis.load.overlay_store import read_overlay
+
+        overlay = read_overlay(store)
+    except Exception:
+        log.debug("lane_decide: overlay read failed", exc_info=True)
+        return None
+    return None if overlay.error else overlay
 
 
 def _legacy_ladder(
@@ -212,11 +241,11 @@ def shadow_stamp(
         except Exception:
             accts = {}
         try:
-            pools = {
-                p.provider: accounts.pacing(p, now) for p in accounts.list_pools(store)
-            }
+            raw_pools = {p.provider: p for p in accounts.list_pools(store)}
+            pools = {k: accounts.pacing(p, now) for k, p in raw_pools.items()}
         except Exception:
-            pools = {}
+            raw_pools, pools = {}, {}
+        overlay = _overlay(store)
         if counts is None:
             try:
                 counts = _lanes.live_lane_counts(store)
@@ -241,7 +270,7 @@ def shadow_stamp(
         picked_lane, picked_model = picked
         lane_by_name = {lane.name: lane for lane in table}
         executed = lane_by_name.get(picked_lane)
-        offerings = offerings_for(table, accts, pin=model_pin)
+        offerings = offerings_for(table, accts, pin=model_pin, overlay=overlay)
         ledger = decide.Ledger(
             offerings,
             accts,
@@ -250,6 +279,8 @@ def shadow_stamp(
             now,
             legacy_adapter=executed.adapter if executed is not None else None,
             legacy_model=picked_model,
+            raw_pools=raw_pools,
+            overlay=overlay,
         )
         req = decide.SliceRequest(
             task_class,

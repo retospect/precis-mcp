@@ -18,6 +18,8 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from precis.budget.work_class import resolve as resolve_work_class
+from precis.load import availability
+from precis.load.overlay import DisplayOverlay, OfferingOverlay
 
 # ``router`` stays a module reference (call-time ``resolve_model`` lookup):
 # ``decide`` is first imported inside a ``route()`` call, so a from-import
@@ -31,7 +33,7 @@ from precis.utils.llm import (
     recipes,
     router,
 )
-from precis.utils.llm.accounts import Pacing
+from precis.utils.llm.accounts import Pacing, Pool
 from precis.utils.llm.policy import Requirement
 from precis.utils.llm.router import LlmRequest, Rung, Tier, Transport
 
@@ -142,6 +144,16 @@ class Ledger:
     #: sorts after the next rung *before* the call, not after a refusal
     #: (gr576274).
     rates: Mapping[tuple[str, str | None], float] = field(default_factory=dict)
+    #: ``pool key -> Pool`` — the raw ``external_rate_limits`` rows behind
+    #: :attr:`pools` (reset rule, source, ``reported_at``, ``stale`` kept),
+    #: so :func:`precis.load.availability.evaluate_pools` can judge
+    #: freshness and urgency (me8892398). Empty = no urgency: ranking is
+    #: what it was before the availability evaluator existed.
+    raw_pools: Mapping[str, Pool] = field(default_factory=dict)
+    #: The display overlay (``config:model-availability``): per-offering
+    #: pool wiring (:func:`resolve_pool_keys`) and the actual model vendor
+    #: (:func:`actual_vendor`). ``None`` when missing or failed closed.
+    overlay: DisplayOverlay | None = None
 
 
 @dataclass(frozen=True)
@@ -151,6 +163,9 @@ class Ranked:
     capacity_class: str
     pool_state: str
     reason: str
+    #: The binding pool window's availability telemetry
+    #: (:func:`availability_telemetry`); ``None`` without raw pools.
+    availability: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -314,10 +329,23 @@ class Decision:
                 "capacity_class": r.capacity_class,
                 "pool_state": r.pool_state,
                 "reason": r.reason,
+                **({"availability": r.availability} if r.availability else {}),
             }
             for r in self.ranked[:5]
         ]
         result["rejected"] = [asdict(r) for r in self.rejected[:10]]
+        chosen = next(
+            (
+                r.availability
+                for r in self.ranked
+                if self.chosen is not None
+                and r.offering.key == self.chosen.key
+                and r.availability
+            ),
+            None,
+        )
+        if chosen is not None:
+            result["availability"] = chosen
         return dict(_json(result))
 
 
@@ -341,12 +369,137 @@ def requirement_for(req: LlmRequest) -> Requirement:
     )
 
 
+def overlay_entry(
+    o: Offering, overlay: DisplayOverlay | None
+) -> OfferingOverlay | None:
+    """The overlay row for ``o``: its exact offering key, else the one row
+    naming the same model on the same account (a catalog key may carry a
+    variant the overlay leaves out, or the reverse)."""
+    if overlay is None or overlay.error:
+        return None
+    for entry in overlay.offerings:
+        if entry.key == o.key:
+            return entry
+    account = o.account or "none"
+    same = [
+        e
+        for e in overlay.offerings
+        if e.model == o.model
+        and o.model
+        and e.key.split("@", 1)[1].split("/")[1:2] == [account]
+    ]
+    return same[0] if len(same) == 1 else None
+
+
+def resolve_pool_keys(o: Offering, overlay: DisplayOverlay | None) -> tuple[str, ...]:
+    """The pool keys ``o`` draws on.
+
+    An overlay row naming pools wins for the ``llm:`` keys — an AGY
+    account's Gemini models draw on ``llm:agy:gemini5h``/``geminiweekly``
+    and its Claude models on ``llm:agy:3p5h``/``3pweekly``, never on the
+    whole account's four buckets. Synthetic non-``llm:`` keys the caller
+    attached (``lane:<name>:cap``) always stay. No row: ``o.pool_keys``.
+    Idempotent, so a caller may resolve before handing offerings over."""
+    entry = overlay_entry(o, overlay)
+    if entry is None or not entry.pools:
+        return o.pool_keys
+    synthetic = tuple(k for k in o.pool_keys if not k.startswith("llm:"))
+    return tuple(entry.pools) + synthetic
+
+
+#: Vendor names as the lane table and the overlay's ``vendor_class`` spell
+#: them, folded to one actual-vendor name (me8891702).
+_VENDOR_ALIASES = {"claude": "anthropic", "gemini": "google"}
+#: Model-name prefixes that name the actual vendor whatever program runs it.
+_MODEL_VENDORS = (
+    ("claude-", "anthropic"),
+    ("gemini-", "google"),
+    ("gpt-", "openai"),
+)
+
+
+def _canon_vendor(name: str) -> str:
+    name = name.strip().lower()
+    return _VENDOR_ALIASES.get(name, name)
+
+
+def actual_vendor(o: Offering, overlay: DisplayOverlay | None = None) -> str:
+    """The model vendor behind ``o``, independent of the program that
+    invokes it (me8891702): an AGY lane running Claude is ``anthropic``.
+    The overlay's ``vendor_class`` wins, then the model-name prefix, then
+    the lane/offering ``provider``."""
+    entry = overlay_entry(o, overlay)
+    if entry is not None and entry.vendor_class:
+        return _canon_vendor(entry.vendor_class)
+    model = o.model.lower()
+    for prefix, vendor in _MODEL_VENDORS:
+        if model.startswith(prefix):
+            return vendor
+    return _canon_vendor(o.provider)
+
+
+def _availability(o: Offering, ledger: Ledger) -> availability.PoolsAvailability | None:
+    """The offering's ``llm:`` windows judged by the shared evaluator;
+    ``None`` without raw pools for them (or on a malformed row — the
+    pacing gate still holds)."""
+    if not ledger.raw_pools:
+        return None
+    keys = [k for k in resolve_pool_keys(o, ledger.overlay) if k.startswith("llm:")]
+    if not any(k in ledger.raw_pools for k in keys):
+        return None
+    try:
+        return availability.evaluate_pools(keys, ledger.raw_pools, ledger.now)
+    except Exception:
+        log.debug("decide: availability of %s unreadable", o.key, exc_info=True)
+        return None
+
+
+def availability_telemetry(
+    bound: availability.PoolsAvailability | None,
+) -> dict[str, Any] | None:
+    """The binding window's telemetry an explanation carries."""
+    if bound is None:
+        return None
+    b = bound.binding
+    return {
+        "admission": bound.admission,
+        "advice": bound.advice,
+        "binding_pool": b.pool_key if b else None,
+        "binding_urgency": round(b.urgency, 4)
+        if b is not None and b.urgency is not None
+        else None,
+        "binding_freshness": b.freshness if b else "unknown",
+        "binding_credits_pct": b.credits_remaining_pct if b else None,
+        "binding_time_pct": b.time_remaining_pct if b else None,
+        "missing_pools": list(bound.missing),
+    }
+
+
+def _urgency(bound: availability.PoolsAvailability | None) -> float:
+    """The rank tie-break: the binding window's urgency when the offering
+    is open and that window fresh, else ``0.0`` — a stale, idle, reset or
+    unknown figure never outranks a fresh "use quickly" one."""
+    if bound is None or bound.admission != "open" or bound.binding is None:
+        return 0.0
+    b = bound.binding
+    if b.freshness != "fresh" or b.urgency is None or (bound.missing and b.urgency > 0):
+        return 0.0
+    return b.urgency
+
+
+_STATE_ORDER = {"unknown": 0, "behind": 1, "on-pace": 2, "ahead": 3, "exhausted": 4}
+
+
 def _pool_state(o: Offering, ledger: Ledger) -> tuple[str, float]:
-    pools = [ledger.pools[k] for k in o.pool_keys if k in ledger.pools]
-    order = {"unknown": 0, "behind": 1, "on-pace": 2, "ahead": 3, "exhausted": 4}
-    state = max(
-        (p.state for p in pools), key=lambda s: order.get(s, 0), default="unknown"
-    )
+    keys = resolve_pool_keys(o, ledger.overlay)
+    pools = [ledger.pools[k] for k in keys if k in ledger.pools]
+    states = [p.state for p in pools]
+    bound = _availability(o, ledger)
+    if bound is not None and bound.admission != "open":
+        # The evaluator's gate reads the same pacing; it adds the nested
+        # window rule (a short window dry inside a longer one: throttled).
+        states.append("ahead" if bound.admission == "held-bg" else "exhausted")
+    state = max(states, key=lambda s: _STATE_ORDER.get(s, 0), default="unknown")
     deficit = min(
         (1 - p.fraction for p in pools if p.fraction is not None), default=0.0
     )
@@ -373,8 +526,12 @@ def _rejection(
         excluded = req.exclude_vendor
         if isinstance(excluded, str):
             excluded = (excluded,) if excluded else ()
-        if excluded and o.provider in excluded:
-            return "capability", f"vendor {o.provider} excluded by request"
+        # The actual model vendor, not the program (me8891702): excluding
+        # ``anthropic`` drops Claude on claude-sub and on AGY alike.
+        vendor = actual_vendor(o, ledger.overlay)
+        hit = next((v for v in excluded or () if _canon_vendor(v) == vendor), None)
+        if hit is not None:
+            return "capability", f"vendor {hit} excluded by request"
         kind = req.task_kind or ""
         if kind and not (
             o.capability.get("task:*") or o.capability.get(f"task:{kind}")
@@ -443,6 +600,9 @@ def _rejection(
         return "availability", f"account lane parked ({parked})"
     state, _ = _pool_state(o, ledger)
     if state == "exhausted":
+        bound = _availability(o, ledger)
+        if bound is not None and bound.admission == "throttled" and bound.binding:
+            return "availability", f"pool throttled ({bound.binding.pool_key})"
         return "availability", "pool exhausted"
     if (
         state == "ahead"
@@ -492,6 +652,7 @@ def decide(
         state, _ = _pool_state(o, ledger)
         sick = _unhealthy_calls(o, ledger)
         overload = _local_overload(o, ledger, kind)
+        bound = _availability(o, ledger)
         ranked.append(
             Ranked(
                 o,
@@ -499,12 +660,14 @@ def decide(
                 o.capacity_class,
                 state,
                 f"{band}; {o.billing}; {state}"
+                + (f"; {bound.advice}" if bound is not None and bound.advice else "")
                 + (
                     f"; unhealthy: 0 of {sick} calls ok in {HEALTH_WINDOW_MIN} min"
                     if sick
                     else ""
                 )
                 + (f"; {overload}" if overload else ""),
+                availability_telemetry(bound),
             )
         )
     if any(r.band in {"strong", "adequate"} for r in ranked):
@@ -517,7 +680,7 @@ def decide(
                 )
         ranked = [r for r in ranked if r.band != "marginal"]
 
-    def rank(r: Ranked) -> tuple[int, int, int, float, float, int, str]:
+    def rank(r: Ranked) -> tuple[int, int, int, float, float, float, int, str]:
         o = r.offering
         state, deficit = _pool_state(o, ledger)
         capacity = (
@@ -552,6 +715,9 @@ def decide(
             else 0,
             {"strong": 0, "adequate": 1, "unknown": 2, "marginal": 3}[r.band],
             capacity,
+            # Urgency only breaks ties inside one band and capacity class,
+            # after every gate (me8892398): higher fresh urgency first.
+            -_urgency(_availability(o, ledger)),
             -deficit if capacity in {0, 2} else 0,
             o.price_in if o.price_in is not None else math.inf,
             legacy_match,
@@ -817,6 +983,7 @@ _ledger_cache: dict[
         dict[tuple[str, str, str], tuple[int, int]],
         dict[str, tuple[int, int]],
         dict[tuple[str, str | None], float],
+        DisplayOverlay | None,
     ],
 ] = {}
 _loader_error_at = -math.inf
@@ -1194,6 +1361,19 @@ def _rates_from_store(store: Store) -> dict[tuple[str, str | None], float]:
     return rates
 
 
+def _overlay_from_store(store: Store) -> DisplayOverlay | None:
+    """The display overlay, ``None`` when missing, invalid or unreadable —
+    routing then reads each offering's own pool keys (fail open)."""
+    try:
+        from precis.load.overlay_store import read_overlay
+
+        overlay = read_overlay(store)
+    except Exception:
+        log.debug("decide: overlay read failed", exc_info=True)
+        return None
+    return None if overlay.error else overlay
+
+
 def ledger_from_store(
     store: Store, *, now: datetime, unavailable_transports: frozenset[str] = frozenset()
 ) -> Ledger | None:
@@ -1213,6 +1393,7 @@ def ledger_from_store(
                 _health_from_store(store),
                 _slots_from_store(store),
                 _rates_from_store(store),
+                _overlay_from_store(store),
             )
             _ledger_cache[id(store)] = cached
         account_map = {a.name: a for a in cached[1]}
@@ -1226,6 +1407,8 @@ def ledger_from_store(
             health=cached[4],
             slots=cached[5],
             rates=cached[6],
+            raw_pools={p.provider: p for p in cached[2]},
+            overlay=cached[7],
         )
     except Exception:
         stamp = time.monotonic()

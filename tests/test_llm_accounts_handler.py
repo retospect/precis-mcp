@@ -402,7 +402,7 @@ class TestPoolsView:
 
         body = _handler(store).get(id="/pools").body
         lines = [line for line in body.splitlines() if line.strip().startswith("llm:")]
-        assert len(lines) == 7
+        assert len(lines) == 12
         assert all(line.endswith("pacing=unknown") for line in lines), lines
         key = "llm:claude-sub:7d"
         now = datetime.now(UTC)
@@ -423,7 +423,7 @@ class TestPoolsView:
     def test_retry_at_and_stale_render(self, store: Any) -> None:
         body = _handler(store).get(id="/pools").body
         lines = [line for line in body.splitlines() if line.strip().startswith("llm:")]
-        assert len(lines) == 7
+        assert len(lines) == 12
         for line in lines:
             assert "retry_at=" in line
             assert "stale=true" in line
@@ -448,7 +448,7 @@ class TestPoolsView:
         h = _handler(store)
         body = h.get(id="/pools").body
         lines = [
-            ln for ln in body.splitlines() if ln.strip().startswith("llm:codex:weekly")
+            ln for ln in body.splitlines() if ln.strip().startswith("llm:kimi:monthly")
         ]
         assert lines, body
         line = lines[0]

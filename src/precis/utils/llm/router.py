@@ -4029,6 +4029,7 @@ def _harvest_pool_signals(
 #: pool row, and it only spends once the subscription windows are shut)
 #: parks the shorter pool so the mark clears soonest.
 _NOTICE_POOL = {
+    "fable": "llm:claude-sub:fable",
     "five_hour": "llm:claude-sub:5h",
     "seven_day": "llm:claude-sub:7d",
 }

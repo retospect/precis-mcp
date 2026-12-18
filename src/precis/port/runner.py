@@ -20,7 +20,7 @@ from precis.modules import grant_service_roles, host_modules
 from precis.utils.db import with_tcp_keepalive
 
 MIN_VECTOR_VERSION = (0, 8, 0)
-OLD_MIGRATION = "0386_finding_derived_from_regrounding"
+OLD_MIGRATION = "0387_model_availability_pools"
 _LOCK = 0x50524543504F5254
 _FILE = re.compile(r"([0-9]{2})_([a-z][a-z0-9_]*)\.sql\Z")
 _MARKER = re.compile(r"^-- port:(check [a-z0-9_]+|report)\s*$", re.MULTILINE)

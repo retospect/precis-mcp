@@ -35,7 +35,13 @@ from typing import Any
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
+from precis.load import availability
+from precis.load import serving as load_serving
+from precis.load.availability import AvailabilityReport, evaluate_availability
+from precis.load.overlay import BILLING_CLASSES
+from precis.load.overlay_store import read_overlay
 from precis.utils.llm import keyword_route
+from precis.utils.llm.accounts import list_pools
 from precis.utils.llm.router import (
     LlmRequest,
     Tier,
@@ -43,7 +49,6 @@ from precis.utils.llm.router import (
     resolve_selection,
 )
 from precis_web.deps import get_store, templates
-from precis_web.routes._llm_pools import llm_pools_view
 from precis_web.routes.status import (
     _active_routing_ctx,
     _llm_chain_ctx,
@@ -138,14 +143,40 @@ async def llm_op(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(request, "llm/op.html.j2", ctx)
 
 
-@pages.get("/pools", response_class=HTMLResponse)
-async def llm_pools(request: Request) -> HTMLResponse:
-    """Stored allowance and scheduler pacing, without refreshing or spending."""
-    rows = await asyncio.to_thread(
-        llm_pools_view, get_store(request), datetime.now(UTC)
+#: ``?billing=`` values: the two named filters plus one billing class each.
+_POOL_FILTERS = ("owned", "all", *sorted(BILLING_CLASSES))
+
+
+def _pools_report(store: Any, billing: str) -> AvailabilityReport:
+    """The shared evaluator over the cached ledger and the overlay (me8892398);
+    the CLI's ``precis load`` reads the same report."""
+    now = datetime.now(UTC)
+    serving_by_host = {s.host: s for s in load_serving.read(store, now).rows}
+    return evaluate_availability(
+        read_overlay(store),
+        list_pools(store),
+        now,
+        billing=None if billing in ("owned", "all") else (billing,),
+        include_all=billing == "all",
+        serving=serving_by_host,
     )
+
+
+@pages.get("/pools", response_class=HTMLResponse)
+async def llm_pools(request: Request, billing: str = "owned") -> HTMLResponse:
+    """Model availability from the cached ledger, without refreshing or spending."""
+    if billing not in _POOL_FILTERS:
+        billing = "owned"
+    report = await asyncio.to_thread(_pools_report, get_store(request), billing)
     return templates.TemplateResponse(
-        request, "llm/pools.html.j2", {"active_tab": "llm", "pools": rows}
+        request,
+        "llm/pools.html.j2",
+        {
+            "active_tab": "llm",
+            "report": report,
+            "billing": billing,
+            "fmt": availability,
+        },
     )
 
 

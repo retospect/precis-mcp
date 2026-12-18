@@ -1,25 +1,58 @@
 {% extends "base.html.j2" %}
-{% block title %}LLM pools{% endblock %}
+{% block title %}Model availability{% endblock %}
 {% block content %}
-<h1 class="text-lg font-semibold mb-1">LLM pools</h1>
-<p class="text-sm text-fg-subtle mb-4">Stored allowance reports and current scheduler pacing. Unknown means the ledger lacks enough data; stale reports may understate usage. Window share is shown for rolling windows with a known length. <a href="/llm/chain" class="text-success-strong hover:underline">Routing chains</a></p>
-{% if pools %}
+<h1 class="text-lg font-semibold mb-1">Model availability</h1>
+<p class="text-sm text-fg-subtle mb-2">Offerings in cleverness order, bound by their most restrictive pool window, from the cached ledger. Urgency is (credits left − window left) / (window left + 0.25): positive means credits will lapse unused at the current pace. Advice appears only for open, fresh rolling windows. <a href="/llm/chain" class="text-success-strong hover:underline">Routing chains</a></p>
+<p class="text-sm mb-4">Billing:
+{% for value, title in [('owned', 'Owned'), ('all', 'All'), ('metered', 'Metered')] %}
+  {% if billing == value %}<strong>{{ title }}</strong>{% else %}<a href="/llm/pools?billing={{ value }}" class="text-success-strong hover:underline">{{ title }}</a>{% endif %}{% if not loop.last %} · {% endif %}
+{% endfor %}
+<span class="text-fg-subtle">({{ report.billing|join(', ') }})</span></p>
+{% if report.overlay_error %}
+<div class="p-2 mb-4 border border-line" role="alert"><strong>{{ report.overlay_error }}</strong>: showing raw pools.</div>
+{% if report.raw_pools %}
 <div class="overflow-x-auto">
 <table class="w-full text-sm text-left">
-  <thead><tr>{% for title in ['Account', 'Pool', 'Credit left', 'Window left', 'Resets / expires (UTC)', 'Pacing'] %}<th class="p-2 border-b border-line">{{ title }}</th>{% endfor %}</tr></thead>
+  <thead><tr>{% for title in ['Pool', 'Credits left', 'Window left', 'Urgency', 'Reset / retry (UTC)', 'Admission', 'Freshness'] %}<th class="p-2 border-b border-line">{{ title }}</th>{% endfor %}</tr></thead>
   <tbody>
-  {% for pool in pools %}
+  {% for w in report.raw_pools %}
     <tr>
-      <td class="p-2">{{ pool.account }}</td>
-      <td class="p-2">{{ pool.pool_key }}{% if pool.stale %} <span class="text-fg-subtle">(stale)</span>{% endif %}</td>
-      <td class="p-2">{% if pool.credit_left_pct is not none %}{{ '%.0f'|format(pool.credit_left_pct) }}%{% else %}unknown{% endif %}</td>
-      <td class="p-2">{% if pool.window_left_pct is not none %}{{ '%.0f'|format(pool.window_left_pct) }}%{% else %}unknown{% endif %}</td>
-      <td class="p-2">{% if pool.resets_at %}<div>Resets {{ pool.resets_at }}</div>{% endif %}{% if pool.expires_at %}<div>Expires {{ pool.expires_at }}</div>{% endif %}{% if pool.relative %}<div>{{ pool.relative }}</div>{% elif not pool.resets_at and not pool.expires_at %}unknown{% endif %}</td>
-      <td class="p-2"><strong>{{ pool.pacing_state }}</strong><div>{{ pool.why }}</div>{% if pool.retry_at %}<div>Retry {{ pool.retry_at }}</div>{% endif %}</td>
+      <td class="p-2">{{ w.pool_key }}</td>
+      <td class="p-2">{{ fmt.fmt_pct(w.credits_remaining_pct) }}</td>
+      <td class="p-2">{{ fmt.fmt_pct(w.time_remaining_pct) }}</td>
+      <td class="p-2">{{ fmt.fmt_urgency(w.urgency) }}</td>
+      <td class="p-2">{{ fmt.fmt_reset(w.cadence, w.resets_at) }}{% if w.retry_at %}<div>Retry {{ fmt.fmt_at(w.retry_at) }}</div>{% endif %}</td>
+      <td class="p-2"><strong>{{ w.admission }}</strong>{% if w.advice %}<div>{{ w.advice }}</div>{% endif %}</td>
+      <td class="p-2">{{ fmt.fmt_freshness(w.freshness, w.age_s) }}</td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
 </div>
 {% else %}<p>No pools recorded.</p>{% endif %}
+{% elif report.rows %}
+<div class="overflow-x-auto">
+<table class="w-full text-sm text-left">
+  <thead><tr>{% for title in ['Model', 'Ctx', 'Coding', 'Reasoning', 'Credits left', 'Window left', 'Urgency', 'Reset / retry (UTC)', 'Admission', 'Pool', 'Freshness', 'Run'] %}<th class="p-2 border-b border-line">{{ title }}</th>{% endfor %}</tr></thead>
+  <tbody>
+  {% for row in report.rows %}
+    <tr>
+      <td class="p-2" data-offering="{{ row.key }}">{{ row.label }}</td>
+      <td class="p-2">{{ fmt.fmt_ctx(row.context_window) }}</td>
+      <td class="p-2">{{ fmt.fmt_score(row.coding) }}</td>
+      <td class="p-2">{{ fmt.fmt_score(row.reasoning) }}</td>
+      <td class="p-2">{{ fmt.fmt_pct(row.binding_credits_pct) }}</td>
+      <td class="p-2">{{ fmt.fmt_pct(row.binding_time_pct) }}</td>
+      <td class="p-2">{{ fmt.fmt_urgency(row.binding_urgency) }}</td>
+      <td class="p-2">{{ fmt.fmt_reset(row.binding_cadence, row.binding_resets_at) }}{% if row.blocking_retry_at %}<div>Retry {{ fmt.fmt_at(row.blocking_retry_at) }}</div>{% endif %}</td>
+      <td class="p-2"><strong>{{ fmt.admission_text(row) }}</strong></td>
+      <td class="p-2">{% if row.binding_pool %}[{{ row.binding_pool }}]{% else %}-{% endif %}{% if row.missing_pools %}<div class="text-fg-subtle">no row: {{ row.missing_pools|join(', ') }}</div>{% endif %}</td>
+      <td class="p-2">{% if row.binding_pool %}{{ fmt.fmt_freshness(row.binding_freshness, row.binding_age_s) }}{% else %}-{% endif %}</td>
+      <td class="p-2 font-mono text-xs">{{ row.run or '-' }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}<p>No offering in this billing filter.</p>{% endif %}
 {% endblock %}

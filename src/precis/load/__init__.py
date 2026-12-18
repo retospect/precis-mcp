@@ -1,10 +1,13 @@
-"""One load view: vendor quota windows, local inference and host load.
+"""One load view: model availability, live quota probes, local inference and host load.
 
-Spec me692970 (dark-factory Step 8, "quota remaining against time to reset
-or deadline; pacing position"); the text form is the last paragraph of
-me724512: one line per window with name, % used, % expected, hours to reset.
-``precis load`` (:mod:`precis.cli.load`) prints it; ``--json`` prints the
-same data; ``--record`` is the only write.
+Specs me692970 and me8892398. ``precis load`` (:mod:`precis.cli.load`) prints
+the cleverness-ordered availability table that
+:func:`~precis.load.availability.evaluate_availability` builds from the
+display overlay (:mod:`~precis.load.overlay`, stored at
+``config:model-availability``) and the cached ``llm:<account>:<window>``
+pool rows; ``GET /llm/pools`` renders the same report. ``--json`` prints
+the same data; ``--live`` runs the probes below and folds their readings
+in; ``--record`` is the only write.
 
 Sources, each of which fails closed (a reading with ``percent_left=None``
 and a plain ``reason``, never a raised error and never a guess):
@@ -28,7 +31,13 @@ keyring entry, never calls a vendor backend, never types into a pane, and
 tokens or account emails never reach output (a static scan in
 ``tests/test_load_view.py`` holds the first part).
 
-:mod:`~precis.load.view` joins readings to the ``llm:<account>:<window>``
-pool rows for ``% expected`` (:func:`precis.utils.llm.accounts.pacing`) and
-renders. Nothing here needs a database: file and CLI probes still print.
+:mod:`~precis.load.view` folds live readings into the pool rows, runs the
+evaluator and renders. Nothing here needs a database: without one the
+overlay banner, the live probe lines and transient pools still print.
+
+The host-local probe core (:mod:`~precis.load.readings`, :mod:`~precis.load.agy`,
+:mod:`~precis.load.codex`, :mod:`~precis.load.pools`, :mod:`~precis.load.collect`)
+is standard library only (an import-linter contract holds it): the per-host
+``quota_probe`` job runs it and :mod:`~precis.load.manifest` declares its
+``tool:agy`` / ``tool:codex`` needs (me8892397).
 """

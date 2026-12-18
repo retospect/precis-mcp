@@ -41,6 +41,7 @@ cannot overwrite newer ones.
 
 from __future__ import annotations
 
+import datetime as _dt
 import logging
 import math
 import re
@@ -272,6 +273,44 @@ def list_pools(store: Store) -> list[Pool]:
     return [_pool_from_row(r, now=now, stale_after_s=stale_after_s) for r in rows]
 
 
+#: How far ahead of the writer's clock a report may be stamped.
+MAX_CLOCK_SKEW = timedelta(minutes=5)
+
+
+def _report_number(value: object) -> float | None:
+    """A finite, non-negative ``float`` from a report figure; ``None`` for
+    anything else (booleans, strings, NaN, infinity, negatives)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+#: The pool's limit for a complement: stored, else this report's, else 100
+#: for a ``percent`` pool. SET expressions read the row's old values.
+_CAP = (
+    "COALESCE(limit_reported, %(limit)s::numeric, "
+    "CASE WHEN unit = 'percent' THEN 100 END)"
+)
+_REPORT_SQL = (
+    "UPDATE external_rate_limits SET "
+    f"used_reported = COALESCE(%(used)s::numeric, {_CAP} - %(remaining)s::numeric), "
+    f"remaining_reported = COALESCE(%(remaining)s::numeric, {_CAP} - %(used)s::numeric), "
+    "limit_reported = COALESCE(limit_reported, %(limit)s::numeric), "
+    "source = %(source)s, reported_at = %(at)s, resets_at = %(resets)s "
+    "WHERE provider = %(key)s "
+    "AND (reported_at IS NULL OR reported_at < %(at)s) RETURNING provider"
+)
+
+
+def _aware(value: object) -> bool:
+    # The module, not the name: tests swap ``datetime`` here for a clock.
+    return isinstance(value, _dt.datetime) and value.utcoffset() is not None
+
+
 def record_pool_report(
     store: Store,
     key: str,
@@ -282,28 +321,56 @@ def record_pool_report(
     source: str,
     reported_at: datetime,
     resets_at: datetime | None = None,
+    now: datetime | None = None,
 ) -> bool:
-    """Record an existing pool's report, ignoring older observations.
+    """Record an existing pool's report when it is strictly newer than the
+    stored one; ``False`` for every refusal.
 
-    A ``None`` ``used`` / ``remaining`` / ``resets_at`` keeps the stored
-    value (the report just did not carry it); the report still stamps
-    ``reported_at``. Limits fill NULL once; seeded limits (notably Devin's
-    one session) survive every report. Unknown keys never create carrier
-    rows.
+    Refused before any write: an unknown key, a ``reported_at`` that is not
+    tz-aware or lies more than :data:`MAX_CLOCK_SKEW` past ``now``, a
+    tz-naive ``resets_at``, a ``used`` / ``remaining`` / ``limit`` that is
+    not a finite non-negative number, and a report carrying neither ``used``
+    nor ``remaining``. A report at or before the stored ``reported_at`` is
+    ignored, so a replay never overwrites or refreshes a measurement.
+
+    A written report replaces the measurement whole: ``used``,
+    ``remaining`` and ``resets_at`` all come from this report (``None``
+    clears), so an older figure never rides a newer timestamp. When only
+    one of ``used`` / ``remaining`` is given, the other is its complement
+    against the pool's limit (a ``percent`` pool's is 100), else NULL.
+    Limits fill NULL once; seeded limits (Devin's one session) survive.
+    Unknown keys never create carrier rows.
     """
+    now = datetime.now(UTC) if now is None else now
     if not key.startswith(POOL_PREFIX):
         log.warning("pool report: unknown pool key %s", key)
         return False
+    figures = {"used": used, "remaining": remaining, "limit": limit}
+    numbers = {name: _report_number(v) for name, v in figures.items()}
+    bad = [n for n, v in figures.items() if v is not None and numbers[n] is None]
+    if limit is not None and numbers["limit"] == 0.0:
+        bad.append("limit")
+    if (
+        not _aware(reported_at)
+        or reported_at > now + MAX_CLOCK_SKEW
+        or (resets_at is not None and not _aware(resets_at))
+        or bad
+        or (used is None and remaining is None)
+    ):
+        log.warning("pool report: refused invalid report for %s", key)
+        return False
     with store.pool.connection() as conn:
         row = conn.execute(
-            "UPDATE external_rate_limits SET "
-            "used_reported = COALESCE(%s, used_reported), "
-            "remaining_reported = COALESCE(%s, remaining_reported), "
-            "limit_reported = COALESCE(limit_reported, %s), "
-            "source = %s, reported_at = %s, "
-            "resets_at = COALESCE(%s, resets_at) WHERE provider = %s "
-            "AND (reported_at IS NULL OR reported_at <= %s) RETURNING provider",
-            (used, remaining, limit, source, reported_at, resets_at, key, reported_at),
+            _REPORT_SQL,
+            {
+                "used": used,
+                "remaining": remaining,
+                "limit": limit,
+                "source": source,
+                "at": reported_at,
+                "resets": resets_at,
+                "key": key,
+            },
         ).fetchone()
         if row is not None:
             return True
@@ -667,6 +734,26 @@ def parse_reset_rule(text: str) -> ResetRule:
     raise _bad_rule(text, "unrecognized grammar")
 
 
+def window_left_pct(pool: Pool, now: datetime) -> float | None:
+    """Percent of a rolling pool's current window still to run at ``now``,
+    clamped to ``0.0..100.0``.
+
+    ``None`` when the answer is not a fraction of a known window: no rule,
+    an unparsable or non-rolling rule (a calendar or expiry has no fixed
+    length here), no ``resets_at``, or a window already ended.
+    """
+    if pool.reset_rule is None or pool.resets_at is None or pool.resets_at <= now:
+        return None
+    try:
+        rule = parse_reset_rule(pool.reset_rule)
+    except ValueError:
+        return None
+    if not isinstance(rule, RollingReset) or rule.seconds <= 0:
+        return None
+    left = (pool.resets_at - now).total_seconds() / rule.seconds * 100.0
+    return min(max(left, 0.0), 100.0)
+
+
 def format_reset_rule(rule: ResetRule) -> str:
     """Render a typed :data:`ResetRule` back to its canonical text form —
     the inverse of :func:`parse_reset_rule` for a canonically-formed rule."""
@@ -745,6 +832,7 @@ __all__ = [
     "CLAUDE_SUB_POOLS",
     "DEFAULT_STALE_AFTER_S",
     "DRAIN_WINDOW",
+    "MAX_CLOCK_SKEW",
     "PACE_BAND",
     "PACE_TARGET",
     "POOL_ACCOUNT_RE",
@@ -769,4 +857,5 @@ __all__ = [
     "record_pool_failure",
     "record_pool_report",
     "report_is_stale",
+    "window_left_pct",
 ]

@@ -1297,6 +1297,7 @@ _BUILTIN_JOB_TYPES: tuple[str, ...] = (
     "graph_garden",
     "skill_garden",
     "secret_status",
+    "quota_probe",
     "good_search",
     "good_search_triage",
     "quest_tick",
@@ -1537,6 +1538,13 @@ def get_job_type(name: str) -> JobTypeSpec | None:
         # Deterministic credential check for the /secrets stored status —
         # plugin dispatch under job_inproc; no LLM, no secret in meta.
         from precis.workers.job_types.secret_status import SPEC
+
+        _REGISTRY[name] = SPEC
+        return SPEC
+    if name == "quota_probe":
+        # Per-host Codex/agy quota probe under an owner-written grant —
+        # plugin dispatch under job_inproc; DB-free probe core (me8892397).
+        from precis.workers.job_types.quota_probe import SPEC
 
         _REGISTRY[name] = SPEC
         return SPEC

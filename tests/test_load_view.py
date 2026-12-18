@@ -17,12 +17,14 @@ import psycopg
 import pytest
 
 from precis.cli import load as load_cli
-from precis.load import hosts, serving, view
+from precis.load import agy, codex, hosts, serving, view
 from precis.load.agy import AgyProbe
+from precis.load.availability import evaluate_availability
 from precis.load.claude import ClaudeProbe
 from precis.load.codex import CodexProbe
 from precis.load.devin import DevinProbe
 from precis.load.kimi import KimiProbe
+from precis.load.overlay import DisplayOverlay, OfferingOverlay, empty_overlay
 from precis.load.readings import ProbeUnavailable, WindowReading, reading
 from precis.store import pool as store_pool
 from precis.utils.llm import accounts
@@ -124,81 +126,205 @@ def test_codex_fails_closed(tmp_path: Path, case: str) -> None:
         path.write_text("not json\n\x00\x01\n", encoding="utf-8")
     elif case == "no-rate-limits":
         _rollout(home, {"type": "event_msg", "payload": {"type": "token_count"}})
-    (r,) = CodexProbe(home).read(NOW)
-    assert r.percent_left is None and r.reason
+    got = CodexProbe(home).read(NOW)
+    assert [r.window for r in got] == ["5h", "week"]
+    assert all(r.percent_left is None and r.reason in codex.REASONS for r in got)
 
 
 # ── agy ─────────────────────────────────────────────────────────────────
 
-AGY_JSON = json.dumps(
-    {
+
+def _bucket(bid: str, frac: Any = 0.5, **kw: Any) -> dict[str, Any]:
+    window = "5h" if bid.endswith("5h") else "weekly"
+    return {"id": bid, "window": window, "remaining_fraction": frac, **kw}
+
+
+def _agy_body(*groups: list[dict[str, Any]]) -> str:
+    doc = {
         "command": {
             "data": {
                 "groups": [
-                    {
-                        "name": "Gemini",
-                        "buckets": [
-                            {
-                                "id": "weekly",
-                                "remaining_fraction": 0.75,
-                                "reset_time": "2026-12-12T00:00:00Z",
-                            },
-                            {"id": "5h", "remaining_fraction": 1.0, "reset_time": None},
-                        ],
-                    }
+                    {"name": f"group {i}", "buckets": buckets}
+                    for i, buckets in enumerate(groups)
                 ]
             }
         }
     }
+    return json.dumps(doc)
+
+
+AGY_JSON = _agy_body(
+    [
+        _bucket("gemini-weekly", 0.75, reset_time="2026-12-12T00:00:00Z"),
+        _bucket("gemini-5h", 1.0, reset_time=None),
+    ],
+    [_bucket("3p-weekly", 0.5), _bucket("3p-5h", 0.25)],
 )
 
 
-def _run(stdout: str | bytes = "", code: int = 0) -> Any:
-    def run(cmd: list[str], **kw: Any) -> Any:
-        assert cmd == ["/bin/agy", "usage", "--json"] and kw["timeout"] == 20
-        return SimpleNamespace(returncode=code, stdout=stdout)
+@pytest.fixture
+def agy_exe(tmp_path: Path) -> str:
+    """A real regular executable named ``agy`` (the probe checks the file)."""
+    exe = tmp_path / "bin" / "agy"
+    exe.parent.mkdir()
+    exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    exe.chmod(0o755)
+    return str(exe)
+
+
+def _run(stdout: str | bytes = "", code: int = 0, seen: list[Any] | None = None) -> Any:
+    def run(cmd: list[str], **kw: Any) -> tuple[int, bytes]:
+        assert cmd[1:] == ["usage", "--json"] and kw["timeout"] == 20
+        assert kw["max_bytes"] == agy.MAX_STDOUT_BYTES
+        if seen is not None:
+            seen.append(kw["env"])
+        return code, stdout.encode() if isinstance(stdout, str) else stdout
 
     return run
 
 
-def test_agy_buckets_with_a_null_reset_time() -> None:
-    got = AgyProbe(_run(AGY_JSON), lambda _: "/bin/agy").read(NOW)
+def _agy(run: Any, exe: str | None) -> AgyProbe:
+    return AgyProbe(run, lambda _: exe)
+
+
+def test_agy_keys_readings_by_stable_bucket_id(agy_exe: str) -> None:
+    got = _agy(_run(AGY_JSON), agy_exe).read(NOW)
     assert [(r.window, r.percent_left) for r in got] == [
-        ("Gemini/weekly", 75.0),
-        ("Gemini/5h", 100.0),
+        ("gemini-weekly", 75.0),
+        ("gemini-5h", 100.0),
+        ("3p-weekly", 50.0),
+        ("3p-5h", 25.0),
     ]
     assert got[0].resets_at == datetime(2026, 12, 12, tzinfo=UTC)
     assert got[1].resets_at is None and got[1].reason is None
-    assert got[0].source == "agy usage --json"
-
-
-def test_agy_failed_closed_cases() -> None:
-    def timeout(cmd: list[str], **kw: Any) -> Any:
-        raise subprocess.TimeoutExpired(cmd, 20)
-
-    def oserror(cmd: list[str], **kw: Any) -> Any:
-        raise PermissionError("denied")
-
-    cases = {
-        "absent": AgyProbe(_run(AGY_JSON), lambda _: None),
-        "timeout": AgyProbe(timeout, lambda _: "/bin/agy"),
-        "oserror": AgyProbe(oserror, lambda _: "/bin/agy"),
-        "exit": AgyProbe(_run("", 2), lambda _: "/bin/agy"),
-        "garbage": AgyProbe(_run("<<not json>>"), lambda _: "/bin/agy"),
-        "shape": AgyProbe(_run('{"command": {}}'), lambda _: "/bin/agy"),
-        "empty": AgyProbe(
-            _run('{"command": {"data": {"groups": []}}}'), lambda _: "/bin/agy"
-        ),
+    assert all(r.source == "agy usage --json" and r.measured_at == NOW for r in got)
+    keys = {view.POOL_KEYS[("agy", r.window)] for r in got}
+    assert keys == {
+        "llm:agy:geminiweekly",
+        "llm:agy:gemini5h",
+        "llm:agy:3pweekly",
+        "llm:agy:3p5h",
     }
-    for name, probe in cases.items():
-        (r,) = probe.read(NOW)
-        assert r.percent_left is None and r.reason, name
 
 
-def test_agy_bucket_without_a_fraction_is_unknown() -> None:
-    body = '{"command":{"data":{"groups":[{"name":"G","buckets":[{"id":"weekly"}]}]}}}'
-    (r,) = AgyProbe(_run(body), lambda _: "/bin/agy").read(NOW)
-    assert r.percent_left is None and r.reason
+@pytest.mark.parametrize(
+    ("bad", "reason"),
+    [
+        ({"id": "3p-5h", "window": "5h", "remaining_fraction": "x"}, None),
+        ({"id": "3p-5h", "window": "weekly", "remaining_fraction": 0.5}, agy.CADENCE),
+        ({"window": "5h", "remaining_fraction": 0.5}, agy.MISSING),
+        ({"id": 7, "window": "5h", "remaining_fraction": 0.5}, agy.MISSING),
+        ("not a bucket", agy.MISSING),
+        (None, agy.MISSING),
+    ],
+    ids=["bad-fraction", "wrong-cadence", "no-id", "id-not-text", "string", "absent"],
+)
+def test_agy_one_bad_bucket_keeps_its_three_siblings(
+    agy_exe: str, bad: Any, reason: str | None
+) -> None:
+    buckets: list[Any] = [_bucket("gemini-weekly"), _bucket("gemini-5h")]
+    third: list[Any] = [_bucket("3p-weekly")] + ([] if bad is None else [bad])
+    got = _agy(_run(_agy_body(buckets, third)), agy_exe).read(NOW)
+    assert [r.window for r in got] == list(agy.BUCKETS)
+    assert [r.percent_left for r in got[:3]] == [50.0, 50.0, 50.0]
+    assert got[3].percent_left is None and got[3].window == "3p-5h"
+    if reason is not None:
+        assert got[3].reason == reason
+    else:
+        assert got[3].reason == "percentage missing or out of range"
+
+
+def test_agy_duplicate_bucket_ids_are_refused_not_guessed(agy_exe: str) -> None:
+    body = _agy_body(
+        [_bucket("gemini-weekly", 0.9), _bucket("gemini-5h")],
+        [_bucket("gemini-weekly", 0.1), _bucket("3p-weekly"), _bucket("3p-5h")],
+    )
+    got = {r.window: r for r in _agy(_run(body), agy_exe).read(NOW)}
+    assert got["gemini-weekly"].percent_left is None
+    assert got["gemini-weekly"].reason == agy.DUPLICATE
+    assert got["3p-5h"].percent_left == 50.0
+
+
+def test_agy_unknown_bucket_ids_are_ignored(agy_exe: str) -> None:
+    body = _agy_body(
+        [_bucket(b) for b in agy.BUCKETS] + [{"id": "new-thing", "window": "5h"}]
+    )
+    got = _agy(_run(body), agy_exe).read(NOW)
+    assert [r.window for r in got] == list(agy.BUCKETS)
+    assert all(r.percent_left == 50.0 for r in got)
+
+
+def test_agy_runs_with_a_scrubbed_environment(
+    agy_exe: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PRECIS_VAULT_KEY", "vault-secret-value")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-value")
+    monkeypatch.setenv("XDG_CONFIG_HOME", "/tmp/xdg")
+    seen: list[Any] = []
+    _agy(_run(AGY_JSON, seen=seen), agy_exe).read(NOW)
+    (env,) = seen
+    assert set(env) <= agy.ENV_KEEP | {k for k in env if k.startswith("XDG_")}
+    assert env["XDG_CONFIG_HOME"] == "/tmp/xdg"
+    assert "secret-value" not in json.dumps(env)
+
+
+def test_agy_executable_must_be_a_regular_file_named_agy(tmp_path: Path) -> None:
+    other = tmp_path / "evil"
+    other.write_text("#!/bin/sh\n", encoding="utf-8")
+    other.chmod(0o755)
+    folder = tmp_path / "agy"
+    folder.mkdir()
+    plain = tmp_path / "plain" / "agy"
+    plain.parent.mkdir()
+    plain.write_text("x", encoding="utf-8")
+    plain.chmod(0o644)
+    calls: list[Any] = []
+    for exe in (str(other), str(folder), str(plain), "agy", "/nonexistent/agy"):
+        got = _agy(_run(AGY_JSON, seen=calls), exe).read(NOW)
+        assert all(r.reason == agy.NOT_ALLOWED for r in got), exe
+    assert calls == []
+
+
+def test_run_capped_kills_a_child_over_the_byte_cap(tmp_path: Path) -> None:
+    with pytest.raises(agy.OutputTooLarge):
+        agy.run_capped(
+            ["/bin/sh", "-c", "yes"], env={}, timeout=10, max_bytes=agy.MAX_STDOUT_BYTES
+        )
+    with pytest.raises(subprocess.TimeoutExpired):
+        agy.run_capped(["/bin/sh", "-c", "sleep 5"], env={}, timeout=0.2, max_bytes=10)
+    assert agy.run_capped(
+        ["/bin/sh", "-c", "printf ok"], env={}, timeout=5, max_bytes=10
+    ) == (0, b"ok")
+
+
+def test_agy_failed_closed_cases_carry_fixed_codes(agy_exe: str) -> None:
+    def raises(exc: BaseException) -> Any:
+        def run(cmd: list[str], **kw: Any) -> Any:
+            raise exc
+
+        return run
+
+    secret = "token=sk-live-abc /Users/someone/.config/agy/creds"
+    cases = {
+        agy.NOT_FOUND: _agy(_run(AGY_JSON), None),
+        agy.TIMED_OUT: _agy(raises(subprocess.TimeoutExpired("agy", 20)), agy_exe),
+        agy.TOO_LARGE: _agy(raises(agy.OutputTooLarge()), agy_exe),
+        agy.LAUNCH_FAILED: _agy(raises(PermissionError(secret)), agy_exe),
+        agy.EXIT_NONZERO: _agy(_run(secret, 2), agy_exe),
+        agy.NOT_JSON: _agy(_run("<<not json>> " + secret), agy_exe),
+        agy.NOT_UTF8: _agy(_run(b"\xff\xfe{"), agy_exe),
+        agy.BAD_SHAPE: _agy(_run('{"command": {}}'), agy_exe),
+    }
+    for code, probe in cases.items():
+        got = probe.read(NOW)
+        assert [r.window for r in got] == list(agy.BUCKETS), code
+        assert all(r.percent_left is None and r.reason == code for r in got), code
+        assert all(r.reason in agy.REASONS for r in got)
+        assert secret not in json.dumps([r.reason for r in got])
+    oversized = _agy(_run("x" * (agy.MAX_STDOUT_BYTES + 1)), agy_exe).read(NOW)
+    assert {r.reason for r in oversized} == {agy.TOO_LARGE}
+    empty = _agy(_run('{"command": {"data": {"groups": []}}}'), agy_exe).read(NOW)
+    assert {r.reason for r in empty} == {agy.MISSING}
 
 
 # ── Claude ──────────────────────────────────────────────────────────────
@@ -333,7 +459,24 @@ def _failing_store(exc: Exception) -> Any:
     )
 
 
-def test_render_one_line_per_window_with_expected_and_an_unknown_line(
+def _report() -> Any:
+    return evaluate_availability(empty_overlay("test", "no overlay"), {}, NOW)
+
+
+def _args(**kw: Any) -> argparse.Namespace:
+    base: dict[str, Any] = dict(
+        json=False,
+        record=False,
+        live=False,
+        include_all=False,
+        billing=None,
+        database_url=None,
+    )
+    base.update(kw)
+    return argparse.Namespace(**base)
+
+
+def test_live_probes_print_one_line_per_window_and_fold_into_raw_pools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     claude = WindowReading(
@@ -344,7 +487,9 @@ def test_render_one_line_per_window_with_expected_and_an_unknown_line(
         "claude_quota_snapshot",
         NOW - timedelta(minutes=3),
     )
-    agy = WindowReading("agy", "Gemini/weekly", 75.0, None, "agy usage --json", NOW)
+    agy_week = WindowReading(
+        "agy", "gemini-weekly", 75.0, None, "agy usage --json", NOW
+    )
     kimi = KimiProbe()
     monkeypatch.setattr(
         view,
@@ -354,27 +499,198 @@ def test_render_one_line_per_window_with_expected_and_an_unknown_line(
     data = view.collect(
         _empty_store(),
         now=NOW,
-        probes=[_Fixed("claude", claude), _Fixed("agy", agy), kimi],
+        probes=[_Fixed("claude", claude), _Fixed("agy", agy_week), kimi],
     )
-    lines = view.render(data).splitlines()
-    got = next(x for x in lines if x.startswith("claude"))
-    assert "used  41%" in got and "expected 100%" in got
-    assert "reset   2.3h" in got and "behind" in got
-    assert got.endswith("claude_quota_snapshot, 3m ago")
-    # No pool row: the expected column prints "-"; the figure still shows.
-    agy_line = next(x for x in lines if x.startswith("agy"))
-    assert "used  25%" in agy_line and "expected    -" in agy_line
+    text = view.render(data)
+    lines = text.splitlines()
+    # The fake store has no overlay: banner plus raw pools.
+    assert "! overlay unreadable (config:model-availability): showing raw pools" in text
+    raw = next(x for x in lines if x.startswith("llm:claude-sub:5h"))
+    assert " 59% " in raw and "open" in raw and "fresh, 3m ago" in raw
+    # No pool row for agy: a transient pool from the live reading.
+    agy_raw = next(x for x in lines if x.startswith("llm:agy:geminiweekly"))
+    assert " 75% " in agy_raw
+    probes = text.split("LIVE PROBES")[1]
+    got = next(x for x in probes.splitlines() if x.startswith("claude"))
+    assert "left  59%" in got and got.endswith("claude_quota_snapshot, 3m ago")
     unknown = next(x for x in lines if x.startswith("kimi") and "month" in x)
     assert unknown.endswith(
         "unknown (plan figure only in the Kimi TUI /usage (me848843))"
     )
 
 
+def test_default_collect_reads_only_the_cached_ledger(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        view,
+        "default_probes",
+        lambda s: (_ for _ in ()).throw(AssertionError("probes ran")),
+    )
+    data = view.collect(None, now=NOW)
+    assert data.readings == () and "LIVE PROBES" not in view.render(data)
+
+
+def _seeded(monkeypatch: pytest.MonkeyPatch) -> None:
+    offerings = (
+        OfferingOverlay(
+            key="claude-opus-5-5@claude_p/claude-sub",
+            label="Opus",
+            provider="claude",
+            model="claude-opus-5-5",
+            effort=None,
+            cleverness_rank=2,
+            billing="subscription",
+            pools=("llm:claude-sub:5h", "llm:claude-sub:7d"),
+            context_window=200_000,
+        ),
+        OfferingOverlay(
+            key="gpt-x@codex_exec/codex",
+            label="Codex",
+            provider="codex",
+            model="gpt-x",
+            effort=None,
+            cleverness_rank=1,
+            billing="subscription",
+            pools=("llm:codex:weekly",),
+        ),
+        OfferingOverlay(
+            key="router@openai_compat/openrouter",
+            label="Router",
+            provider="openrouter",
+            model="router",
+            effort=None,
+            cleverness_rank=3,
+            billing="metered",
+            pools=(),
+            price_label="per token",
+        ),
+    )
+    monkeypatch.setattr(
+        view, "_overlay", lambda s: DisplayOverlay(1, offerings, "test")
+    )
+    week = dict(
+        unit="percent",
+        limit_reported=100.0,
+        source="provider",
+        reset_rule="rolling:604800",
+        stale=False,
+    )
+    pools = {
+        "llm:codex:weekly": _pool(
+            "llm:codex:weekly",
+            used_reported=20.0,
+            reported_at=NOW - timedelta(minutes=5),
+            resets_at=NOW + timedelta(seconds=604_800 * 0.3),
+            **week,
+        ),
+        "llm:claude-sub:5h": _pool(
+            "llm:claude-sub:5h",
+            unit="percent",
+            limit_reported=100.0,
+            used_reported=90.0,
+            reported_at=NOW - timedelta(minutes=1),
+            source="provider",
+            reset_rule="rolling:18000",
+            resets_at=NOW + timedelta(seconds=18_000 * 0.9),
+            stale=False,
+        ),
+    }
+    monkeypatch.setattr(view, "_pools", lambda s: view.PoolBook(pools))
+
+
+def test_render_prints_the_availability_table_in_cleverness_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seeded(monkeypatch)
+    data = view.collect(_empty_store(), now=NOW)
+    text = view.render(data)
+    assert "MODEL AVAILABILITY  (billing: subscription, local, free)" in text
+    assert "RAW POOLS" not in text and "Router" not in text
+    table = text.split("MODEL AVAILABILITY")[1].split("LOCAL INFERENCE")[0]
+    codex_line, opus_line = (
+        x for x in table.splitlines() if x.startswith(("Codex", "Opus"))
+    )
+    assert codex_line.startswith("Codex")
+    assert " 80% " in codex_line and " 30% " in codex_line and "+0.91" in codex_line
+    assert "weekly 2026-12-11 14:24Z" in codex_line
+    assert "open, use quickly" in codex_line
+    assert "[llm:codex:weekly] fresh, 5m ago" in codex_line
+    # The 7d row is missing; the 5h binds with negative urgency.
+    assert "200k" in opus_line and "-0.70" in opus_line
+    assert "open, use sparingly" in opus_line and "[llm:claude-sub:5h]" in opus_line
+    assert "(no row: llm:claude-sub:7d)" in opus_line
+    every = view.render(view.collect(_empty_store(), now=NOW, include_all=True))
+    assert "per token" in every.split("Router")[1].splitlines()[0]
+
+
+def test_json_carries_availability_rows_and_raw_pools(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _seeded(monkeypatch)
+    monkeypatch.setattr(load_cli, "_open_store", lambda url: _empty_store())
+    monkeypatch.setattr(view, "collect", partial(view.collect, now=NOW))
+    load_cli.run(_args(json=True, billing=["metered,subscription"]))
+    out = json.loads(capsys.readouterr().out)
+    avail = out["availability"]
+    assert avail["billing"] == ["metered", "subscription"]
+    assert [r["label"] for r in avail["rows"]] == ["Codex", "Opus", "Router"]
+    assert avail["rows"][0]["binding_urgency"] == pytest.approx(0.909, abs=1e-3)
+    assert avail["rows"][0]["admitted_by_class"]["background"] is True
+    assert avail["overlay_error"] is None
+    assert [w["pool_key"] for w in avail["raw_pools"]] == [
+        "llm:claude-sub:5h",
+        "llm:codex:weekly",
+    ]
+    assert out["readings"] == [] and "serving" in out and "hosts" in out
+
+
+def test_an_unknown_billing_class_exits_2(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        load_cli.run(_args(billing=["owned"]))
+    assert exc.value.code == 2
+    assert "unknown billing class owned" in capsys.readouterr().err
+
+
+def test_offline_live_synthesises_pools_from_readings(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reading = WindowReading(
+        "codex", "week", 80.0, NOW + timedelta(days=2), "codex rollout", NOW
+    )
+    monkeypatch.setattr(load_cli, "_open_store", lambda url: None)
+    monkeypatch.setattr(view, "default_probes", lambda s: [_Fixed("codex", reading)])
+    monkeypatch.setattr(view, "collect", partial(view.collect, now=NOW))
+    load_cli.run(_args(json=True, live=True))
+    avail = json.loads(capsys.readouterr().out)["availability"]
+    assert avail["overlay_error"].startswith("no database")
+    (w,) = avail["raw_pools"]
+    assert w["pool_key"] == "llm:codex:weekly" and w["cadence"] == "weekly"
+    assert w["credits_remaining_pct"] == 80.0 and w["freshness"] == "fresh"
+
+
+def test_a_live_reading_older_than_the_ledger_leaves_the_row_alone() -> None:
+    stored = _pool(
+        "llm:codex:weekly",
+        used_reported=50.0,
+        limit_reported=100.0,
+        reported_at=NOW - timedelta(minutes=1),
+    )
+    old = WindowReading(
+        "codex", "week", 90.0, None, "codex rollout", NOW - timedelta(hours=1)
+    )
+    folded = view.fold_readings(view.PoolBook({"llm:codex:weekly": stored}), [old], NOW)
+    assert folded["llm:codex:weekly"] is stored
+
+
 def test_collect_without_a_database_still_prints_probe_lines() -> None:
     data = view.collect(None, now=NOW, probes=[KimiProbe(), ClaudeProbe(None)])
     text = view.render(data)
     assert "unknown (no database)" in text
-    assert "no database: % expected unavailable" in text
+    assert "no database: pool ledger unavailable" in text
+    assert "! no database: overlay unavailable" in text
     assert data.serving.note == "no database" and data.hosts.note == "no database"
     assert json.loads(view.to_json(data))["generated_at"] == NOW.isoformat()
 
@@ -386,10 +702,10 @@ def test_a_probe_that_raises_is_one_unknown_line() -> None:
         def read(self, now: datetime) -> list[WindowReading]:
             raise ProbeUnavailable("source offline")
 
-    (ln,) = view.collect(None, now=NOW, probes=[Boom()]).quota
-    assert ln.reading.percent_left is None
-    assert "ProbeUnavailable" in (ln.reading.reason or "")
-    assert "source offline" in (ln.reading.reason or "")
+    (r,) = view.collect(None, now=NOW, probes=[Boom()]).readings
+    assert r.percent_left is None
+    assert "ProbeUnavailable" in (r.reason or "")
+    assert "source offline" in (r.reason or "")
 
 
 def test_serving_and_hosts_lines_carry_age_and_stale() -> None:
@@ -428,7 +744,7 @@ def test_serving_and_hosts_lines_carry_age_and_stale() -> None:
     assert [(r.host, r.slices_running, r.mem_used_pct) for r in h.rows] == [
         ("mac1", 4.0, 61.0)
     ]
-    text = view.render(view.LoadView(NOW, (), s, h, None))
+    text = view.render(view.LoadView(NOW, _report(), s, h))
     assert "gpu1" in text and "kv  41%" in text and "STALE" in text
     assert "mac1" in text and "old" not in text.split("HOSTS")[1]
 
@@ -514,10 +830,10 @@ def test_the_view_paces_a_reading_as_the_ledger_would(
                 {"llm:claude-sub:7d": _pool("llm:claude-sub:7d")}, stale_after_s=n
             ),
         )
-        (line,) = view.collect(
+        (w,) = view.collect(
             _empty_store(), now=NOW, probes=[_Fixed("claude", reading)]
-        ).quota
-        assert line.pace == expected, (age, stale_after_s)
+        ).availability.raw_pools
+        assert w.pacing_state == expected, (age, stale_after_s)
 
 
 @pytest.mark.parametrize("bad", [True, "bad", float("nan"), 101, -1, None])
@@ -535,7 +851,7 @@ def test_a_malformed_percentage_is_one_unknown_window_beside_its_sibling(
     assert five.percent_left is None and five.reason
     assert seven.percent_left == 39.5
     data = view.collect(None, now=NOW, probes=[ClaudeProbe(store)])
-    assert [ln.reading.percent_left for ln in data.quota] == [None, 39.5]
+    assert [r.percent_left for r in data.readings] == [None, 39.5]
 
 
 def test_codex_reads_only_the_newest_rollout(tmp_path: Path) -> None:
@@ -554,8 +870,8 @@ def test_codex_reads_only_the_newest_rollout(tmp_path: Path) -> None:
         mtime=NOW,
         name="newer",
     )
-    (r,) = CodexProbe(tmp_path).read(NOW)
-    assert r.percent_left is None and r.reason
+    got = CodexProbe(tmp_path).read(NOW)
+    assert all(r.percent_left is None and r.reason == codex.NO_LIMITS for r in got)
 
 
 def _noted_view(percent: float = 60.0) -> Any:
@@ -596,7 +912,7 @@ def test_a_failed_pool_write_is_kept_per_pool_and_exits_nonzero(
     )
     store = _empty_store()
     monkeypatch.setattr(load_cli, "_open_store", lambda url: store)
-    args = argparse.Namespace(json=True, record=True, database_url=None)
+    args = _args(json=True, record=True)
     with pytest.raises(SystemExit) as exc:
         load_cli.run(args)
     assert exc.value.code == 1
@@ -714,22 +1030,12 @@ def test_an_absent_reset_time_is_still_allowed() -> None:
 
 
 @pytest.mark.parametrize("frac", [True, 1.5, -0.1, float("nan"), "0.5", None])
-def test_agy_fractions_are_range_checked_before_they_become_percent(frac: Any) -> None:
-    body = json.dumps(
-        {
-            "command": {
-                "data": {
-                    "groups": [
-                        {
-                            "name": "G",
-                            "buckets": [{"id": "w", "remaining_fraction": frac}],
-                        }
-                    ]
-                }
-            }
-        }
-    )
-    (r,) = AgyProbe(_run(body), lambda _: "/bin/agy").read(NOW)
+def test_agy_fractions_are_range_checked_before_they_become_percent(
+    frac: Any, agy_exe: str
+) -> None:
+    body = _agy_body([_bucket("3p-5h", frac)])
+    exe = agy_exe
+    (r,) = (x for x in _agy(_run(body), exe).read(NOW) if x.window == "3p-5h")
     assert r.percent_left is None and r.reason
 
 
@@ -770,7 +1076,9 @@ def test_non_finite_gauges_become_null_in_strict_json() -> None:
         pool=SimpleNamespace(connection=lambda: Conn()),
         recent_heartbeats=lambda: [beat],
     )
-    data = view.LoadView(NOW, (), serving.read(store, NOW), hosts.read(store, NOW))
+    data = view.LoadView(
+        NOW, _report(), serving.read(store, NOW), hosts.read(store, NOW)
+    )
 
     def refuse(token: str) -> Any:
         raise AssertionError(f"non-finite {token} in JSON")
@@ -798,14 +1106,14 @@ def test_codex_finds_the_token_count_before_a_huge_later_response(
     nolimits = {"type": "event_msg", "payload": {"type": "token_count"}}
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(nolimits) + "\n")
-    (r,) = CodexProbe(tmp_path).read(NOW)
-    assert r.percent_left is None and "no rate_limits" in (r.reason or "")
+    got = CodexProbe(tmp_path).read(NOW)
+    assert all(r.percent_left is None and r.reason == codex.NO_LIMITS for r in got)
 
 
-def test_agy_invalid_utf8_is_an_unknown_reading_from_the_probe() -> None:
+def test_agy_invalid_utf8_is_an_unknown_reading_from_the_probe(agy_exe: str) -> None:
     """Review 2.5: ``UnicodeDecodeError`` escaped ``AgyProbe.read``."""
-    (r,) = AgyProbe(_run(b"\xff\xfe{"), lambda _: "/bin/agy").read(NOW)
-    assert r.percent_left is None and r.source == "agy usage --json" and r.reason
+    got = _agy(_run(b"\xff\xfe{"), agy_exe).read(NOW)
+    assert all(r.percent_left is None and r.reason == agy.NOT_UTF8 for r in got)
 
 
 # ── codex review round 2 reproductions ──────────────────────────────────
@@ -868,10 +1176,10 @@ def test_invalid_enforced_db_role_still_prints_independent_readings(
     )
     # Render at the same instant used to construct the quota window.
     monkeypatch.setattr(view, "collect", partial(view.collect, now=NOW))
-    load_cli.run(argparse.Namespace(json=False, record=False, database_url=None))
+    load_cli.run(_args(live=True))
     out = capsys.readouterr().out
     assert executed == 0
-    assert "codex   week" in out and "used  12%" in out
+    assert "codex   week" in out and "left  88%" in out
     assert "pool rows unreadable (ValueError)" in out
     assert "LOCAL INFERENCE\nunknown (read failed (ValueError))" in out
     assert "HOSTS\nunknown (read failed (ValueError))" in out
@@ -1183,3 +1491,109 @@ def test_no_probe_module_imports_a_network_client() -> None:
                 else []
             )
             assert not any(n.split(".")[0] in _HTTP for n in names), path.name
+
+
+# ── bounded Codex scan (me8892397) ──────────────────────────────────────
+
+
+def test_codex_scan_gives_up_past_the_entry_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rollout(tmp_path, _token_count(_week(12.0, NOW + timedelta(days=2))))
+    for i in range(8):
+        (tmp_path / "sessions" / f"junk-{i}").touch()
+    monkeypatch.setattr(codex, "MAX_SCAN_FILES", 5)
+    got = CodexProbe(tmp_path).read(NOW)
+    assert all(r.percent_left is None and r.reason == codex.SCAN_LIMIT for r in got)
+
+
+def test_codex_scan_stops_at_the_depth_cap_and_skips_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _rollout(tmp_path, _token_count(_week(12.0, NOW + timedelta(days=2))))
+    monkeypatch.setattr(codex, "MAX_SCAN_DEPTH", 2)  # rollout sits at depth 3
+    got = CodexProbe(tmp_path).read(NOW)
+    assert {r.reason for r in got} == {codex.NO_ROLLOUT}
+    # A symlinked directory or file is never followed, however deep the cap.
+    monkeypatch.setattr(codex, "MAX_SCAN_DEPTH", 6)
+    elsewhere = tmp_path / "elsewhere"
+    path.parent.rename(elsewhere)
+    (tmp_path / "sessions" / "2026" / "12" / "09").symlink_to(elsewhere)
+    got = CodexProbe(tmp_path).read(NOW)
+    assert {r.reason for r in got} == {codex.NO_ROLLOUT}
+
+
+def test_codex_reads_at_most_the_file_byte_cap_from_the_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _rollout(tmp_path, _token_count(_week(12.0, NOW + timedelta(days=2))))
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "response_item", "text": "x" * 5000}) + "\n")
+    monkeypatch.setattr(codex, "MAX_FILE_BYTES", 4096)
+    got = CodexProbe(tmp_path).read(NOW)
+    assert {r.reason for r in got} == {codex.NO_EVENT}
+    monkeypatch.setattr(codex, "MAX_FILE_BYTES", 1 << 20)
+    (r,) = CodexProbe(tmp_path).read(NOW)
+    assert (r.window, r.percent_left) == ("week", 88.0)
+
+
+def test_codex_both_windows_map_to_their_pools_and_a_month_maps_to_none(
+    tmp_path: Path,
+) -> None:
+    five = {
+        "used_percent": 30.0,
+        "window_minutes": 300,
+        "resets_at": int((NOW + timedelta(hours=3)).timestamp()),
+    }
+    _rollout(tmp_path, _token_count(five, _week(10.0, NOW + timedelta(days=5))))
+    got = CodexProbe(tmp_path).read(NOW)
+    assert [view.POOL_KEYS.get((r.vendor, r.window)) for r in got] == [
+        "llm:codex:5h",
+        "llm:codex:weekly",
+    ]
+    assert all(r.measured_at == datetime(2026, 12, 9, 11, 55, tzinfo=UTC) for r in got)
+    assert ("codex", "43200m") not in view.POOL_KEYS
+
+
+def test_to_toon_renders_two_tables_and_agy_env_keeps_ssh_client() -> None:
+    from precis.load import agy as agy_mod
+    from precis.load.hosts import HostRow, HostsBlock
+    from precis.load.overlay import default_overlay_payload, parse_overlay_json
+    from precis.load.serving import ServingBlock, ServingRow
+
+    env = agy_mod.scrubbed_env(
+        {
+            "PATH": "/usr/bin",
+            "HOME": "/tmp",
+            "SSH_CLIENT": "10.0.0.1 12345 22",
+            "OPENAI_API_KEY": "sk-secret",
+            "PRECIS_DATABASE_URL": "postgresql://secret",
+        }
+    )
+    assert env["SSH_CLIENT"] == "10.0.0.1 12345 22"
+    assert "OPENAI_API_KEY" not in env and "PRECIS_DATABASE_URL" not in env
+
+    ov = parse_overlay_json(json.dumps(default_overlay_payload()), source="test")
+    srv = ServingBlock((ServingRow("gpu-node-1", 1.0, 0.0, 0.25, 12.0, False),))
+    hst = HostsBlock((HostRow("gpu-node-1", 0.5, 0.4, 42.0, 1.0, 12.0, False),))
+    rep = view.evaluate_availability(
+        ov,
+        {},
+        NOW,
+        serving={s.host: s for s in srv.rows},
+    )
+    lv = view.LoadView(
+        generated_at=NOW,
+        availability=rep,
+        serving=srv,
+        hosts=hst,
+    )
+    toon = view.to_toon(lv)
+    assert (
+        "{model\tctx\tcode\treas\trem\ttime\turg\treset\tstatus\tpool\tfresh\trun}"
+        in toon
+    )
+    assert "{host\trunning\tqueued\tkv\tload1\tmem\tslices\tage}" in toon
+    assert "local · gpu-node-1 1r/0q 25%kv" in toon
+    assert "claude -p --model fable" in toon
+    assert "gpu-node-1\t1\t0\t25%\t0.50\t42%\t1\t12s ago" in toon

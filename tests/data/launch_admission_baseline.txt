@@ -106,6 +106,7 @@ src/precis/handlers/_python_runtrace.py::run_trace 1
 src/precis/handlers/_python_write.py::run_ruff 2
 src/precis/ingest/marker.py::_run_in_subprocess_with_timeout 1
 src/precis/llm_eval/scorers.py::score_code 1
+src/precis/load/agy.py::run_capped 1
 src/precis/mcp_supervisor.py::Supervisor._run_prepare 1
 src/precis/mcp_supervisor.py::Supervisor.run 1
 src/precis/mcp_supervisor.py::relaunch_as_supervisor 1

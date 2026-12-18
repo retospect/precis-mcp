@@ -71,6 +71,7 @@ _PROBE_JITTER_S: tuple[int, int] = (30, 180)
 #: ``rate_limit_event`` keys (``five_hour`` / ``seven_day`` / ``overage``)
 #: are what :func:`evaluate` orders on, so the stamp has to speak them.
 _NOTICE_WINDOWS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"fable limit", re.IGNORECASE), "fable"),
     (re.compile(r"weekly limit", re.IGNORECASE), "seven_day"),
     (re.compile(r"session limit", re.IGNORECASE), "five_hour"),
     (re.compile(r"extra usage", re.IGNORECASE), "overage"),
