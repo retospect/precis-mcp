@@ -321,6 +321,20 @@ def adapt_coordinator_offerings(data: Mapping[str, Any]) -> dict[str, dict[str, 
     return out
 
 
+#: Public Dec 2026 benchmark priors keyed by canonical ``evidence`` id:
+#: ``(Terminal-Bench 4.1 %, HLE-Diamond %)``. ``None`` = unpublished / unverified.
+_BENCH_BY_EVIDENCE: Mapping[str, tuple[float | None, float | None]] = {
+    "gpt-6.3-astra": (68.2, 66.9),
+    "claude-fable-5-2": (65.8, 72.4),
+    "claude-opus-5-5": (65.8, None),
+    "gemini-4-carbon": (64.5, None),
+    "gemini-4-neon-high": (61.2, 65.3),
+    "claude-sonnet-5-5": (63.9, None),
+    "kimi-k3.1-pro": (None, 29.5),
+    "swe-2.1": (50.0, None),
+}
+
+
 def _entry(
     *,
     label: str,
@@ -338,6 +352,8 @@ def _entry(
     run: str | None = None,
     host: str | None = None,
 ) -> dict[str, Any]:
+    ev = evidence or model
+    code_score, reas_score = _BENCH_BY_EVIDENCE.get(ev, (None, None))
     entry: dict[str, Any] = {
         "label": label,
         "provider": provider,
@@ -347,13 +363,24 @@ def _entry(
         "billing": billing,
         "pools": pools,
         "context_window": context_window,
-        # Scores stay null until a benchmark is chosen (me8892396: v1 allows null).
         "benchmarks": {
-            "coding": {"score": None, "bench": "unchosen", "scale": None},
-            "reasoning": {"score": None, "bench": "unchosen", "scale": None},
+            "coding": {
+                "score": code_score,
+                "bench": "terminal-bench",
+                "version": "4.1",
+                "scale": "pct",
+                "date": "2026-12",
+            },
+            "reasoning": {
+                "score": reas_score,
+                "bench": "hle-diamond",
+                "version": "1.0",
+                "scale": "pct",
+                "date": "2026-12",
+            },
         },
         "vendor_class": vendor_class,
-        "evidence": evidence or model,
+        "evidence": ev,
         "aliases": aliases or [],
     }
     if price_label is not None:
@@ -630,15 +657,31 @@ def default_overlay_payload() -> dict[str, Any]:
         (
             "kimi@kimi_tree/kimi",
             dict(
-                label="Kimi",
+                label="Kimi K3.1 Pro",
                 provider="kimi",
                 model="kimi",
                 billing="subscription",
                 pools=["llm:kimi:5h", "llm:kimi:monthly"],
                 context_window=1_000_000,
                 vendor_class="moonshot",
+                evidence="kimi-k3.1-pro",
                 aliases=["kimi"],
                 run="kimi",
+            ),
+        ),
+        (
+            "kimi-k3-1-pro-highspeed@kimi_tree/kimi",
+            dict(
+                label="Kimi K3.1 Pro Fast (2x)",
+                provider="kimi",
+                model="kimi-k3-1-pro-highspeed",
+                billing="subscription",
+                pools=["llm:kimi:5h", "llm:kimi:monthly"],
+                context_window=1_000_000,
+                vendor_class="moonshot",
+                evidence="kimi-k3.1-pro",
+                aliases=["kimi-fast"],
+                run="kimi -m kimi-code/k3.1-pro-highspeed",
             ),
         ),
         _devin_metered(

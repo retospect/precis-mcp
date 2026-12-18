@@ -221,7 +221,15 @@ def test_default_payload_round_trips_with_split_agy_pools() -> None:
     assert agy["gemini-4-neon-high"] == ("llm:agy:gemini5h", "llm:agy:geminiweekly")
     assert agy["claude-opus-5-5-high"] == ("llm:agy:3p5h", "llm:agy:3pweekly")
     for o in overlay.offerings:
-        assert o.coding is not None and o.coding.score is None
+        assert o.coding is not None and o.coding.bench == "terminal-bench"
+        assert o.reasoning is not None and o.reasoning.bench == "hle-diamond"
+    by_key = {o.key: o for o in overlay.offerings}
+    assert by_key["gpt-6.3-astra@codex_exec/codex/xhigh"].coding is not None
+    assert by_key["gpt-6.3-astra@codex_exec/codex/xhigh"].coding.score == 68.2
+    assert by_key["claude-fable-5-2@claude_p/claude-sub"].reasoning is not None
+    assert by_key["claude-fable-5-2@claude_p/claude-sub"].reasoning.score == 72.4
+    assert by_key["kimi@kimi_tree/kimi"].label == "Kimi K3.1 Pro"
+    assert "kimi-k3-1-pro-highspeed@kimi_tree/kimi" in by_key
     billing = {o.billing for o in overlay.offerings}
     assert billing == {"subscription", "free", "local", "metered"}
     devin = {o.model: o for o in overlay.offerings if o.provider == "devin"}
