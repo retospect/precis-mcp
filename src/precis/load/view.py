@@ -70,7 +70,15 @@ class LoadView:
 
 
 def default_probes(store: Any | None) -> list[QuotaProbe]:
-    return [ClaudeProbe(store), CodexProbe(), AgyProbe(), KimiProbe(), DevinProbe()]
+    from precis.utils.llm.kimi import make_usage_fetcher
+
+    return [
+        ClaudeProbe(store),
+        CodexProbe(),
+        AgyProbe(),
+        KimiProbe(api_fetcher=make_usage_fetcher()),
+        DevinProbe(),
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +127,7 @@ _LIVE_RULES = {
     "week": "rolling:604800",
     "gemini-weekly": "rolling:604800",
     "3p-weekly": "rolling:604800",
+    "month": "rolling:2592000",
 }
 
 

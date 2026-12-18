@@ -634,7 +634,7 @@ def default_overlay_payload() -> dict[str, Any]:
                 provider="kimi",
                 model="kimi",
                 billing="subscription",
-                pools=["llm:kimi:monthly"],
+                pools=["llm:kimi:5h", "llm:kimi:monthly"],
                 context_window=1_000_000,
                 vendor_class="moonshot",
                 aliases=["kimi"],

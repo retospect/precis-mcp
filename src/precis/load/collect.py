@@ -17,15 +17,16 @@ from typing import Any
 from precis.load.readings import ProbeUnavailable, QuotaProbe, WindowReading
 
 #: The vendors a host probes for itself; Claude stays application-side.
-VENDORS = ("agy", "codex")
+VENDORS = ("agy", "codex", "kimi")
 PROBE_RAISED = "probe-raised"
 
 
 def _default_probes() -> dict[str, QuotaProbe]:
     from precis.load.agy import AgyProbe
     from precis.load.codex import CodexProbe
+    from precis.load.kimi import KimiProbe
 
-    return {"agy": AgyProbe(), "codex": CodexProbe()}
+    return {"agy": AgyProbe(), "codex": CodexProbe(), "kimi": KimiProbe()}
 
 
 def _stamp(value: datetime | None) -> str | None:

@@ -512,6 +512,74 @@ def seed_cards(store: Any) -> list[tuple[str, int, bool]]:
     return results
 
 
+def fetch_usage(
+    api_key: str,
+    *,
+    base: str | None = None,
+    timeout: float = 10.0,
+) -> dict[str, Any] | None:
+    """Fetch Kimi Code membership quota from the sanctioned ``/usages`` endpoint.
+
+    Uses :data:`API_KEY_REF` with :func:`~precis.utils.http.polite_user_agent`
+    and restricts requests to :data:`BASE_URL_HOSTS`. Returns the decoded JSON
+    dict or ``None`` on refusal/error (never logs the key).
+    """
+    if not api_key or not api_key.strip():
+        return None
+    if base is not None:
+        if _base_url_refusal(base) is not None:
+            return None
+        bases = [base.rstrip("/")]
+    else:
+        if base_url_refusal() is not None:
+            return None
+        primary = base_url().rstrip("/")
+        other = BASE_URL_CHINA if primary == BASE_URL_OVERSEAS else BASE_URL_OVERSEAS
+        bases = [primary, other.rstrip("/")]
+
+    import httpx
+
+    from precis.utils.http import polite_safe_get, polite_user_agent
+
+    headers = {
+        "Authorization": f"Bearer {api_key.strip()}",
+        "User-Agent": polite_user_agent(),
+        "Accept": "application/json",
+    }
+    with httpx.Client(timeout=timeout) as client:
+        for b in bases:
+            try:
+                resp = polite_safe_get(
+                    client,
+                    f"{b}/usages",
+                    headers=headers,
+                    timeout=timeout,
+                )
+            except (httpx.HTTPError, OSError, ValueError):
+                log.debug("kimi.fetch_usage: request failed for %s", b, exc_info=True)
+                continue
+            if resp.status_code == 200:
+                try:
+                    data = resp.json()
+                except ValueError:
+                    return None
+                return data if isinstance(data, dict) else None
+            if resp.status_code not in (401, 403, 404):
+                break
+    return None
+
+
+def make_usage_fetcher(*, timeout: float = 10.0) -> Any:
+    """Return a zero-arg callable for :class:`precis.load.kimi.KimiProbe` when
+    :data:`API_KEY_REF` is configured, else ``None`` (triggers CLI fallback)."""
+    from precis import secrets
+
+    key = secrets.get_secret(API_KEY_REF)
+    if not key:
+        return None
+    return lambda: fetch_usage(key, timeout=timeout)
+
+
 __all__ = [
     "ADAPTER",
     "API_KEY_REF",
@@ -530,6 +598,8 @@ __all__ = [
     "classify_failure",
     "default_profile",
     "enabled",
+    "fetch_usage",
+    "make_usage_fetcher",
     "seed_cards",
     "service_gate_lit",
     "wire_routing",

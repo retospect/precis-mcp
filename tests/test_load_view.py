@@ -377,10 +377,10 @@ def test_claude_fails_closed(store: Any) -> None:
     assert all(r.percent_left is None and r.reason for r in got)
 
 
-def test_kimi_and_devin_are_always_unknown_with_their_reason() -> None:
-    kimi = KimiProbe().read(NOW)
+def test_kimi_without_key_or_binary_and_devin_are_unknown() -> None:
+    kimi = KimiProbe(which=lambda _: None).read(NOW)
     assert [r.window for r in kimi] == ["5h", "month"]
-    assert all(r.percent_left is None and "me848843" in (r.reason or "") for r in kimi)
+    assert all(r.percent_left is None and r.reason == "kimi-not-found" for r in kimi)
     (devin,) = DevinProbe().read(NOW)
     assert devin.percent_left is None and "me573300" in (devin.reason or "")
 
@@ -490,7 +490,7 @@ def test_live_probes_print_one_line_per_window_and_fold_into_raw_pools(
     agy_week = WindowReading(
         "agy", "gemini-weekly", 75.0, None, "agy usage --json", NOW
     )
-    kimi = KimiProbe()
+    kimi = KimiProbe(which=lambda _: None)
     monkeypatch.setattr(
         view,
         "_pools",
@@ -514,9 +514,7 @@ def test_live_probes_print_one_line_per_window_and_fold_into_raw_pools(
     got = next(x for x in probes.splitlines() if x.startswith("claude"))
     assert "left  59%" in got and got.endswith("claude_quota_snapshot, 3m ago")
     unknown = next(x for x in lines if x.startswith("kimi") and "month" in x)
-    assert unknown.endswith(
-        "unknown (plan figure only in the Kimi TUI /usage (me848843))"
-    )
+    assert unknown.endswith("unknown (kimi-not-found)")
 
 
 def test_default_collect_reads_only_the_cached_ledger(
@@ -686,7 +684,9 @@ def test_a_live_reading_older_than_the_ledger_leaves_the_row_alone() -> None:
 
 
 def test_collect_without_a_database_still_prints_probe_lines() -> None:
-    data = view.collect(None, now=NOW, probes=[KimiProbe(), ClaudeProbe(None)])
+    data = view.collect(
+        None, now=NOW, probes=[KimiProbe(which=lambda _: None), ClaudeProbe(None)]
+    )
     text = view.render(data)
     assert "unknown (no database)" in text
     assert "no database: pool ledger unavailable" in text
@@ -1172,7 +1172,11 @@ def test_invalid_enforced_db_role_still_prints_independent_readings(
     monkeypatch.setattr(
         view,
         "default_probes",
-        lambda s: [ClaudeProbe(s), CodexProbe(tmp_path), KimiProbe()],
+        lambda s: [
+            ClaudeProbe(s),
+            CodexProbe(tmp_path),
+            KimiProbe(which=lambda _: None),
+        ],
     )
     # Render at the same instant used to construct the quota window.
     monkeypatch.setattr(view, "collect", partial(view.collect, now=NOW))

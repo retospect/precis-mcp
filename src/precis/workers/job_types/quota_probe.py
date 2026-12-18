@@ -205,8 +205,20 @@ def _dispatch(
     if ctx.is_cancel_requested():
         ctx.set_status("cancelled")
         return
+    resolved_probes = probes
+    if resolved_probes is None and "kimi" in req.vendors:
+        from precis.load.agy import AgyProbe
+        from precis.load.codex import CodexProbe
+        from precis.load.kimi import KimiProbe
+        from precis.utils.llm.kimi import make_usage_fetcher
+
+        resolved_probes = {
+            "agy": AgyProbe(),
+            "codex": CodexProbe(),
+            "kimi": KimiProbe(api_fetcher=make_usage_fetcher()),
+        }
     readings = collect_probe_readings(
-        req.vendors, now=now or datetime.now(UTC), probes=probes
+        req.vendors, now=now or datetime.now(UTC), probes=resolved_probes
     )
     if ctx.is_cancel_requested():
         ctx.set_status("cancelled")

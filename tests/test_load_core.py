@@ -132,7 +132,7 @@ def copied(
             ClaudeProbe(s),
             CodexProbe(tmp_path),
             AgyProbe(which=lambda _: None),
-            KimiProbe(),
+            KimiProbe(which=lambda _: None),
             DevinProbe(),
         ],
     )
@@ -198,7 +198,7 @@ def test_load_prints_every_source_and_writes_nothing(
     assert "claude  5h" in probes and "left  60%" in probes
     assert "codex   week" in probes and "left  88%" in probes
     assert "unknown (agy-not-found)" in probes
-    assert "unknown (plan figure only in the Kimi TUI /usage (me848843))" in probes
+    assert "unknown (kimi-not-found)" in probes
     raw = next(x for x in out.splitlines() if x.startswith("llm:codex:weekly"))
     assert " 88% " in raw and "fresh" in raw
     assert "RECORDED" not in out

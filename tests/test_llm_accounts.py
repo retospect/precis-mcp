@@ -46,6 +46,7 @@ SEEDED_POOLS = (
     "llm:claude-sub:fable",
     "llm:codex:5h",
     "llm:codex:weekly",
+    "llm:kimi:5h",
     "llm:kimi:monthly",
     "llm:devin:sessions",
     "llm:devin:acu",
@@ -431,7 +432,7 @@ class TestSeededAccounts:
         assert kimi is not None
         assert kimi.enabled is False
         assert kimi.api_key_ref == "KIMI_CODE_API_KEY"
-        assert kimi.pools == ("llm:kimi:monthly",)
+        assert kimi.pools == ("llm:kimi:5h", "llm:kimi:monthly")
 
         metered = get_account(store, "metered")
         assert metered is not None
@@ -506,6 +507,7 @@ class TestSeededPools:
             "llm:claude-sub:7d",
             "llm:codex:5h",
             "llm:codex:weekly",
+            "llm:kimi:5h",
             "llm:kimi:monthly",
             "llm:devin:acu",
             "llm:openrouter:credits",
@@ -521,7 +523,10 @@ class TestSeededPools:
         assert pools["llm:claude-sub:7d"].reset_rule == "rolling:604800"
         assert pools["llm:codex:weekly"].reset_rule == "rolling:604800"
         assert pools["llm:codex:5h"].reset_rule == "rolling:18000"
-        assert pools["llm:kimi:monthly"].reset_rule is None
+        assert pools["llm:kimi:5h"].reset_rule == "rolling:18000"
+        assert pools["llm:kimi:5h"].unit == "percent"
+        assert pools["llm:kimi:monthly"].reset_rule == "rolling:2592000"
+        assert pools["llm:kimi:monthly"].unit == "percent"
         assert pools["llm:devin:sessions"].reset_rule is None
         acu = pools["llm:devin:acu"]
         assert acu.reset_rule == "calendar:weekly:sun:08:00@Etc/UTC"

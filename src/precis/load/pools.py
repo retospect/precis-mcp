@@ -22,6 +22,7 @@ POOL_KEYS: Mapping[tuple[str, str], str] = MappingProxyType(
         ("agy", "gemini-weekly"): "llm:agy:geminiweekly",
         ("agy", "3p-5h"): "llm:agy:3p5h",
         ("agy", "3p-weekly"): "llm:agy:3pweekly",
+        ("kimi", "5h"): "llm:kimi:5h",
         ("kimi", "month"): "llm:kimi:monthly",
         ("devin", "week"): "llm:devin:sessions",
     }
@@ -36,6 +37,7 @@ POOL_PROBE_MODE: Mapping[str, str] = MappingProxyType(
         "codex rollout": "passive",
         "agy": "active",
         "claude": "active",
+        "kimi": "active",
     }
 )
 
