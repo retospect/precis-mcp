@@ -511,7 +511,7 @@ def test_park_only_gate_pool_is_transparent_until_parked_and_isolates_fable() ->
     fable_r, opus_r = rep_open.rows
     assert fable_r.admission == "open"
     assert fable_r.advice == av.USE_QUICKLY
-    assert fable_r.binding_pool == "llm:claude-sub:5h"
+    assert fable_r.binding_pool == "llm:claude-sub:7d"
     assert fable_r.run == "claude -p --model fable"
     assert opus_r.admission == "open" and opus_r.advice == av.USE_QUICKLY
 
@@ -552,3 +552,36 @@ def test_local_serving_status_joins_serving_metrics() -> None:
     stale = {"gpu-node-1": ServingRow("gpu-node-1", 0.0, 0.0, 0.0, 400.0, True)}
     rep_stale = evaluate_availability(ov, {}, NOW, serving=stale)
     assert rep_stale.rows[0].status_token == "local · gpu-node-1 stale"
+    assert rep.rows[0].binding_urgency == pytest.approx(av.NO_COST_URGENCY)
+    assert rep_stale.rows[0].binding_urgency is None
+
+
+def test_unstarted_full_5h_defers_to_weekly_and_idle_5h_defers_to_monthly() -> None:
+    # AGY 3P: unstarted 100% 5h (resets_at=None) must not hide 3pweekly.
+    agy_5h = _pool("llm:agy:3p5h", left=100, window_left=None, seconds=H5)
+    agy_wk = _pool("llm:agy:3pweekly", left=86, window_left=81, seconds=WEEK)
+    agy_o = _offering("opus@agy/agy", ("llm:agy:3p5h", "llm:agy:3pweekly"))
+    (agy_row,) = evaluate_availability(_overlay(agy_o), [agy_5h, agy_wk], NOW).rows
+    assert agy_row.binding_pool == "llm:agy:3pweekly"
+    assert agy_row.binding_credits_pct == pytest.approx(86.0)
+    assert agy_row.advice == av.ON_PACE
+
+    # Kimi: idle 100% 5h (+0.13) must not hide monthly 68% (+0.72 use quickly).
+    kimi_5h = _pool("llm:kimi:5h", left=100, window_left=85, seconds=H5)
+    kimi_mo = _pool("llm:kimi:monthly", left=68, window_left=29, seconds=2_592_000)
+    kimi_o = _offering("kimi@kimi_tree/kimi", ("llm:kimi:5h", "llm:kimi:monthly"))
+    (kimi_row,) = evaluate_availability(_overlay(kimi_o), [kimi_5h, kimi_mo], NOW).rows
+    assert kimi_row.binding_pool == "llm:kimi:monthly"
+    assert kimi_row.binding_credits_pct == pytest.approx(68.0)
+    assert kimi_row.advice == av.USE_QUICKLY
+
+    # Free offerings carry mild positive urgency; metered offerings stay None.
+    free_o = _offering("swe@devin_tree/devin", (), billing="free", cleverness_rank=1)
+    paid_o = _offering(
+        "fable@devin_tree/devin", (), billing="metered", cleverness_rank=2
+    )
+    free_row, paid_row = evaluate_availability(
+        _overlay(free_o, paid_o), {}, NOW, include_all=True
+    ).rows
+    assert free_row.binding_urgency == pytest.approx(av.NO_COST_URGENCY)
+    assert paid_row.binding_urgency is None

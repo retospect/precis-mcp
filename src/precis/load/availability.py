@@ -66,6 +66,8 @@ URGENCY_BAND = 0.30
 #: Added to the time share in the urgency denominator so the last minutes
 #: of a window do not blow the score up.
 URGENCY_DAMPING = 0.25
+#: Mild positive urgency for open zero-marginal-cost offerings (free / local).
+NO_COST_URGENCY = 0.20
 
 _SEVERITY: Mapping[str, int] = {"open": 1, "held-bg": 2, "exhausted": 3}
 _ADMITTED: Mapping[str, tuple[bool, bool, bool]] = {
@@ -315,6 +317,23 @@ def _short(w: WindowEval) -> float:
     return float(w.cadence_s) if w.cadence_s is not None else float("inf")
 
 
+def _long(w: WindowEval) -> float:
+    return float(w.cadence_s) if w.cadence_s is not None else 0.0
+
+
+def _unstarted_full(w: WindowEval) -> bool:
+    """An open, fresh window sitting at 100% with no active reset clock yet
+    (e.g. an unstarted 5h bucket reporting ``Quota available``): completely
+    unconstrained, so it should never mask its weekly/monthly sibling."""
+    return (
+        w.admission == "open"
+        and w.freshness == "fresh"
+        and w.credits_remaining_pct is not None
+        and w.credits_remaining_pct >= 100.0
+        and w.resets_at is None
+    )
+
+
 def _bind(
     windows: Sequence[WindowEval], missing: bool
 ) -> tuple[Admission, WindowEval | None, str | None]:
@@ -345,12 +364,32 @@ def _bind(
         return admission, binding, None
     scored = [w for w in blocked if w.urgency is not None]
     unscored = sorted(
-        (w for w in blocked if w.urgency is None and not w.park_only),
+        (
+            w
+            for w in blocked
+            if w.urgency is None and not w.park_only and not _unstarted_full(w)
+        ),
         key=lambda w: (_short(w), w.pool_key),
     )
-    best = min(scored, key=lambda w: (w.urgency, w.pool_key)) if scored else None
-    if best is not None and best.urgency is not None:
-        if best.urgency < 0 or not (unscored or missing):
+    negative = [w for w in scored if w.urgency is not None and w.urgency < 0]
+    if negative:
+        best = min(
+            negative,
+            key=lambda w: (w.urgency if w.urgency is not None else 0.0, w.pool_key),
+        )
+        return "open", best, best.advice
+    if scored:
+        # Every scored window is on pace or ahead (>= 0): surface the longest
+        # budget window (weekly/monthly) instead of an idle short 5h window.
+        best = max(
+            scored,
+            key=lambda w: (
+                _long(w),
+                w.urgency if w.urgency is not None else 0.0,
+                w.pool_key,
+            ),
+        )
+        if not (unscored or missing):
             return "open", best, best.advice
         # A sibling window cannot be judged: no optimistic advice.
         return "open", unscored[0] if unscored else best, None
@@ -399,6 +438,15 @@ def evaluate_offering(
         for w in windows
         if w.admission != "open" and w.retry_at and w.retry_at > now
     ]
+    status_token = _status_token(offering, serving)
+    binding_urgency = binding.urgency if binding else None
+    if (
+        binding_urgency is None
+        and admission == "open"
+        and offering.billing in ("free", "local")
+        and not (status_token and status_token.endswith(" stale"))
+    ):
+        binding_urgency = NO_COST_URGENCY
     return OfferingAvailability(
         key=offering.key,
         label=offering.label,
@@ -413,11 +461,11 @@ def evaluate_offering(
         admission=admission,
         admitted_by_class=_by_class(admission),
         advice=advice,
-        status_token=_status_token(offering, serving),
+        status_token=status_token,
         binding_pool=binding.pool_key if binding else None,
         binding_credits_pct=binding.credits_remaining_pct if binding else None,
         binding_time_pct=binding.time_remaining_pct if binding else None,
-        binding_urgency=binding.urgency if binding else None,
+        binding_urgency=binding_urgency,
         binding_resets_at=binding.resets_at if binding else None,
         binding_cadence=binding.cadence if binding else None,
         binding_freshness=binding.freshness if binding else "unknown",
@@ -555,6 +603,7 @@ def admission_text(row: OfferingAvailability) -> str:
 
 
 __all__ = [
+    "NO_COST_URGENCY",
     "ON_PACE",
     "OWNED_BILLING",
     "USE_QUICKLY",
