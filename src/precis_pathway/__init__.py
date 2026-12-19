@@ -14,7 +14,7 @@ imports the **pure** ``autocatpath`` engine
 precis's own types directly — no cross-repo seam.
 
 Tool surface is **TOON-first**: the LLM reads/argues the reaction network
-as data (``format.toon`` tables, ``search``-shaped), never a picture.
+as data (``mcp_dispatch.toon`` tables, ``search``-shaped), never a picture.
 ``put(mode='preview')`` frames a network with no compute; ``view='analysis'``
 is the objective the optimiser reads (rate-limiting Eₐ + selectivity +
 confidence); ``view='compare'`` ranks candidates (rows) along the

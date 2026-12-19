@@ -1630,7 +1630,7 @@ def render_markdown(value: str) -> Markup:
 #
 # Handler ``get`` output is plain text, but a lot of it is *tabular*:
 # every ``Next:`` hint block is a TOON table (tab-separated rows, the
-# header wrapped in ``{...}`` — see ``precis.format.toon``), and the
+# header wrapped in ``{...}`` — see ``mcp_dispatch.toon``), and the
 # oracle kind is used as a general tab-delimited text share. Inside a
 # ``<pre>`` those tabs land on fixed 8-col tab-stops, so the columns
 # don't line up and the tabularity is invisible. ``linkify_toon`` splits
@@ -1668,7 +1668,7 @@ def _toon_header_cells(cells: list[str]) -> list[str] | None:
     the de-braced column names; else ``None``.
 
     The braces are visible markers on the first cell's open and the last
-    cell's close (``precis.format.toon._braced_header``), so we peel one
+    cell's close (``mcp_dispatch.toon._braced_header``), so we peel one
     ``{`` off the front and one ``}`` off the back.
     """
     if not cells:

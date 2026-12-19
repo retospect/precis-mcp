@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from mcp_dispatch import toon
 
 from precis.cli.main import _build_parser
 from precis.cli.worker import (
@@ -28,7 +29,6 @@ from precis.cli.worker import (
     _should_register,
 )
 from precis.embedder import MockEmbedder, RemoteEmbedder
-from precis.format import toon
 from precis.store import Store
 from precis.workers.registry import SERVICES_BY_NAME, service_names_for_profile
 

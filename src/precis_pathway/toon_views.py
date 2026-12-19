@@ -1,6 +1,6 @@
 """TOON renderings of pathway data — the LLM-facing tables.
 
-Uses precis's own ``format.toon`` serialiser (braced ``{col⇥col}`` header,
+Uses ``mcp_dispatch.toon`` (braced ``{col⇥col}`` header,
 TAB-separated homogeneous rows) so pathway output reads exactly like ``search``.
 Numbers are pre-formatted to strings (2 dp) in the per-pathway tables — TOON
 renders floats via ``repr`` otherwise, which spends tokens on
@@ -20,7 +20,8 @@ from collections import Counter
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from precis.format import toon
+from mcp_dispatch import toon
+
 from precis.format.table_lens import lens_response, parse_lens_args
 from precis.mcpd.verbcall import render_verb
 from precis.quest.correction_policy import correction_policy, policy_era

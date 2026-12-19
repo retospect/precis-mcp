@@ -15,7 +15,7 @@ tab/newline/carriage-return are percent-escaped (``%XX``) in the name /
 unit / from / formula parts, so any stored name — including one carrying
 `` [mm]``-shaped text — round-trips through the grammar losslessly. The
 ``id:`` prefix itself is emitted verbatim. Data cells use the stock TOON
-quoting (:mod:`precis.format.toon`): wrapped in ``"…"`` only on
+quoting (:mod:`mcp_dispatch.toon`): wrapped in ``"…"`` only on
 tab/newline/CR.
 
 The same grammar is the write channel:
@@ -56,8 +56,9 @@ import re
 from collections import Counter
 from typing import Any
 
+from mcp_dispatch import toon as _toon
+
 from precis.errors import BadInput
-from precis.format import toon as _toon
 from precis.mcpd.verbcall import render_verb
 from precis.utils.fractional import even_keys, key_between
 from precis.utils.table_data import (

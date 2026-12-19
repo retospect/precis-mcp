@@ -39,8 +39,8 @@ from typing import Any
 
 import numpy as np
 from ase.data import atomic_numbers, covalent_radii
+from mcp_dispatch import toon
 
-from precis.format import toon
 from precis.structure import invariants, preflight, probe
 from precis.structure.scene import Scene
 from precis_estimate.data.hammer_norskov import D_BAND_CENTERS_EV

@@ -15,7 +15,7 @@ rather than by band, so a doped-slab series reads as adjacent rows.
 Two renderings share the same rows: :func:`render_results_table` (a
 fixed-width text table for the tick prompt) and the quest handler's
 ``view='results'`` (the same rows as a TOON table,
-:mod:`precis.format.toon`; the text copy is opt-in there via
+:mod:`mcp_dispatch.toon`; the text copy is opt-in there via
 ``args={'format': 'text'}`` — gr592661).
 
 Measure cells carry the **stored numbers**, never display roundings: the

@@ -29,9 +29,8 @@ and an executable continuation together under the runtime response budget.
 Cursors identify an ordered result set, so changes during paging require a
 fresh read rather than risking duplicate or skipped rows.
 
-The TOON serialiser is also exported as ``precis.format.toon``
-for callers that want to reach for it directly (e.g. tests that
-exercise the dump/load roundtrip).
+The TOON serialiser lives in :mod:`mcp_dispatch.toon` and is re-exported
+here as :data:`toon` for convenience.
 """
 
 from __future__ import annotations
@@ -40,7 +39,9 @@ import os
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from precis.format import _json, table, toon
+from mcp_dispatch import toon
+
+from precis.format import _json, table
 
 # Module-level singleton. Mutating it (via :func:`register`) is the
 # supported extension hook; we expose it directly rather than

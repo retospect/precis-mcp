@@ -2,7 +2,7 @@
 
 A title or summary holding a tab or a line break must not fake a row,
 shift a column, or read as the end of the table. The cell encoder
-(``precis.format.toon.escape_cell``) writes each such character as a
+(``mcp_dispatch.toon.escape_cell``) writes each such character as a
 visible escape; ``load`` reverses it.
 
 Rows are counted with ``str.splitlines``, which honours every line
@@ -12,9 +12,9 @@ break listed here, so the row count is what a line-based reader sees.
 from __future__ import annotations
 
 import pytest
+from mcp_dispatch.toon import dump, load
 
 from precis.format import render_agent_table
-from precis.format.toon import dump, load
 
 #: name → character: tab plus every line break ``str.splitlines`` honours.
 BREAKERS = {

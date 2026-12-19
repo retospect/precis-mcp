@@ -2,7 +2,7 @@
 
 No geometry needed: every number here is a per-element property lookup
 (`mendeleev`) or a pairwise arithmetic combination of two such lookups.
-Renders as `precis.format.toon` tables (the same shape `search` and
+Renders as `mcp_dispatch.toon` tables (the same shape `search` and
 `precis_pathway`'s views use) so the panel reads as data, not prose.
 
 `mendeleev` is imported **inside** `composition_panel` (call time), not at
@@ -19,8 +19,8 @@ from itertools import combinations
 from typing import Any
 
 from ase.data import atomic_numbers, covalent_radii, ground_state_magnetic_moments
+from mcp_dispatch import toon
 
-from precis.format import toon
 from precis_estimate.data.hammer_norskov import D_BAND_CENTERS_EV
 
 _DASH = "—"

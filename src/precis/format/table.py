@@ -18,7 +18,7 @@ data, but rows themselves are not separated — cramming a `├──┤`
 between every row triples the line count without helping readability.
 
 The renderer accepts the same `data` / `schema` arguments as
-`precis.format.toon.dump`; scalar coercion is identical so an
+`mcp_dispatch.toon.dump`; scalar coercion is identical so an
 operator switching between formats sees the same cell contents.
 """
 
@@ -27,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from precis.format.toon import escape_cell
+from mcp_dispatch.toon import escape_cell
 
 # Box-drawing glyphs (`U+2500` family). ASCII-printable in any
 # monospace terminal. Listed here so a future change is one spot,
@@ -125,7 +125,7 @@ def _resolve_columns(
 def _stringify(value: Any) -> str:
     """Render a cell value to its display string.
 
-    Kept aligned with `precis.format.toon._encode_cell` (minus the
+    Kept aligned with `mcp_dispatch.toon._encode_cell` (minus the
     quoting step) so an operator who switches between ``--format
     toon`` and ``--format table`` sees the same cell contents — the
     tab and line-break escapes included, so a cell cannot break a box

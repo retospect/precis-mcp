@@ -3075,15 +3075,15 @@ cli = [
 
 [[package]]
 name = "mcp-dispatch"
-version = "1.1.1"
+version = "1.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fastembed" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fa/8a/12dd004694cc7b7bc7bc2f3eec43d11101a1814825a5af8632e03544066b/mcp_dispatch-1.1.1.tar.gz", hash = "sha256:c9669a8454c4d83a0c53bb67391dfa2d693b5fade3256fe8c5a777a8c455758f", size = 361010, upload-time = "2026-12-14T22:11:14.516Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1c/b9/62e09f91051cd89099c947177f1d321b59df85f08b0ddeaa587f18452981/mcp_dispatch-1.2.0.tar.gz", hash = "sha256:a08fe65bfca0654cfd19a0d4c2491eae053550eeb7a5d7861105524e719e0bd9", size = 378840, upload-time = "2026-12-19T12:31:04.843Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/46/8c/da52b8139e88eb6281cbfbc5464146e01bc905305e052f41c5a07a2a798d/mcp_dispatch-1.1.1-py3-none-any.whl", hash = "sha256:c9771d0ff9a30ffb2093d1fe1b6ac3531d5393c97277c902a1cbaa9eb252a852", size = 203469, upload-time = "2026-12-14T22:11:13.232Z" },
+    { url = "https://files.pythonhosted.org/packages/a3/dd/785952420fd428b85a7ee9b6fca6596bbfa63f64942c0cb9bf6b9dcb194c/mcp_dispatch-1.2.0-py3-none-any.whl", hash = "sha256:464297f87327fff3e84696f40a58715836a130dc8b9287d4381bba193a2b3391", size = 210178, upload-time = "2026-12-19T12:31:03.059Z" },
 ]
 
 [[package]]
@@ -4412,7 +4412,7 @@ requires-dist = [
     { name = "marker-pdf", marker = "sys_platform != 'win32' and extra == 'paper'", specifier = ">=1.0" },
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "mcp", extras = ["cli"], specifier = ">=1.30,<2" },
-    { name = "mcp-dispatch", specifier = ">=1.1.1,<2" },
+    { name = "mcp-dispatch", specifier = ">=1.2.0,<2" },
     { name = "mcp-dispatch-pg", specifier = ">=0.2.0,<0.3" },
     { name = "mcp-dispatch-store", specifier = ">=0.1.0,<0.2" },
     { name = "mendeleev", marker = "extra == 'estimate'", specifier = ">=1.2.0" },

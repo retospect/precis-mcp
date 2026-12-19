@@ -395,8 +395,8 @@ def _cell(value: object) -> str:
 
 
 def to_toon(view: LoadView) -> str:
-    """Two compact tab-delimited TOON tables via ``precis.format.toon.dump``."""
-    from precis.format import toon
+    """Two compact tab-delimited TOON tables via ``mcp_dispatch.toon.dump``."""
+    from mcp_dispatch import toon
 
     rep = view.availability
     out = [
