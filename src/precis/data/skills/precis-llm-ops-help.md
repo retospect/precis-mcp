@@ -110,13 +110,22 @@ background calls (`subscription_cap`).
 resets. Neither has a known limit and both are estimates, not
 provider-reported balances, so both read `pacing=unknown` by design.
 
-`llm:codex:5h`, `llm:codex:weekly` and the four Antigravity pools
+`llm:codex:5h`, `llm:codex:weekly`, the four Antigravity pools
 (`llm:agy:geminiweekly`, `llm:agy:gemini5h`, `llm:agy:3pweekly`,
-`llm:agy:3p5h`) are filled by the per-host `quota_probe` job: it reads that
-host's newest Codex rollout and `agy usage --json`, and writes only while
-the owner's `quota_probe:grants` setting names that host, the job's
-principal and its accounts. The agy pools are observation-only: no account
-draws from them yet, so they never pause a lane.
+`llm:agy:3p5h`), and the Kimi Code pools (`llm:kimi:5h`, `llm:kimi:monthly`)
+are filled by the per-host `quota_probe` job: it reads that host's newest
+Codex rollout, `agy usage --json`, and Kimi (`KIMI_CODE_API_KEY` `/usages`
+with `kimi` CLI `/status` fallback), and writes only while the owner's
+`quota_probe:grants` setting names that host, the job's principal and its
+accounts. The agy pools are observation-only, and `llm:claude-sub:fable` is a
+park-only gate so a Fable refusal never parks Opus or Sonnet.
+
+For the combined cleverness-and-urgency table backed by the
+`config:model-availability` display overlay, use `precis load` (or `/llm/pools`
+in the web UI): `--toon` prints compact tab-separated tables, `--all` includes metered
+offerings, `--sort pick|urgency|coding|reasoning|cleverness` reorders rows
+(`pick` sorts open offerings by `plan`/`exec`/`code` group then highest
+urgency), and `--group` + `--exclude-vendor` filter for cross-vendor review.
 
 ## What would the router choose for a task kind? /preview
 

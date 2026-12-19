@@ -19,13 +19,13 @@ PARAMS = {
     "properties": {
         "vendors": {
             "type": "array",
-            "items": {"enum": ["agy", "codex"]},
+            "items": {"enum": ["agy", "codex", "kimi"]},
             "minItems": 1,
             "uniqueItems": True,
         },
         "account_map": {
             "type": "object",
-            "properties": {"agy": _ACCOUNT, "codex": _ACCOUNT},
+            "properties": {"agy": _ACCOUNT, "codex": _ACCOUNT, "kimi": _ACCOUNT},
             "additionalProperties": False,
         },
         "expected_host": {"type": "string", "minLength": 1, "maxLength": 253},
@@ -49,5 +49,12 @@ CAPABILITIES = (
         handler=_HANDLER,
         params=PARAMS,
         needs=(Tool("codex"),),
+    ),
+    Capability(
+        name="quota_probe_kimi",
+        summary="Read this host's Kimi Code quota windows into the pool ledger.",
+        handler=_HANDLER,
+        params=PARAMS,
+        needs=(Tool("kimi"),),
     ),
 )

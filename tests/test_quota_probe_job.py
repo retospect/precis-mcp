@@ -103,6 +103,7 @@ def test_manifest_passes_check_manifest_with_tool_needs() -> None:
     assert keys == {
         "quota_probe_agy": ["tool:agy"],
         "quota_probe_codex": ["tool:codex"],
+        "quota_probe_kimi": ["tool:kimi"],
     }
     assert all(c.params == qp.PARAMS_SCHEMA for c in manifest.CAPABILITIES)
     assert _forbidden(_imported(("precis.load.manifest",))) == []

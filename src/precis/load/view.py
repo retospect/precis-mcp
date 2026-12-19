@@ -390,40 +390,40 @@ def render(view: LoadView) -> str:
     return "\n".join(out)
 
 
-def _toon_cell(value: object) -> str:
-    text = "-" if value is None or value == "" else str(value)
-    return text.replace("\t", " ").replace("\n", " ")
+def _cell(value: object) -> str:
+    return "-" if value is None or value == "" else str(value)
 
 
 def to_toon(view: LoadView) -> str:
-    """Two compact tab-delimited TOON tables: availability and hosts."""
+    """Two compact tab-delimited TOON tables via ``precis.format.toon.dump``."""
+    from precis.format import toon
+
     rep = view.availability
     out = [
         f"# LOAD {view.generated_at:%Y-%m-%d %H:%M}Z  billing={','.join(rep.billing)}"
     ]
     if rep.overlay_error:
         out.append(f"# overlay_error: {rep.overlay_error}")
-        out.append("{pool\trem\ttime\turg\treset\tstatus\tfresh}")
-        for w in rep.raw_pools:
-            adm = w.admission + (f", {w.advice}" if w.advice else "")
-            out.append(
-                "\t".join(
-                    _toon_cell(v)
-                    for v in (
-                        w.pool_key,
-                        fmt_pct(w.credits_remaining_pct),
-                        fmt_pct(w.time_remaining_pct),
-                        fmt_urgency(w.urgency),
-                        fmt_reset(w.cadence, w.resets_at),
-                        adm,
-                        fmt_freshness(w.freshness, w.age_s),
-                    )
-                )
-            )
-    else:
+        raw_rows = [
+            {
+                "pool": _cell(w.pool_key),
+                "rem": _cell(fmt_pct(w.credits_remaining_pct)),
+                "time": _cell(fmt_pct(w.time_remaining_pct)),
+                "urg": _cell(fmt_urgency(w.urgency)),
+                "reset": _cell(fmt_reset(w.cadence, w.resets_at)),
+                "status": _cell(w.admission + (f", {w.advice}" if w.advice else "")),
+                "fresh": _cell(fmt_freshness(w.freshness, w.age_s)),
+            }
+            for w in rep.raw_pools
+        ]
         out.append(
-            "{model\tctx\tcode\treas\trem\ttime\turg\treset\tstatus\tpool\tfresh\trun}"
+            toon.dump(
+                raw_rows,
+                schema=["pool", "rem", "time", "urg", "reset", "status", "fresh"],
+            )
         )
+    else:
+        avail_rows = []
         for r in rep.rows:
             adm = admission_text(r)
             if r.blocking_retry_at is not None:
@@ -433,30 +433,45 @@ def to_toon(view: LoadView) -> str:
                 if r.binding_pool
                 else "-"
             )
-            out.append(
-                "\t".join(
-                    _toon_cell(v)
-                    for v in (
-                        r.label,
-                        fmt_ctx(r.context_window),
-                        fmt_score(r.coding),
-                        fmt_score(r.reasoning),
-                        fmt_pct(r.binding_credits_pct),
-                        fmt_pct(r.binding_time_pct),
-                        fmt_urgency(r.binding_urgency),
-                        fmt_reset(r.binding_cadence, r.binding_resets_at),
-                        adm,
-                        r.binding_pool or "-",
-                        fresh,
-                        r.run or "-",
-                    )
-                )
+            avail_rows.append(
+                {
+                    "model": _cell(r.label),
+                    "ctx": _cell(fmt_ctx(r.context_window)),
+                    "code": _cell(fmt_score(r.coding)),
+                    "reas": _cell(fmt_score(r.reasoning)),
+                    "rem": _cell(fmt_pct(r.binding_credits_pct)),
+                    "time": _cell(fmt_pct(r.binding_time_pct)),
+                    "urg": _cell(fmt_urgency(r.binding_urgency)),
+                    "reset": _cell(fmt_reset(r.binding_cadence, r.binding_resets_at)),
+                    "status": _cell(adm),
+                    "pool": _cell(r.binding_pool),
+                    "fresh": _cell(fresh),
+                    "run": _cell(r.run),
+                }
             )
+        out.append(
+            toon.dump(
+                avail_rows,
+                schema=[
+                    "model",
+                    "ctx",
+                    "code",
+                    "reas",
+                    "rem",
+                    "time",
+                    "urg",
+                    "reset",
+                    "status",
+                    "pool",
+                    "fresh",
+                    "run",
+                ],
+            )
+        )
     srv = {s.host: s for s in view.serving.rows}
     hst = {h.host: h for h in view.hosts.rows}
-    all_hosts = sorted(set(srv) | set(hst))
-    out += ["", "{host\trunning\tqueued\tkv\tload1\tmem\tslices\tage}"]
-    for name in all_hosts:
+    host_rows = []
+    for name in sorted(set(srv) | set(hst)):
         s = srv.get(name)
         h = hst.get(name)
         kv = None if s is None or s.kv_usage is None else fmt_pct(s.kv_usage * 100)
@@ -465,21 +480,34 @@ def to_toon(view: LoadView) -> str:
             s.stale if s is not None else False
         )
         age_txt = fmt_age(age_s) + (" STALE" if stale else "")
-        out.append(
-            "\t".join(
-                _toon_cell(v)
-                for v in (
-                    name,
-                    "-" if s is None else _num(s.running, "{:.0f}"),
-                    "-" if s is None else _num(s.queued, "{:.0f}"),
-                    kv or "-",
-                    "-" if h is None else _num(h.load1, "{:.2f}"),
-                    "-" if h is None else fmt_pct(h.mem_used_pct),
-                    "-" if h is None else _num(h.slices_running, "{:.0f}"),
-                    age_txt,
-                )
-            )
+        host_rows.append(
+            {
+                "host": _cell(name),
+                "running": "-" if s is None else _cell(_num(s.running, "{:.0f}")),
+                "queued": "-" if s is None else _cell(_num(s.queued, "{:.0f}")),
+                "kv": _cell(kv),
+                "load1": "-" if h is None else _cell(_num(h.load1, "{:.2f}")),
+                "mem": "-" if h is None else _cell(fmt_pct(h.mem_used_pct)),
+                "slices": "-" if h is None else _cell(_num(h.slices_running, "{:.0f}")),
+                "age": _cell(age_txt),
+            }
         )
+    out += [
+        "",
+        toon.dump(
+            host_rows,
+            schema=[
+                "host",
+                "running",
+                "queued",
+                "kv",
+                "load1",
+                "mem",
+                "slices",
+                "age",
+            ],
+        ),
+    ]
     return "\n".join(out)
 
 
