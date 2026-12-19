@@ -465,8 +465,8 @@ def availability_telemetry(
         "admission": bound.admission,
         "advice": bound.advice,
         "binding_pool": b.pool_key if b else None,
-        "binding_urgency": round(b.urgency, 4)
-        if b is not None and b.urgency is not None
+        "binding_urgency": round(bound.urgency, 4)
+        if bound.urgency is not None
         else None,
         "binding_freshness": b.freshness if b else "unknown",
         "binding_credits_pct": b.credits_remaining_pct if b else None,
@@ -476,15 +476,16 @@ def availability_telemetry(
 
 
 def _urgency(bound: availability.PoolsAvailability | None) -> float:
-    """The rank tie-break: the binding window's urgency when the offering
-    is open and that window fresh, else ``0.0`` — a stale, idle, reset or
+    """The rank tie-break: the unified urgency when the offering is open and
+    its binding window is fresh, else ``0.0`` — a stale, idle, reset or
     unknown figure never outranks a fresh "use quickly" one."""
     if bound is None or bound.admission != "open" or bound.binding is None:
         return 0.0
     b = bound.binding
-    if b.freshness != "fresh" or b.urgency is None or (bound.missing and b.urgency > 0):
+    u = bound.urgency
+    if b.freshness != "fresh" or u is None or (bound.missing and u > 0):
         return 0.0
-    return b.urgency
+    return u
 
 
 _STATE_ORDER = {"unknown": 0, "behind": 1, "on-pace": 2, "ahead": 3, "exhausted": 4}

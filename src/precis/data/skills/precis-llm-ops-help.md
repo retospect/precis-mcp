@@ -233,5 +233,6 @@ yet, so the pools read `pacing=unknown` until a usage report lands.
 
 ## See also
 
+- [[precis-load-help]] — model availability, quota headroom and host load (`load/get`)
 - [[precis-llm-help]] — the model catalog: choose, compare, review
 - [[precis-minter-help]] — meta.llm_tier → minter worker → model

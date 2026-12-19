@@ -211,12 +211,17 @@ def plugin_kinds() -> dict[str, type]:
 
 
 def all_kinds() -> dict[str, type]:
-    """Select each built-in's storage surface, then merge plugin wrappers."""
+    """Select each built-in's storage surface, then merge native and plugin wrappers."""
     from importlib import import_module
 
+    from precis.config import load_config
     from precis.content import core_kind_for
+    from precis.kind_gate import parse_disabled
+    from precis.load.plugin import Load
 
-    selected = {**plugin_kinds(), **KINDS}
+    off = parse_disabled(load_config().kinds_disabled)
+    native = {k: v for k, v in (("load", Load),) if k not in off}
+    selected = {**plugin_kinds(), **KINDS, **native}
     for kind in selected:
         if core_kind_for(kind) is not None:
             module = import_module(f"precis.mcpd.kinds.{kind.replace('-', '_')}_core")

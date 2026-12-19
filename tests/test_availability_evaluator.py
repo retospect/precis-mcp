@@ -251,17 +251,41 @@ def test_both_windows_dry_is_plain_exhausted() -> None:
     assert row.binding_pool == "llm:x:7d"
 
 
-def test_the_lowest_urgency_binds_across_windows() -> None:
-    five = _pool("llm:x:5h", left=10, window_left=90, seconds=H5)
-    week = _pool("llm:x:7d", left=80, window_left=30)
+def test_short_negative_urgency_smoothly_damps_weekly_urgency() -> None:
+    # Weekly +0.18 damped softly by a warm 5h (-0.11 -> +0.07, still weekly).
+    warm_5h = _pool("llm:x:5h", left=40, window_left=50, seconds=H5)
+    week_mild = _pool("llm:x:7d", left=86, window_left=69)
     o = _offering("m@a/x", ("llm:x:7d", "llm:x:5h"))
-    (row,) = evaluate_availability(_overlay(o), [five, week], NOW).rows
-    assert row.admission == "open"
-    assert row.binding_pool == "llm:x:5h"
-    assert row.binding_urgency == pytest.approx(-0.6957, abs=1e-3)
-    assert row.advice == av.USE_SPARINGLY
-    assert row.binding_freshness == "fresh"
-    assert {w.pool_key for w in row.windows} == {"llm:x:5h", "llm:x:7d"}
+    (row_warm,) = evaluate_availability(_overlay(o), [warm_5h, week_mild], NOW).rows
+    assert row_warm.admission == "open"
+    assert row_warm.binding_pool == "llm:x:7d"
+    assert row_warm.binding_urgency == pytest.approx(0.1809 - 0.1333, abs=1e-2)
+    assert row_warm.advice == av.ON_PACE
+    assert row_warm.binding_freshness == "fresh"
+    assert {w.pool_key for w in row_warm.windows} == {"llm:x:5h", "llm:x:7d"}
+
+    # Weekly +0.18 dragged negative by a nearly-dry 5h (-0.70 -> -0.51, binds 5h).
+    hot_5h = _pool("llm:x:5h", left=10, window_left=90, seconds=H5)
+    (row_hot,) = evaluate_availability(_overlay(o), [hot_5h, week_mild], NOW).rows
+    assert row_hot.admission == "open"
+    assert row_hot.binding_pool == "llm:x:5h"
+    assert row_hot.binding_urgency == pytest.approx(0.1809 - 0.6957, abs=1e-2)
+    assert row_hot.advice == av.USE_SPARINGLY
+
+    # Large weekly surplus (+0.91) + nearly-dry 5h (-0.70) cools from USE_QUICKLY
+    # to ON_PACE (+0.21) instead of jumping straight negative.
+    week_high = _pool("llm:x:7d", left=80, window_left=30)
+    (row_cool,) = evaluate_availability(_overlay(o), [hot_5h, week_high], NOW).rows
+    assert row_cool.binding_pool == "llm:x:7d"
+    assert row_cool.binding_urgency == pytest.approx(0.9091 - 0.6957, abs=1e-2)
+    assert row_cool.advice == av.ON_PACE
+
+    # When weekly is already negative, take the tighter of the two (no double penalty).
+    week_neg = _pool("llm:x:7d", left=30, window_left=50)  # -0.2667
+    (row_both_neg,) = evaluate_availability(_overlay(o), [hot_5h, week_neg], NOW).rows
+    assert row_both_neg.binding_pool == "llm:x:5h"
+    assert row_both_neg.binding_urgency == pytest.approx(-0.6957, abs=1e-3)
+    assert row_both_neg.advice == av.USE_SPARINGLY
 
 
 def test_a_missing_window_suppresses_use_quickly() -> None:

@@ -343,10 +343,10 @@ def _unstarted_full(w: WindowEval) -> bool:
 
 def _bind(
     windows: Sequence[WindowEval], missing: bool
-) -> tuple[Admission, WindowEval | None, str | None]:
-    """The offering's admission, its binding window and its advice."""
+) -> tuple[Admission, WindowEval | None, str | None, float | None]:
+    """The offering's admission, binding window, advice, and unified urgency."""
     if not windows:
-        return "open", None, None
+        return "open", None, None, None
     worst = max(_SEVERITY[w.admission] for w in windows)
     blocked = [w for w in windows if _SEVERITY[w.admission] == worst]
     if worst > _SEVERITY["open"]:
@@ -368,7 +368,7 @@ def _bind(
             ):
                 # A short or park-only gate ran dry inside a longer open window.
                 admission = "throttled"
-        return admission, binding, None
+        return admission, binding, None, None
     scored = [w for w in blocked if w.urgency is not None]
     unscored = sorted(
         (
@@ -378,17 +378,9 @@ def _bind(
         ),
         key=lambda w: (_short(w), w.pool_key),
     )
-    negative = [w for w in scored if w.urgency is not None and w.urgency < 0]
-    if negative:
-        best = min(
-            negative,
-            key=lambda w: (w.urgency if w.urgency is not None else 0.0, w.pool_key),
-        )
-        return "open", best, best.advice
     if scored:
-        # Every scored window is on pace or ahead (>= 0): surface the longest
-        # budget window (weekly/monthly) instead of an idle short 5h window.
-        best = max(
+        # Longest scored window (weekly/monthly) sets the base budget urgency.
+        primary = max(
             scored,
             key=lambda w: (
                 _long(w),
@@ -396,11 +388,40 @@ def _bind(
                 w.pool_key,
             ),
         )
+        assert primary.urgency is not None
+        shorter_neg = [
+            w
+            for w in scored
+            if w is not primary and w.urgency is not None and w.urgency < 0
+        ]
+        if shorter_neg:
+            worst_short = min(
+                shorter_neg,
+                key=lambda w: (w.urgency if w.urgency is not None else 0.0, w.pool_key),
+            )
+            assert worst_short.urgency is not None
+            if primary.urgency >= 0:
+                # Smoothly damp weekly/monthly urgency as a shorter 5h window
+                # inches toward its limit: ``long + min(0, short)``.
+                unified = primary.urgency + worst_short.urgency
+                binding = worst_short if unified < 0 else primary
+            else:
+                unified = min(primary.urgency, worst_short.urgency)
+                binding = (
+                    worst_short if worst_short.urgency < primary.urgency else primary
+                )
+        else:
+            unified = primary.urgency
+            binding = primary
+        if unified < 0:
+            return "open", binding, advice_for(unified), unified
         if not (unscored or missing):
-            return "open", best, best.advice
+            return "open", binding, advice_for(unified), unified
         # A sibling window cannot be judged: no optimistic advice.
-        return "open", unscored[0] if unscored else best, None
-    return "open", unscored[0] if unscored else blocked[0], None
+        if unscored:
+            return "open", unscored[0], None, None
+        return "open", binding, None, unified
+    return "open", unscored[0] if unscored else blocked[0], None, None
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,6 +434,7 @@ class PoolsAvailability:
     advice: str | None
     windows: tuple[WindowEval, ...]
     missing: tuple[str, ...]
+    urgency: float | None = None
 
 
 def evaluate_pools(
@@ -425,8 +447,8 @@ def evaluate_pools(
     share or binding."""
     windows = tuple(evaluate_window(pools[k], now) for k in keys if k in pools)
     missing = tuple(k for k in keys if k not in pools)
-    admission, binding, advice = _bind(windows, bool(missing))
-    return PoolsAvailability(admission, binding, advice, windows, missing)
+    admission, binding, advice, urgency = _bind(windows, bool(missing))
+    return PoolsAvailability(admission, binding, advice, windows, missing, urgency)
 
 
 def evaluate_offering(
@@ -446,7 +468,7 @@ def evaluate_offering(
         if w.admission != "open" and w.retry_at and w.retry_at > now
     ]
     status_token = _status_token(offering, serving)
-    binding_urgency = binding.urgency if binding else None
+    binding_urgency = bound.urgency
     if (
         binding_urgency is None
         and admission == "open"

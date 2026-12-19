@@ -437,8 +437,12 @@ def test_use_on_the_shared_window_shows_on_both_offerings() -> None:
         "llm:claude-sub:7d"
     )
     spent = after["claude-opus-5-5"]["availability"]
-    assert spent["binding_pool"] == "llm:claude-sub:5h"
-    assert spent["binding_urgency"] < 0
+    # Shared 5h burn (-0.13) smoothly damps weekly urgency (+0.91 -> +0.78) on both offerings.
+    assert spent["binding_pool"] == "llm:claude-sub:7d"
+    assert (
+        spent["binding_urgency"]
+        < before["claude-opus-5-5"]["availability"]["binding_urgency"]
+    )
 
 
 # ── 8. the lane shadow stamp ───────────────────────────────────────────
