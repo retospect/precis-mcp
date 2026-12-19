@@ -33,13 +33,21 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+)
 
 from precis.load import availability
+from precis.load import hosts as load_hosts
 from precis.load import serving as load_serving
 from precis.load.availability import AvailabilityReport, evaluate_availability
 from precis.load.overlay import BILLING_CLASSES
 from precis.load.overlay_store import read_overlay
+from precis.load.plugin import _interpret_query, _row_matches
+from precis.load.view import LoadView, to_json, to_toon
 from precis.utils.llm import keyword_route
 from precis.utils.llm.accounts import list_pools
 from precis.utils.llm.router import (
@@ -145,31 +153,68 @@ async def llm_op(request: Request) -> HTMLResponse:
 
 #: ``?billing=`` values: the two named filters plus one billing class each.
 _POOL_FILTERS = ("owned", "all", *sorted(BILLING_CLASSES))
+_VALID_GROUPS = frozenset({"plan", "exec", "code"})
+_VENDOR_CHOICES: tuple[tuple[str, str], ...] = (
+    ("openai", "OpenAI"),
+    ("claude", "Claude"),
+    ("google", "Google"),
+    ("moonshot", "Moonshot"),
+    ("devin", "Devin"),
+)
 
 
-def _pools_report(
+def _normalize_pool_params(
+    *,
+    billing: str,
+    sort: str,
+    group: str,
+    exclude_vendor: str,
+    q: str,
+) -> tuple[str, str, str, list[str] | None, tuple[str, ...], tuple[str, ...]]:
+    """Normalize URL query parameters and apply natural-language ``q`` hints."""
+    if billing not in _POOL_FILTERS:
+        billing = "owned"
+    explicit_sort = sort if sort in availability.SORT_MODES else None
+    explicit_group = group if group in _VALID_GROUPS else None
+    groups_inferred, eff_sort, text_tokens = _interpret_query(
+        q, group=explicit_group, sort=explicit_sort
+    )
+    if explicit_group is None and group and group != "all":
+        parts = [g.strip() for g in group.split(",") if g.strip()]
+        if parts and all(p in _VALID_GROUPS for p in parts):
+            groups_inferred = parts
+    eff_group = (
+        groups_inferred[0]
+        if groups_inferred and len(groups_inferred) == 1
+        else ("all" if not groups_inferred else ",".join(groups_inferred))
+    )
+    excluded = tuple(
+        dict.fromkeys(v.strip().lower() for v in exclude_vendor.split(",") if v.strip())
+    )
+    return billing, eff_sort, eff_group, groups_inferred, excluded, text_tokens
+
+
+def _pools_view(
     store: Any,
     billing: str,
     *,
-    sort: str = "cleverness",
-    group: str | None = None,
-    exclude_vendor: str | None = None,
-) -> AvailabilityReport:
-    """The shared evaluator over the cached ledger and the overlay (me8892398);
-    the CLI's ``precis load`` reads the same report."""
+    sort: str = "pick",
+    groups: list[str] | None = None,
+    excluded: tuple[str, ...] = (),
+    text_tokens: tuple[str, ...] = (),
+) -> LoadView:
+    """The shared evaluator + serving + hosts over the cached ledger (me8892398)."""
+    from dataclasses import replace
+
     now = datetime.now(UTC)
-    serving_by_host = {s.host: s for s in load_serving.read(store, now).rows}
-    groups = (
-        tuple(g.strip() for g in group.split(",") if g.strip())
-        if group and group != "all"
-        else None
+    serving_block = load_serving.read(store, now)
+    hosts_block = (
+        load_hosts.read(store, now)
+        if hasattr(store, "recent_heartbeats")
+        else load_hosts.HostsBlock(())
     )
-    excluded = (
-        tuple(v.strip() for v in exclude_vendor.split(",") if v.strip())
-        if exclude_vendor
-        else None
-    )
-    return evaluate_availability(
+    serving_by_host = {s.host: s for s in serving_block.rows}
+    report = evaluate_availability(
         read_overlay(store),
         list_pools(store),
         now,
@@ -177,49 +222,181 @@ def _pools_report(
         include_all=billing == "all",
         serving=serving_by_host,
         groups=groups,
-        exclude_vendors=excluded,
+        exclude_vendors=excluded or None,
         sort=sort,
     )
+    if text_tokens and report.rows:
+        matched = tuple(r for r in report.rows if _row_matches(r, text_tokens))
+        report = replace(report, rows=matched)
+    return LoadView(
+        generated_at=now,
+        availability=report,
+        serving=serving_block,
+        hosts=hosts_block,
+    )
+
+
+def _pools_report(
+    store: Any,
+    billing: str,
+    *,
+    sort: str = "pick",
+    group: str | None = None,
+    exclude_vendor: str | None = None,
+) -> AvailabilityReport:
+    """Back-compat helper returning just the AvailabilityReport."""
+    groups = (
+        [g.strip() for g in group.split(",") if g.strip()]
+        if group and group != "all"
+        else None
+    )
+    excluded = (
+        tuple(v.strip() for v in exclude_vendor.split(",") if v.strip())
+        if exclude_vendor
+        else ()
+    )
+    return _pools_view(
+        store, billing, sort=sort, groups=groups, excluded=excluded
+    ).availability
+
+
+def _pools_href(
+    *,
+    billing: str = "owned",
+    sort: str = "pick",
+    group: str = "all",
+    excluded: tuple[str, ...] = (),
+    q: str = "",
+    base: str = "/llm/pools",
+) -> str:
+    from urllib.parse import urlencode
+
+    params: list[tuple[str, str]] = []
+    if billing != "owned":
+        params.append(("billing", billing))
+    if sort != "pick":
+        params.append(("sort", sort))
+    if group != "all":
+        params.append(("group", group))
+    if excluded:
+        params.append(("exclude_vendor", ",".join(excluded)))
+    if q.strip():
+        params.append(("q", q.strip()))
+    return f"{base}?{urlencode(params)}" if params else base
 
 
 @pages.get("/pools", response_class=HTMLResponse)
 async def llm_pools(
     request: Request,
     billing: str = "owned",
-    sort: str = "cleverness",
-    group: str = "all",
+    sort: str = "",
+    group: str = "",
     exclude_vendor: str = "",
+    q: str = "",
 ) -> HTMLResponse:
     """Model availability from the cached ledger, without refreshing or spending."""
-    if billing not in _POOL_FILTERS:
-        billing = "owned"
-    if sort not in availability.SORT_MODES:
-        sort = "cleverness"
-    if group != "all" and not all(
-        g.strip() in ("plan", "exec", "code") for g in group.split(",") if g.strip()
-    ):
-        group = "all"
-    report = await asyncio.to_thread(
-        _pools_report,
+    billing, eff_sort, eff_group, groups, excluded, text_tokens = (
+        _normalize_pool_params(
+            billing=billing,
+            sort=sort,
+            group=group,
+            exclude_vendor=exclude_vendor,
+            q=q,
+        )
+    )
+    view = await asyncio.to_thread(
+        _pools_view,
         get_store(request),
         billing,
-        sort=sort,
-        group=group,
-        exclude_vendor=exclude_vendor or None,
+        sort=eff_sort,
+        groups=groups,
+        excluded=excluded,
+        text_tokens=text_tokens,
     )
+    live_hosts = [h for h in view.hosts.rows if not h.stale]
+    stale_hosts = [h for h in view.hosts.rows if h.stale]
     return templates.TemplateResponse(
         request,
         "llm/pools.html.j2",
         {
             "active_tab": "llm",
-            "report": report,
+            "view": view,
+            "report": view.availability,
             "billing": billing,
-            "sort": sort,
-            "group": group,
-            "exclude_vendor": exclude_vendor,
+            "sort": eff_sort,
+            "group": eff_group,
+            "excluded": excluded,
+            "exclude_vendor": ",".join(excluded),
+            "q": q.strip(),
+            "vendor_choices": _VENDOR_CHOICES,
+            "live_hosts": live_hosts,
+            "stale_hosts": stale_hosts,
+            "pools_href": _pools_href,
             "fmt": availability,
         },
     )
+
+
+@pages.get("/pools.json", response_class=PlainTextResponse)
+async def llm_pools_json(
+    request: Request,
+    billing: str = "owned",
+    sort: str = "",
+    group: str = "",
+    exclude_vendor: str = "",
+    q: str = "",
+) -> PlainTextResponse:
+    """Machine-readable JSON matching ``precis load --json``."""
+    billing, eff_sort, _eff_group, groups, excluded, text_tokens = (
+        _normalize_pool_params(
+            billing=billing,
+            sort=sort,
+            group=group,
+            exclude_vendor=exclude_vendor,
+            q=q,
+        )
+    )
+    view = await asyncio.to_thread(
+        _pools_view,
+        get_store(request),
+        billing,
+        sort=eff_sort,
+        groups=groups,
+        excluded=excluded,
+        text_tokens=text_tokens,
+    )
+    return PlainTextResponse(to_json(view), media_type="application/json")
+
+
+@pages.get("/pools.toon", response_class=PlainTextResponse)
+async def llm_pools_toon(
+    request: Request,
+    billing: str = "owned",
+    sort: str = "",
+    group: str = "",
+    exclude_vendor: str = "",
+    q: str = "",
+) -> PlainTextResponse:
+    """Compact tab-separated TOON tables matching ``load/get``."""
+    billing, eff_sort, _eff_group, groups, excluded, text_tokens = (
+        _normalize_pool_params(
+            billing=billing,
+            sort=sort,
+            group=group,
+            exclude_vendor=exclude_vendor,
+            q=q,
+        )
+    )
+    view = await asyncio.to_thread(
+        _pools_view,
+        get_store(request),
+        billing,
+        sort=eff_sort,
+        groups=groups,
+        excluded=excluded,
+        text_tokens=text_tokens,
+    )
+    return PlainTextResponse(to_toon(view), media_type="text/plain; charset=utf-8")
 
 
 # ── keyword rules (precis.utils.llm.keyword_route) ──────────────────

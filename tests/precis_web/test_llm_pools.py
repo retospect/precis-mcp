@@ -13,7 +13,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from precis.load import view
-from precis.load.overlay import DisplayOverlay, OfferingOverlay, empty_overlay
+from precis.load.overlay import (
+    BenchmarkScore,
+    DisplayOverlay,
+    OfferingOverlay,
+    empty_overlay,
+)
 from precis.utils.llm.accounts import Pool
 from precis_web.routes import llm as llm_routes
 
@@ -46,7 +51,17 @@ def _pool(key: str, now: datetime, **changes: Any) -> Pool:
     )
 
 
-def _offering(key: str, rank: int, billing: str, pools: tuple[str, ...]) -> Any:
+def _offering(
+    key: str,
+    rank: int,
+    billing: str,
+    pools: tuple[str, ...],
+    *,
+    group: str | None = None,
+    vendor_class: str | None = None,
+    coding: BenchmarkScore | None = None,
+    reasoning: BenchmarkScore | None = None,
+) -> Any:
     model = key.split("@", 1)[0]
     return OfferingOverlay(
         key=key,
@@ -58,16 +73,52 @@ def _offering(key: str, rank: int, billing: str, pools: tuple[str, ...]) -> Any:
         billing=billing,
         pools=pools,
         price_label="per token" if billing == "metered" else None,
+        group=group,
+        vendor_class=vendor_class,
+        coding=coding,
+        reasoning=reasoning,
     )
 
 
 OVERLAY = DisplayOverlay(
     1,
     (
-        _offering("beta@a/x", 2, "subscription", ("llm:x:7d",)),
-        _offering("alpha@a/y", 1, "subscription", ("llm:y:5h",)),
-        _offering("meter@a/z", 3, "metered", ()),
-        _offering("home@local/local", 4, "local", ()),
+        _offering(
+            "beta@a/x",
+            2,
+            "subscription",
+            ("llm:x:7d",),
+            group="plan",
+            vendor_class="google",
+            coding=BenchmarkScore(61.0, "terminal-bench"),
+            reasoning=BenchmarkScore(65.0, "hle-diamond"),
+        ),
+        _offering(
+            "alpha@a/y",
+            1,
+            "subscription",
+            ("llm:y:5h",),
+            group="plan",
+            vendor_class="openai",
+            coding=BenchmarkScore(68.0, "terminal-bench"),
+            reasoning=BenchmarkScore(67.0, "hle-diamond"),
+        ),
+        _offering(
+            "meter@a/z",
+            3,
+            "metered",
+            (),
+            group="code",
+            vendor_class="devin",
+        ),
+        _offering(
+            "home@local/local",
+            4,
+            "local",
+            (),
+            group="code",
+            vendor_class="local",
+        ),
     ),
     "test",
 )
@@ -104,23 +155,33 @@ def test_the_old_view_model_is_gone() -> None:
     assert importlib.util.find_spec("precis_web.routes._llm_pools") is None
 
 
-def test_owned_rows_in_cleverness_order(client: TestClient, ledger: Any) -> None:
+def test_default_pick_puts_best_on_top_with_unified_headroom_bar(
+    client: TestClient, ledger: Any
+) -> None:
     html = client.get("/llm/pools").text
-    assert _labels(html) == ["alpha@a/y", "beta@a/x", "home@local/local"]
+    # Default sort="pick": plan tier first (beta +0.91 ahead of alpha -0.70), then code (home).
+    assert _labels(html) == ["beta@a/x", "alpha@a/y", "home@local/local"]
     assert "+0.91" in html and "use quickly" in html
     assert "-0.70" in html and "use sparingly" in html
+    assert "80/30" in html and "10/90" in html
+    assert 'class="hr-bar"' in html and 'class="hr-time"' in html
     assert "[llm:x:7d]" in html and "fresh, 5m ago" in html
     assert "<strong>local</strong>" in html
     assert 'href="/llm/pools?billing=all"' in html
 
 
+def test_cleverness_sort_preserves_rank_order(client: TestClient, ledger: Any) -> None:
+    html = client.get("/llm/pools?sort=cleverness").text
+    assert _labels(html) == ["alpha@a/y", "beta@a/x", "home@local/local"]
+
+
 @pytest.mark.parametrize(
     ("billing", "keys"),
     [
-        ("all", ["alpha@a/y", "beta@a/x", "meter@a/z", "home@local/local"]),
+        ("all", ["beta@a/x", "alpha@a/y", "home@local/local", "meter@a/z"]),
         ("metered", ["meter@a/z"]),
         ("local", ["home@local/local"]),
-        ("bogus", ["alpha@a/y", "beta@a/x", "home@local/local"]),
+        ("bogus", ["beta@a/x", "alpha@a/y", "home@local/local"]),
     ],
 )
 def test_billing_filter(
@@ -128,6 +189,26 @@ def test_billing_filter(
 ) -> None:
     html = client.get(f"/llm/pools?billing={billing}").text
     assert _labels(html) == keys
+
+
+def test_query_search_and_exclude_vendor_mirror_mcp_load_search(
+    client: TestClient, ledger: Any
+) -> None:
+    # "need longterm planner" -> plan group only, best urgency first (beta ahead of alpha).
+    plan_html = client.get("/llm/pools?q=need+longterm+planner").text
+    assert _labels(plan_html) == ["beta@a/x", "alpha@a/y"]
+
+    # "need reasoning magic" -> sorted by reasoning benchmark (alpha 67 > beta 65).
+    magic_html = client.get("/llm/pools?q=need+reasoning+magic").text
+    assert _labels(magic_html)[:2] == ["alpha@a/y", "beta@a/x"]
+
+    # "need coder" -> code group only (home among owned).
+    coder_html = client.get("/llm/pools?q=need+coder").text
+    assert _labels(coder_html) == ["home@local/local"]
+
+    # Cross-vendor exclusion drops openai (alpha).
+    rev_html = client.get("/llm/pools?group=plan&exclude_vendor=openai").text
+    assert _labels(rev_html) == ["beta@a/x"]
 
 
 def test_a_broken_overlay_shows_the_banner_and_raw_pools(
@@ -144,7 +225,7 @@ def test_a_broken_overlay_shows_the_banner_and_raw_pools(
     assert "No pools recorded." in client.get("/llm/pools").text
 
 
-def test_web_and_cli_json_read_the_same_report(
+def test_web_json_and_toon_endpoints_match_cli_evaluator(
     client: TestClient, ledger: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = datetime.now(UTC)
@@ -154,7 +235,9 @@ def test_web_and_cli_json_read_the_same_report(
         "_pools",
         lambda store: view.PoolBook({p.provider: p for p in _pools(now)}),
     )
-    data = json.loads(view.to_json(view.collect(None, now=now, include_all=True)))
+    data = json.loads(
+        view.to_json(view.collect(None, now=now, include_all=True, sort="pick"))
+    )
     rows = data["availability"]["rows"]
     html = client.get("/llm/pools?billing=all").text
     assert _labels(html) == [r["key"] for r in rows]
@@ -162,3 +245,12 @@ def test_web_and_cli_json_read_the_same_report(
         if row["binding_urgency"] is not None:
             assert f"{row['binding_urgency']:+.2f}" in html
         assert row["admission"] in html
+
+    # Machine endpoints render valid JSON and TOON.
+    web_json = client.get("/llm/pools.json?billing=all").json()
+    assert [r["key"] for r in web_json["availability"]["rows"]] == [
+        r["key"] for r in rows
+    ]
+    web_toon = client.get("/llm/pools.toon?billing=all").text
+    assert web_toon.startswith("# LOAD ")
+    assert "Label beta" in web_toon

@@ -1,66 +1,275 @@
 {% extends "base.html.j2" %}
 {% block title %}Model availability{% endblock %}
 {% block content %}
-<h1 class="text-lg font-semibold mb-1">Model availability</h1>
-<p class="text-sm text-fg-subtle mb-2">Offerings in cleverness order, bound by their most restrictive pool window, from the cached ledger. Urgency is (credits left − window left) / (window left + 0.25): positive means credits will lapse unused at the current pace. Advice appears only for open, fresh rolling windows. <a href="/llm/chain" class="text-success-strong hover:underline">Routing chains</a></p>
-<p class="text-sm mb-2">Billing:
-{% for value, title in [('owned', 'Owned'), ('all', 'All'), ('metered', 'Metered')] %}
-  {% if billing == value %}<strong>{{ title }}</strong>{% else %}<a href="/llm/pools?billing={{ value }}{% if sort|default('cleverness') != 'cleverness' %}&amp;sort={{ sort }}{% endif %}{% if group|default('all') != 'all' %}&amp;group={{ group }}{% endif %}" class="text-success-strong hover:underline">{{ title }}</a>{% endif %}{% if not loop.last %} · {% endif %}
-{% endfor %}
-<span class="text-fg-subtle">({{ report.billing|join(', ') }})</span></p>
-<p class="text-sm mb-4">Sort:
-{% for value, title in [('cleverness', 'Cleverness'), ('pick', 'Pick (group+urg)'), ('urgency', 'Urgency'), ('coding', 'Coding'), ('reasoning', 'Reasoning')] %}
-  {% if sort|default('cleverness') == value %}<strong>{{ title }}</strong>{% else %}<a href="/llm/pools?billing={{ billing }}&amp;sort={{ value }}{% if group|default('all') != 'all' %}&amp;group={{ group }}{% endif %}" class="text-success-strong hover:underline">{{ title }}</a>{% endif %}{% if not loop.last %} · {% endif %}
-{% endfor %}
-&nbsp;|&nbsp;Group:
-{% for value, title in [('all', 'All'), ('plan', 'Plan'), ('exec', 'Exec'), ('code', 'Code')] %}
-  {% if group|default('all') == value %}<strong>{{ title }}</strong>{% else %}<a href="/llm/pools?billing={{ billing }}{% if sort|default('cleverness') != 'cleverness' %}&amp;sort={{ sort }}{% endif %}&amp;group={{ value }}" class="text-success-strong hover:underline">{{ title }}</a>{% endif %}{% if not loop.last %} · {% endif %}
-{% endfor %}</p>
+<style>
+  .hr-bar {
+    position: relative;
+    display: inline-block;
+    width: 96px;
+    height: 10px;
+    border-radius: 3px;
+    background: rgba(128, 128, 128, 0.16);
+    vertical-align: middle;
+    flex-shrink: 0;
+  }
+  .hr-time {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    border-radius: 3px;
+    background: rgba(100, 116, 139, 0.42);
+  }
+  .hr-cred {
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    width: 3px;
+    border-radius: 1.5px;
+    transform: translateX(-50%);
+  }
+  .hr-cred-quick { background: #16a34a; }
+  .hr-cred-pace  { background: #3b82f6; }
+  .hr-cred-spare { background: #dc2626; }
+  .hr-cred-muted { background: #64748b; }
+</style>
+
+{% macro headroom_bar(credits_pct, time_pct, urgency, advice) -%}
+  {%- if credits_pct is not none or time_pct is not none -%}
+    {%- set c_clamped = [0, [100, credits_pct]|min]|max if credits_pct is not none else none -%}
+    {%- set t_clamped = [0, [100, time_pct]|min]|max if time_pct is not none else none -%}
+    {%- set tick_cls = 'hr-cred-quick' if advice == 'use quickly' else ('hr-cred-spare' if advice == 'use sparingly' else ('hr-cred-pace' if urgency is not none else 'hr-cred-muted')) -%}
+    <span class="hr-bar" title="Fill = window time left ({{ fmt.fmt_pct(time_pct) }}), line = credits left ({{ fmt.fmt_pct(credits_pct) }})">
+      {%- if t_clamped is not none -%}<span class="hr-time" style="width: {{ '%.1f'|format(t_clamped) }}%"></span>{%- endif -%}
+      {%- if c_clamped is not none -%}<span class="hr-cred {{ tick_cls }}" style="left: {{ '%.1f'|format(c_clamped) }}%"></span>{%- endif -%}
+    </span>
+  {%- endif -%}
+{%- endmacro %}
+
+<div class="flex flex-wrap items-baseline justify-between gap-2 mb-1">
+  <h1 class="text-lg font-semibold">Model availability</h1>
+  <div class="text-xs text-fg-subtle flex flex-wrap items-center gap-2">
+    <span>{{ view.generated_at.strftime('%Y-%m-%d %H:%MZ') }} · cached</span>
+    <span>·</span>
+    <a href="{{ pools_href(billing=billing, sort=sort, group=group, excluded=excluded, q=q, base='/llm/pools.toon') }}" class="text-success-strong hover:underline">TOON</a>
+    <span>·</span>
+    <a href="{{ pools_href(billing=billing, sort=sort, group=group, excluded=excluded, q=q, base='/llm/pools.json') }}" class="text-success-strong hover:underline">JSON</a>
+    <span>·</span>
+    <a href="/llm/chain" class="text-success-strong hover:underline">Routing chains</a>
+  </div>
+</div>
+
+<p class="text-xs text-fg-subtle mb-3">
+  One unified row per model, best on top. Bar: fill = window time left, overlay line = credits left (<code>cred/time</code> · unified urgency).
+</p>
+
+{# ── Search & filter bar ──────────────────────────────────────────── #}
+<form method="get" action="/llm/pools" class="mb-3 space-y-2">
+  {% if billing != 'owned' %}<input type="hidden" name="billing" value="{{ billing }}" />{% endif %}
+  {% if exclude_vendor %}<input type="hidden" name="exclude_vendor" value="{{ exclude_vendor }}" />{% endif %}
+  <div class="flex flex-wrap items-center gap-2">
+    <input
+      type="search"
+      name="q"
+      value="{{ q }}"
+      placeholder="need longterm planner · need coder · need reasoning magic · opus..."
+      class="flex-1 min-w-[16rem] px-2.5 py-1 text-sm rounded border border-line bg-surface text-fg"
+    />
+    <button type="submit" class="px-2.5 py-1 text-xs font-medium rounded border border-line bg-surface hover:bg-surface-hover">Search</button>
+    {% if q or group != 'all' or sort != 'pick' or billing != 'owned' or excluded %}
+      <a href="/llm/pools" class="text-xs text-fg-subtle hover:underline">Reset</a>
+    {% endif %}
+  </div>
+</form>
+
+<div class="text-xs mb-4 space-y-1.5">
+  <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+    <span><span class="text-fg-subtle mr-1">Group:</span>
+      {% for value, title in [('all', 'All'), ('plan', 'Plan'), ('exec', 'Exec'), ('code', 'Code')] %}
+        {% if group == value %}<strong>{{ title }}</strong>{% else %}<a href="{{ pools_href(billing=billing, sort=sort, group=value, excluded=excluded, q=q) }}" class="text-success-strong hover:underline">{{ title }}</a>{% endif %}{% if not loop.last %} · {% endif %}
+      {% endfor %}
+    </span>
+    <span class="text-fg-subtle">|</span>
+    <span><span class="text-fg-subtle mr-1">Sort:</span>
+      {% for value, title in [('pick', 'Pick'), ('cleverness', 'Cleverness'), ('urgency', 'Urgency'), ('coding', 'Coding'), ('reasoning', 'Reasoning')] %}
+        {% if sort == value %}<strong>{{ title }}</strong>{% else %}<a href="{{ pools_href(billing=billing, sort=value, group=group, excluded=excluded, q=q) }}" class="text-success-strong hover:underline">{{ title }}</a>{% endif %}{% if not loop.last %} · {% endif %}
+      {% endfor %}
+    </span>
+    <span class="text-fg-subtle">|</span>
+    <span><span class="text-fg-subtle mr-1">Billing:</span>
+      {% for value, title in [('owned', 'Owned'), ('all', 'All'), ('metered', 'Metered')] %}
+        {% if billing == value %}<strong>{{ title }}</strong>{% else %}<a href="{{ pools_href(billing=value, sort=sort, group=group, excluded=excluded, q=q) }}" class="text-success-strong hover:underline">{{ title }}</a>{% endif %}{% if not loop.last %} · {% endif %}
+      {% endfor %}
+      <span class="text-fg-subtle">({{ report.billing|join(', ') }})</span>
+    </span>
+  </div>
+  <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+    <span class="text-fg-subtle">Exclude vendor:</span>
+    {% for v_key, v_label in vendor_choices %}
+      {% set active = v_key in excluded %}
+      {% set next_excl = (excluded | reject('equalto', v_key) | list) if active else (excluded | list + [v_key]) %}
+      <a
+        href="{{ pools_href(billing=billing, sort=sort, group=group, excluded=next_excl, q=q) }}"
+        class="px-1.5 py-0.5 rounded border {{ 'border-line bg-surface-hover font-semibold line-through' if active else 'border-line text-fg-subtle hover:text-fg' }}"
+      >{{ v_label }}</a>
+    {% endfor %}
+  </div>
+</div>
+
+{# ── Main table ───────────────────────────────────────────────────── #}
 {% if report.overlay_error %}
-<div class="p-2 mb-4 border border-line" role="alert"><strong>{{ report.overlay_error }}</strong>: showing raw pools.</div>
+<div class="p-2 mb-4 border border-line text-sm" role="alert"><strong>{{ report.overlay_error }}</strong>: showing raw pools.</div>
 {% if report.raw_pools %}
 <div class="overflow-x-auto">
 <table class="w-full text-sm text-left">
-  <thead><tr>{% for title in ['Pool', 'Credits left', 'Window left', 'Urgency', 'Reset / retry (UTC)', 'Admission', 'Freshness'] %}<th class="p-2 border-b border-line">{{ title }}</th>{% endfor %}</tr></thead>
-  <tbody>
+  <thead>
+    <tr class="text-xs text-fg-subtle border-b border-line">
+      <th class="py-1.5 px-2">Pool</th>
+      <th class="py-1.5 px-2">Headroom (cred/time · urg)</th>
+      <th class="py-1.5 px-2">Reset / retry (UTC)</th>
+      <th class="py-1.5 px-2">Admission</th>
+      <th class="py-1.5 px-2">Freshness</th>
+    </tr>
+  </thead>
+  <tbody class="divide-y divide-line">
   {% for w in report.raw_pools %}
     <tr>
-      <td class="p-2">{{ w.pool_key }}</td>
-      <td class="p-2">{{ fmt.fmt_pct(w.credits_remaining_pct) }}</td>
-      <td class="p-2">{{ fmt.fmt_pct(w.time_remaining_pct) }}</td>
-      <td class="p-2">{{ fmt.fmt_urgency(w.urgency) }}</td>
-      <td class="p-2">{{ fmt.fmt_reset(w.cadence, w.resets_at) }}{% if w.retry_at %}<div>Retry {{ fmt.fmt_at(w.retry_at) }}</div>{% endif %}</td>
-      <td class="p-2"><strong>{{ w.admission }}</strong>{% if w.advice %}<div>{{ w.advice }}</div>{% endif %}</td>
-      <td class="p-2">{{ fmt.fmt_freshness(w.freshness, w.age_s) }}</td>
+      <td class="py-1.5 px-2 font-mono text-xs">{{ w.pool_key }}</td>
+      <td class="py-1.5 px-2 whitespace-nowrap">
+        <div class="inline-flex items-center gap-2 font-mono text-xs">
+          {{ headroom_bar(w.credits_remaining_pct, w.time_remaining_pct, w.urgency, w.advice) }}
+          <span>{{ '%.0f'|format(w.credits_remaining_pct) if w.credits_remaining_pct is not none else '-' }}/{{ '%.0f'|format(w.time_remaining_pct) if w.time_remaining_pct is not none else '-' }}</span>
+          <span class="font-semibold">{{ fmt.fmt_urgency(w.urgency) }}</span>
+          {% if w.advice %}<span class="text-fg-subtle font-sans">{{ w.advice }}</span>{% endif %}
+        </div>
+      </td>
+      <td class="py-1.5 px-2 text-xs whitespace-nowrap">{{ fmt.fmt_reset(w.cadence, w.resets_at) }}{% if w.retry_at %}<div class="text-fg-subtle">Retry {{ fmt.fmt_at(w.retry_at) }}</div>{% endif %}</td>
+      <td class="py-1.5 px-2 text-xs"><strong>{{ w.admission }}</strong></td>
+      <td class="py-1.5 px-2 text-xs text-fg-subtle">{{ fmt.fmt_freshness(w.freshness, w.age_s) }}</td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
 </div>
-{% else %}<p>No pools recorded.</p>{% endif %}
+{% else %}<p class="text-sm text-fg-subtle">No pools recorded.</p>{% endif %}
+
 {% elif report.rows %}
 <div class="overflow-x-auto">
 <table class="w-full text-sm text-left">
-  <thead><tr>{% for title in ['Model', 'Ctx', 'Coding', 'Reasoning', 'Credits left', 'Window left', 'Urgency', 'Reset / retry (UTC)', 'Admission', 'Pool', 'Freshness', 'Run'] %}<th class="p-2 border-b border-line">{{ title }}</th>{% endfor %}</tr></thead>
-  <tbody>
+  <thead>
+    <tr class="text-xs text-fg-subtle border-b border-line">
+      <th class="py-1.5 px-2">Tier</th>
+      <th class="py-1.5 px-2">Model</th>
+      <th class="py-1.5 px-2">Ctx</th>
+      <th class="py-1.5 px-2">Code/Reas</th>
+      <th class="py-1.5 px-2">Headroom (cred/time · urg)</th>
+      <th class="py-1.5 px-2">Reset (UTC)</th>
+      <th class="py-1.5 px-2">Fresh</th>
+      <th class="py-1.5 px-2">Run</th>
+    </tr>
+  </thead>
+  <tbody class="divide-y divide-line">
   {% for row in report.rows %}
-    <tr>
-      <td class="p-2" data-offering="{{ row.key }}">{{ row.label }}</td>
-      <td class="p-2">{{ fmt.fmt_ctx(row.context_window) }}</td>
-      <td class="p-2">{{ fmt.fmt_score(row.coding) }}</td>
-      <td class="p-2">{{ fmt.fmt_score(row.reasoning) }}</td>
-      <td class="p-2">{{ fmt.fmt_pct(row.binding_credits_pct) }}</td>
-      <td class="p-2">{{ fmt.fmt_pct(row.binding_time_pct) }}</td>
-      <td class="p-2">{{ fmt.fmt_urgency(row.binding_urgency) }}</td>
-      <td class="p-2">{{ fmt.fmt_reset(row.binding_cadence, row.binding_resets_at) }}{% if row.blocking_retry_at %}<div>Retry {{ fmt.fmt_at(row.blocking_retry_at) }}</div>{% endif %}</td>
-      <td class="p-2"><strong>{{ fmt.admission_text(row) }}</strong></td>
-      <td class="p-2">{% if row.binding_pool %}[{{ row.binding_pool }}]{% else %}-{% endif %}{% if row.missing_pools %}<div class="text-fg-subtle">no row: {{ row.missing_pools|join(', ') }}</div>{% endif %}</td>
-      <td class="p-2">{% if row.binding_pool %}{{ fmt.fmt_freshness(row.binding_freshness, row.binding_age_s) }}{% else %}-{% endif %}</td>
-      <td class="p-2 font-mono text-xs">{{ row.run or '-' }}</td>
+    {% set has_multi = row.windows|length > 1 %}
+    {% set c_num = '%.0f'|format(row.binding_credits_pct) if row.binding_credits_pct is not none else '-' %}
+    {% set t_num = '%.0f'|format(row.binding_time_pct) if row.binding_time_pct is not none else '-' %}
+    <tr x-data="{ open: false }" class="align-middle hover:bg-surface-hover/40">
+      <td class="py-1.5 px-2 text-xs">
+        {% if row.group %}<span class="px-1.5 py-0.5 rounded border border-line text-fg-subtle">{{ row.group }}</span>{% else %}<span class="text-fg-subtle">-</span>{% endif %}
+      </td>
+      <td class="py-1.5 px-2 whitespace-nowrap" data-offering="{{ row.key }}">
+        <div class="flex items-center gap-1">
+          {% if has_multi %}
+            <button type="button" @click="open = !open" class="text-xs text-fg-subtle hover:text-fg w-3 text-left" :aria-expanded="open" title="Show underlying windows" x-text="open ? '▾' : '▸'">▸</button>
+          {% endif %}
+          <span class="font-medium">{{ row.label }}</span>
+          {% if row.binding_pool %}<span class="text-xs text-fg-subtle font-mono">[{{ row.binding_pool }}]</span>{% endif %}
+        </div>
+        {% if has_multi %}
+          <div x-show="open" x-cloak class="mt-1 pl-4 text-xs text-fg-subtle space-y-0.5 font-mono">
+            {% for w in row.windows %}
+              <div>{{ w.pool_key }}: {{ '%.0f'|format(w.credits_remaining_pct) if w.credits_remaining_pct is not none else '-' }}/{{ '%.0f'|format(w.time_remaining_pct) if w.time_remaining_pct is not none else '-' }} {{ fmt.fmt_urgency(w.urgency) }} · {{ w.admission }}{% if w.advice %}, {{ w.advice }}{% endif %} · {{ fmt.fmt_freshness(w.freshness, w.age_s) }}</div>
+            {% endfor %}
+          </div>
+        {% endif %}
+        {% if row.missing_pools %}<div class="text-xs text-fg-subtle">no row: {{ row.missing_pools|join(', ') }}</div>{% endif %}
+      </td>
+      <td class="py-1.5 px-2 font-mono text-xs whitespace-nowrap">{{ fmt.fmt_ctx(row.context_window) }}</td>
+      <td class="py-1.5 px-2 font-mono text-xs whitespace-nowrap">{{ fmt.fmt_score(row.coding) }}/{{ fmt.fmt_score(row.reasoning) }}</td>
+      <td class="py-1.5 px-2 whitespace-nowrap">
+        <div class="inline-flex items-center gap-2 font-mono text-xs">
+          {% if row.binding_credits_pct is not none or row.binding_time_pct is not none %}
+            {{ headroom_bar(row.binding_credits_pct, row.binding_time_pct, row.binding_urgency, row.advice) }}
+            <span>{{ c_num }}/{{ t_num }}</span>
+            <span class="font-semibold">{{ fmt.fmt_urgency(row.binding_urgency) }}</span>
+            <span class="font-sans"><strong>{{ fmt.admission_text(row) }}</strong></span>
+          {% else %}
+            <span class="font-sans"><strong>{{ fmt.admission_text(row) }}</strong></span>
+            {% if row.binding_urgency is not none %}<span class="font-semibold">{{ fmt.fmt_urgency(row.binding_urgency) }}</span>{% endif %}
+          {% endif %}
+        </div>
+      </td>
+      <td class="py-1.5 px-2 text-xs whitespace-nowrap">
+        {{ fmt.fmt_reset(row.binding_cadence, row.binding_resets_at) }}
+        {% if row.blocking_retry_at %}<div class="text-fg-subtle">Retry {{ fmt.fmt_at(row.blocking_retry_at) }}</div>{% endif %}
+      </td>
+      <td class="py-1.5 px-2 text-xs text-fg-subtle whitespace-nowrap">{% if row.binding_pool %}{{ fmt.fmt_freshness(row.binding_freshness, row.binding_age_s) }}{% else %}-{% endif %}</td>
+      <td class="py-1.5 px-2 font-mono text-xs whitespace-nowrap">
+        {% if row.run %}
+          <span>{{ row.run }}</span>
+          <button type="button" class="ml-1 text-fg-subtle hover:text-fg" title="Copy command" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.dataset.cmd)" data-cmd="{{ row.run }}">⧉</button>
+        {% else %}-{% endif %}
+      </td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
 </div>
-{% else %}<p>No offering in this billing filter.</p>{% endif %}
+{% else %}
+<p class="text-sm text-fg-subtle">No matching offerings.</p>
+{% endif %}
+
+{# ── Compact Local Inference & Cluster Hosts footer ───────────────── #}
+{% if view.serving.rows or live_hosts or stale_hosts %}
+<div class="mt-6 pt-3 border-t border-line grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+  <div>
+    <h2 class="font-semibold text-fg-subtle uppercase tracking-wide mb-1">Local inference</h2>
+    {% if view.serving.rows %}
+      <div class="font-mono space-y-0.5">
+      {% for s in view.serving.rows %}
+        <div class="{{ 'text-fg-subtle' if s.stale else '' }}">
+          <strong>{{ s.host }}</strong>:
+          {{ '%.0f'|format(s.running) if s.running is not none else '-' }} running ·
+          {{ '%.0f'|format(s.queued) if s.queued is not none else '-' }} queued ·
+          {{ '%.0f%%'|format(s.kv_usage * 100) if s.kv_usage is not none else '-' }} kv ·
+          {{ fmt.fmt_age(s.age_s) }}{% if s.stale %} STALE{% endif %}
+        </div>
+      {% endfor %}
+      </div>
+    {% else %}
+      <span class="text-fg-subtle">{{ view.serving.note or 'none' }}</span>
+    {% endif %}
+  </div>
+  <div>
+    <h2 class="font-semibold text-fg-subtle uppercase tracking-wide mb-1">Cluster hosts</h2>
+    {% if live_hosts %}
+      <div class="font-mono flex flex-wrap gap-x-4 gap-y-0.5">
+      {% for h in live_hosts %}
+        <span><strong>{{ h.host }}</strong> load {{ '%.2f'|format(h.load1) if h.load1 is not none else '-' }} · mem {{ fmt.fmt_pct(h.mem_used_pct) }} · {{ fmt.fmt_age(h.age_s) }}</span>
+      {% endfor %}
+      </div>
+    {% endif %}
+    {% if stale_hosts %}
+      <details class="mt-1 text-fg-subtle">
+        <summary class="cursor-pointer">{{ stale_hosts|length }} stale host{{ 's' if stale_hosts|length != 1 else '' }}</summary>
+        <div class="font-mono mt-1 space-y-0.5">
+        {% for h in stale_hosts %}
+          <div>{{ h.host }} load {{ '%.2f'|format(h.load1) if h.load1 is not none else '-' }} · mem {{ fmt.fmt_pct(h.mem_used_pct) }} · {{ fmt.fmt_age(h.age_s) }}</div>
+        {% endfor %}
+        </div>
+      </details>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
 {% endblock %}
