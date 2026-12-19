@@ -1,5 +1,12 @@
 """TOON (Token-Oriented Object Notation) serialiser / deserialiser.
 
+.. deprecated::
+    Canonical implementation moved to :mod:`mcp_dispatch.toon`. When a version
+    of ``mcp-dispatch`` carrying :mod:`mcp_dispatch.toon` is installed, this
+    module transparently delegates to it; new code should import from
+    ``mcp_dispatch.toon`` directly. This compatibility shim is scheduled for
+    removal once ``precis-mcp`` bumps its ``mcp-dispatch`` floor.
+
 The format we emit is the flat homogeneous-rows shape from
 ``b10-toon-output`` (git-only) §"Format spec":
 
@@ -405,6 +412,26 @@ def _tokenise(text: str, *, sep: str) -> list[list[str]]:
         _commit_record()
 
     return records
+
+
+try:
+    from importlib import import_module as _import_module
+
+    _upstream = _import_module("mcp_dispatch.toon")
+except ModuleNotFoundError:
+    pass
+else:
+    # Delegate to the canonical stdlib implementation in mcp-dispatch once a
+    # release carrying ``mcp_dispatch.toon`` is installed.
+    _CELL_ESCAPES = _upstream._CELL_ESCAPES
+    _QUOTE_TRIGGERS_FIXED = _upstream._QUOTE_TRIGGERS_FIXED
+    _braced_header = _upstream._braced_header
+    _encode_cell = _upstream._encode_cell
+    _tokenise = _upstream._tokenise
+    dump = _upstream.dump
+    escape_cell = _upstream.escape_cell
+    load = _upstream.load
+    unescape_cell = _upstream.unescape_cell
 
 
 __all__ = ["dump", "escape_cell", "load", "unescape_cell"]
