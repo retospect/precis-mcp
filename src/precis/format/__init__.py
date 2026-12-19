@@ -29,8 +29,7 @@ and an executable continuation together under the runtime response budget.
 Cursors identify an ordered result set, so changes during paging require a
 fresh read rather than risking duplicate or skipped rows.
 
-The TOON serialiser lives in :mod:`mcp_dispatch.toon` and is re-exported
-here as :data:`toon` for convenience.
+The TOON serialiser itself lives in :mod:`mcp_dispatch.toon`.
 """
 
 from __future__ import annotations
@@ -39,7 +38,7 @@ import os
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from mcp_dispatch import toon
+from mcp_dispatch import toon as _toon
 
 from precis.format import _json, table
 
@@ -47,7 +46,7 @@ from precis.format import _json, table
 # supported extension hook; we expose it directly rather than
 # hiding behind a getter so callers can ``"toon" in SERIALIZERS``.
 SERIALIZERS: dict[str, Callable[..., str]] = {
-    "toon": toon.dump,
+    "toon": _toon.dump,
     "json": _json.render,
     "table": table.render,
 }
@@ -151,5 +150,4 @@ __all__ = [
     "render_agent_table",
     "serialize",
     "table",
-    "toon",
 ]
