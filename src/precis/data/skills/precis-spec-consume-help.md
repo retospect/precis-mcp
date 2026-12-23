@@ -67,5 +67,5 @@ how each consumer uses it.
 - [[precis-spec-help]] — the spec-in-memory format
 - [[precis-fisheye-help]] — neighbourhood views for reading
 - [[precis-todo-tree-help]] — plan roots, slices, blocked-by, leases
-- [[precis-work-help]] — claiming slices, the work view
-- [[precis-user-queue-help]] — decisions that need a person's answer
+- [[precis-todo-tree-help]] — following work under one root task
+- [[precis-todo-help]] — decisions that need a person's answer

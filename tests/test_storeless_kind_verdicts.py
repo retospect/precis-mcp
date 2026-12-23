@@ -25,7 +25,7 @@ from precis.store import Store
 #: Kinds the stateless section of ``boot`` always records a verdict for,
 #: loaded or not. Kept in the test (not imported from dispatch) so the
 #: equality ratchet stays an independent cross-check of the boot layout.
-_STATELESS_KINDS = frozenset({"handle", "provenance", "python", "md"})
+_STATELESS_KINDS = frozenset({"handle"})
 
 
 def _assert_verdicts(hub_loadabilities: dict[str, Loadability]) -> None:
@@ -55,9 +55,12 @@ def test_stateless_boot_records_store_required_verdicts(
     monkeypatch.setattr("precis.content.is_copied", lambda store: False)
     store = Mock(spec=Store)
     store.embedding_dim.return_value = 3
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory,todo,alert,seal")
+    monkeypatch.setenv("PRECIS_JOB_RUN", "1")
     backed = boot(store=store, boot_writes=False)
     hub = boot(store=None)
     _assert_verdicts(hub.loadabilities)
+    assert set(hub.kinds) == _STATELESS_KINDS
     assert set(hub.kinds).isdisjoint(_STORE_DEFERRED_KINDS)
     assert set(hub.loadabilities) == set(backed.loadabilities)
 
@@ -97,3 +100,26 @@ def test_stateless_dispatch_search_names_the_missing_store(
     assert "[error:Unsupported]" in out, out
     assert "store required" in out, out
     assert "unknown kind" not in out, out
+
+
+@pytest.mark.parametrize("selection", ["", "memory,todo,alert,seal"])
+def test_stateless_numeric_record_needs_store_but_spoken_handle_is_local(
+    monkeypatch: pytest.MonkeyPatch, selection: str
+) -> None:
+    monkeypatch.setenv("PRECIS_CORE_KINDS", selection)
+    runtime = PrecisRuntime(config=PrecisConfig(), hub=boot(store=None))
+    for ident in (13, "13"):
+        body, failed = runtime.dispatch_with_status("get", {"id": ident})
+        assert failed and "store required" in body
+        assert "PRECIS_DATABASE_URL" in body
+    body, failed = runtime.dispatch_with_status("get", {"kind": "handle", "id": 13})
+    assert not failed and body.startswith("13 = ")
+
+
+def test_stateless_frozen_handle_cannot_fall_back_to_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory,todo,alert,seal")
+    runtime = PrecisRuntime(config=PrecisConfig(), hub=boot(store=None))
+    body, failed = runtime.dispatch_with_status("get", {"id": "pa13"})
+    assert failed and "paper" in body and "not on the new layout" in body

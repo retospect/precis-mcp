@@ -29,8 +29,6 @@ class Schema(Plugin):
         column: str | None = None,
         page: int | None = None,
         page_size: int | None = None,
-        ring: dict[str, Any] | None = None,
-        extent: str | None = None,
     ) -> str:
         """Inspect live public PostgreSQL relations, definitions, statistics, or JSONB keys.
 
@@ -48,8 +46,6 @@ class Schema(Plugin):
                 "jsonb", e.g. 2.
             page_size: Rows per page, 1 to 100 (default 25); only for the relation list
                 and view "jsonb", e.g. 50.
-            ring: With extent, which rings to show, as an object of filters, e.g. {"space": "scratch"}.
-            extent: Refused: a relation is not a corpus node; omit it, e.g. "fisheye".
 
         Returns:
             The paged public relation list, a relation definition with columns,

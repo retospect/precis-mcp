@@ -41,6 +41,9 @@ from precis.user_context import (
     user_scope,
 )
 from precis.users import hash_password
+from tests._copied_account import Account
+from tests._copied_account import copied_account as copied_account
+from tests.test_port_copy import copy_database as copy_database
 
 
 def _user(store: Store, login: str = "alice"):
@@ -188,45 +191,35 @@ def _principal_ctx(user_id: int, token_id: int) -> Context:
     )
 
 
-def test_personal_mcp_token_refuses_even_owned_profiles(
-    store: Store, runtime_with_store, monkeypatch: pytest.MonkeyPatch
+def test_personal_token_cannot_read_or_edit_an_ordinary_memory(
+    copied_account: Account,
 ) -> None:
-    from precis.handlers.profile import ProfileHandler
-
-    alice, bob = _user(store), _user(store, "bob")
+    store, alice, _runtime = copied_account
     token_id, _raw = mint_user_token(store, alice.id, "client")
-    store.upsert_kinds([ProfileHandler.spec])
-    own = store.insert_ref(
-        kind="profile",
-        slug=None,
-        title="Alice palette",
-        meta={"profile": {"name": "Alice palette", "palette": {}}},
-        owner_login=alice.login,
-    )
-    foreign = store.insert_ref(
-        kind="profile",
-        slug=None,
-        title="Bob private palette",
-        meta={"profile": {"name": "Bob private palette", "palette": {}}},
-        owner_login=bob.login,
-    )
-    monkeypatch.setattr(core, "_get_runtime", lambda: runtime_with_store)
     ctx = _principal_ctx(alice.id, token_id)
-    # The install/unbound path retains the established generic-agent behavior.
-    assert "Bob private palette" in core.get(kind="profile", id=foreign.id)
-    owned = cast(Any, core.get(kind="profile", id=own.id, ctx=ctx))
-    assert owned.isError and "Denied" in owned.content[0].text
-    denied = cast(Any, core.get(kind="profile", id=foreign.id, ctx=ctx))
-    assert denied.isError and "Denied" in denied.content[0].text
-    refused = cast(
-        Any, core.edit(kind="profile", id=foreign.id, sponsor_line="unwanted", ctx=ctx)
-    )
-    assert refused.isError and "Denied" in refused.content[0].text
-    unchanged = store.get_ref(kind="profile", id=foreign.id)
-    assert unchanged is not None and "sponsor_line" not in unchanged.meta["profile"]
-    # A scope captured before revocation must fail before entering a legacy handler.
+    with store.pool.connection() as conn:
+        from mcp_dispatch_pg import Content
+
+        records = Content(conn, actor="user:al")
+        ordinary = records.put(
+            "memory", title="Ordinary note", text="visible to an install"
+        )
+    assert "visible to an install" in core.get(kind="memory", id=ordinary.handle)
+    with core.request_credential(ctx):
+        assert "Key memory" in core.get(
+            kind="memory", id=f"me{alice.key_memory_id}", ctx=ctx
+        )
+        denied = cast(Any, core.get(kind="memory", id=ordinary.handle, ctx=ctx))
+        assert denied.isError and "Denied" in denied.content[0].text
+        refused = cast(
+            Any, core.edit(kind="memory", id=ordinary.handle, text="unwanted", ctx=ctx)
+        )
+        assert refused.isError and "Denied" in refused.content[0].text
+    with store.pool.connection() as conn:
+        current = Content(conn, actor="user:al").get(ordinary.handle, mark=None)[0]
+        assert current.text == ordinary.text
     revoke_user_token(store, alice.id, token_id)
-    revoked = cast(Any, core.get(kind="profile", id=own.id, ctx=ctx))
+    revoked = cast(Any, core.get(kind="profile", id="me", ctx=ctx))
     assert revoked.isError and "Denied" in revoked.content[0].text
     assert "no longer active" in revoked.content[0].text
     assert current_principal() is None and current_revision_context() is None
@@ -445,7 +438,7 @@ def test_registered_tools_scope_personal_tokens_only(
 
 
 @pytest.mark.parametrize("profile", ["typed", "command"])
-def test_personal_token_learning_and_exact_help_exception(
+def test_personal_token_archived_kind_and_exact_help_exception(
     store: Store, runtime_with_store, monkeypatch: pytest.MonkeyPatch, profile: str
 ) -> None:
     alice = _user(store)
@@ -454,19 +447,20 @@ def test_personal_token_learning_and_exact_help_exception(
     monkeypatch.setattr(core, "_get_runtime", lambda: runtime_with_store)
 
     def call(verb: str, arguments: dict[str, Any]) -> Any:
-        if profile == "command":
-            command_args = ", ".join(
-                f"{key}={value!r}" for key, value in arguments.items()
-            )
-            return server.precis(f"{verb}({command_args})", ctx=ctx)
-        return core.get(ctx=ctx, **arguments)
+        with core.request_credential(ctx):
+            if profile == "command":
+                command_args = ", ".join(
+                    f"{key}={value!r}" for key, value in arguments.items()
+                )
+                return server.precis(f"{verb}({command_args})", ctx=ctx)
+            return core.get(ctx=ctx, **arguments)
 
     for address in ({"kind": "learning"}, {"id": "learning:/activity"}):
         body = call("get", address)
-        assert isinstance(body, str) and "Your recorded study activity" in body
+        assert body.isError and "[error:Unsupported]" in body.content[0].text
     help_args = {"kind": "skill", "id": "precis-learning-help"}
     body = call("get", help_args)
-    assert isinstance(body, str) and "private study activity" in body
+    assert body.isError
     key_help_args = {"kind": "skill", "id": "precis-key-memory-help"}
     body = call("get", key_help_args)
     assert isinstance(body, str) and "Keep it current in every session" in body
@@ -644,7 +638,13 @@ def test_personal_token_mixed_wire_envelopes_never_reach_public_dispatch(
                 )
                 result = response.json()["result"]
                 assert result["isError"]
-                assert "[error:BadInput]" in result["content"][0]["text"]
+                expected = (
+                    "BadInput" if "kind" in payload.get("args", {}) else "Unsupported"
+                )
+                assert f"[error:{expected}]" in result["content"][0]["text"], (
+                    profile,
+                    payload,
+                )
                 assert "PRIVATE_SCOPE_SENTINEL" not in response.text
                 public.assert_not_called()
 
@@ -699,8 +699,8 @@ def test_personal_token_cannot_bypass_tools_through_modalities(
         ("prompts/list", {}),
         ("resources/list", {}),
         ("resources/templates/list", {}),
-        ("prompts/get", {"name": "precis-learning-help"}),
-        ("resources/read", {"uri": "precis://skill/precis-learning-help"}),
+        ("prompts/get", {"name": "precis-key-memory-help"}),
+        ("resources/read", {"uri": "precis://skill/precis-key-memory-help"}),
     )
 
     async def exercise() -> None:
@@ -768,7 +768,7 @@ def test_personal_help_exception_checks_supplied_wire_keys(
                 {"unknown": None},
             )
             for call_id, extra in enumerate(extras, start=2):
-                arguments = {"kind": "skill", "id": "precis-learning-help", **extra}
+                arguments = {"kind": "skill", "id": "precis-key-memory-help", **extra}
                 name = "get"
                 if profile == "command":
                     parts = ", ".join(f"{k}={v!r}" for k, v in arguments.items())
@@ -784,7 +784,10 @@ def test_personal_help_exception_checks_supplied_wire_keys(
                     assert "PRIVATE_SCOPE_SENTINEL" not in response.text
                 else:
                     assert not result.get("isError", False)
-                    assert "private study activity" in result["content"][0]["text"]
+                    assert (
+                        "Keep it current in every session"
+                        in result["content"][0]["text"]
+                    )
 
     asyncio.run(exercise())
 

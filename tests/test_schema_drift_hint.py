@@ -46,15 +46,15 @@ def _raise_undefined_column(**_kw: Any) -> Any:
 
 
 def test_stale_server_gets_restart_hint(
-    runtime_with_store: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
+    copied_memory: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """DB head ahead of the boot-time head ⇒ the envelope says restart."""
-    handler = runtime_with_store.hub.handler_for("memory")
+    handler = copied_memory.hub.handler_for("memory")
     assert handler is not None
     monkeypatch.setattr(handler, "get", _raise_undefined_column)
-    runtime_with_store.boot_migration_head = "0001_initial"
+    copied_memory.boot_migration_head = "0001_initial"
 
-    out = runtime_with_store.dispatch("get", {"kind": "memory", "id": "1"})
+    out = copied_memory.dispatch("get", {"kind": "memory", "id": "1"})
     assert "[error:Internal]" in out
     assert "UndefinedColumn" in out
     assert "Restart the precis MCP server" in out
@@ -64,31 +64,31 @@ def test_stale_server_gets_restart_hint(
 
 
 def test_db_behind_build_gets_migrate_hint(
-    runtime_with_store: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
+    copied_memory: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Boot head ahead of the DB ⇒ the envelope says run precis migrate."""
-    handler = runtime_with_store.hub.handler_for("memory")
+    handler = copied_memory.hub.handler_for("memory")
     assert handler is not None
     monkeypatch.setattr(handler, "get", _raise_undefined_column)
-    runtime_with_store.boot_migration_head = "9999_future_migration"
+    copied_memory.boot_migration_head = "9999_future_migration"
 
-    out = runtime_with_store.dispatch("get", {"kind": "memory", "id": "1"})
+    out = copied_memory.dispatch("get", {"kind": "memory", "id": "1"})
     assert "[error:Internal]" in out
     assert "precis migrate" in out
 
 
 def test_no_drift_keeps_generic_envelope(
-    runtime_with_store: PrecisRuntime,
+    copied_memory: PrecisRuntime,
     store: Store,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Heads equal ⇒ a genuine schema bug; no misleading restart advice."""
-    handler = runtime_with_store.hub.handler_for("memory")
+    handler = copied_memory.hub.handler_for("memory")
     assert handler is not None
     monkeypatch.setattr(handler, "get", _raise_undefined_column)
-    runtime_with_store.boot_migration_head = _db_migration_head(store)
+    copied_memory.boot_migration_head = _db_migration_head(store)
 
-    out = runtime_with_store.dispatch("get", {"kind": "memory", "id": "1"})
+    out = copied_memory.dispatch("get", {"kind": "memory", "id": "1"})
     assert "[error:Internal]" in out
     assert "UndefinedColumn" in out
     assert "Restart" not in out
@@ -96,68 +96,31 @@ def test_no_drift_keeps_generic_envelope(
 
 
 def test_non_schema_error_untouched(
-    runtime_with_store: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
+    copied_memory: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An ordinary crash never triggers the drift probe's advice."""
-    handler = runtime_with_store.hub.handler_for("memory")
+    handler = copied_memory.hub.handler_for("memory")
     assert handler is not None
 
     def _boom(**_kw: Any) -> Any:
         raise ValueError("plain bug")
 
     monkeypatch.setattr(handler, "get", _boom)
-    runtime_with_store.boot_migration_head = "0001_initial"
+    copied_memory.boot_migration_head = "0001_initial"
 
-    out = runtime_with_store.dispatch("get", {"kind": "memory", "id": "1"})
+    out = copied_memory.dispatch("get", {"kind": "memory", "id": "1"})
     assert "[error:Internal]" in out
     assert "Restart" not in out
     assert "precis migrate" not in out
 
 
-# ---------------------------------------------------------------------------
-# Cross-kind fan-out: errors must not masquerade as zero matches
-# ---------------------------------------------------------------------------
-
-
-def test_fanout_all_kinds_errored_raises_not_zero_matches(
-    runtime_with_store: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
+def test_cross_kind_outage_cannot_report_zero_results(
+    copied_memory: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """During a full read-path outage the fan-out used to report "0
-    matches" (gr281493's false-quiet). Now: a loud Internal that also
-    carries the drift hint, since the psycopg error is chained on."""
-    for k in ("paper", "memory"):
-        handler = runtime_with_store.hub.handler_for(k)
-        assert handler is not None
-        monkeypatch.setattr(handler, "search_hits", _raise_undefined_column)
-    runtime_with_store.boot_migration_head = "0001_initial"
-
-    out = runtime_with_store.dispatch(
-        "search", {"kind": "paper,memory", "q": "anything"}
-    )
-    assert "[error:Internal]" in out
-    assert "every kind tried" in out
-    assert "no matches" not in out
-    # The raise chains ``from`` the per-kind psycopg error, so the
-    # stale-server recovery hint rides on the fan-out failure too.
-    assert "Restart the precis MCP server" in out
-
-
-def test_fanout_partial_error_gets_warning_footer(
-    runtime_with_store: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """One broken kind must be named, not folded into a 0 count."""
-    handler = runtime_with_store.hub.handler_for("paper")
+    handler = copied_memory.hub.handler_for("memory")
     assert handler is not None
-    monkeypatch.setattr(handler, "search_hits", _raise_undefined_column)
-    # memory side succeeds (may legitimately have zero hits — a
-    # successful empty stream still counts as "ran").
-    runtime_with_store.dispatch(
-        "put", {"kind": "memory", "text": "fanout partial marker qzx"}
-    )
-
-    out = runtime_with_store.dispatch(
-        "search", {"kind": "paper,memory", "q": "fanout partial marker qzx"}
-    )
-    assert "[error:" not in out
-    assert "errored, omitted from this merge" in out
-    assert "paper (UndefinedColumn)" in out
+    monkeypatch.setattr(handler, "search", _raise_undefined_column)
+    copied_memory.boot_migration_head = "0001_initial"
+    body, failed = copied_memory.dispatch_with_status("search", {"q": "saffron"})
+    assert failed and "UndefinedColumn" in body
+    assert "Restart" in body

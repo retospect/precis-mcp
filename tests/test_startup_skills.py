@@ -206,36 +206,18 @@ def test_build_instructions_includes_pinned_skills_when_configured() -> None:
     assert "Pinned skills: precis-search-help, precis-overview." in out
 
 
-ASA_DEFAULT_STARTUP_SKILLS = (
-    "precis-overview",
-    "precis-oracle-help",
-    "precis-memory-help",
-    "precis-inner-life-help",
-    "precis-self-consolidation-help",
-    "precis-files-help",
-)
-
-
-def test_build_instructions_pins_asa_default_despite_large_bodies() -> None:
-    """gr681315 regression: the asa bot pins six startup skills whose
-    bodies total well past 50 KB (precis-memory-help alone is ~60 kB).
-    The banner prints names only, so all six names must survive —
-    body bytes are never a pinning criterion.
-    """
+def test_build_instructions_pins_names_despite_large_bodies(monkeypatch) -> None:
+    """The banner's name list must survive large bodies in the corpus."""
     from precis import server
-    from precis.handlers.skill import _load_skill
+    from tests._skill_corpus import _install_corpus, _md
 
-    total = sum(
-        len((_load_skill(s) or "").encode("utf-8")) for s in ASA_DEFAULT_STARTUP_SKILLS
-    )
-    assert total > 50 * 1024, "fixture shrank below the old cap; test is moot"
-
-    runtime = _runtime_with_startup_skills(
-        startup_skills_value=",".join(ASA_DEFAULT_STARTUP_SKILLS)
-    )
+    names = [f"probe-large-{i}" for i in range(6)]
+    files = {name: _md(body="data " * 2048) for name in names}
+    assert sum(map(len, files.values())) > 50 * 1024
+    _install_corpus(monkeypatch, files)
+    runtime = _runtime_with_startup_skills(startup_skills_value=",".join(names))
     out = server._build_instructions(runtime)
-    expected = "Pinned skills: " + ", ".join(ASA_DEFAULT_STARTUP_SKILLS) + "."
-    assert expected in out
+    assert "Pinned skills: " + ", ".join(names) + "." in out
 
 
 def test_build_instructions_surfaces_unknown_slugs_in_banner() -> None:
@@ -342,20 +324,20 @@ def test_build_instructions_surfaces_pinned_skill_kind_unavailable() -> None:
     from precis.runtime import PrecisRuntime
 
     config = PrecisConfig(
-        startup_skills="precis-patent-help",
-        kinds_disabled="patent",
+        startup_skills="precis-memory-help",
+        kinds_disabled="memory",
     )
 
     class _FakeHub:
         kinds: set[str] = set()
         loadabilities = {
-            "patent": Loadability("patent", False, "prohibited"),
+            "memory": Loadability("memory", False, "prohibited"),
         }
 
     rt = PrecisRuntime(config=config, hub=cast(Hub, _FakeHub()))
     out = server._build_instructions(rt)
-    assert "Kinds unavailable: patent (prohibited)." in out
-    assert "skills for unavailable kinds: precis-patent-help" in out
+    assert "Kinds unavailable: memory (prohibited)." in out
+    assert "skills for unavailable kinds: precis-memory-help" in out
 
 
 @pytest.mark.parametrize(

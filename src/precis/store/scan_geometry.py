@@ -13,15 +13,10 @@ float-free summary, the extxyz sits in ``chunk_blobs``.
 
 The ruling's conditions, and where each is held:
 
-1. Out of embedding and search: the kind is in every worker skip list
-   (``EmbedHandler`` / ``RakeLemmaHandler.skip_chunk_kinds``,
-   ``chunk_keywords`` / ``llm_summarize.SKIP_KINDS``), each chunk carries
-   ``meta.no_index``, and the lexically indexed ``text`` is the summary
-   line only -- no coordinates reach the tsvector.
-2. Read through ``get(kind='job', view='geometry')`` (:func:`list_points`
-   / :func:`fetch_point`), never inline: the default job card renders
-   ``job_summary`` / ``job_event`` / ``job_failure_detail`` /
-   ``job_result`` only.
+1. The derive policy excludes this kind. Each chunk carries
+   ``meta.no_index``, and only the summary line reaches the tsvector.
+2. Read stored points and frames through :func:`list_points` and
+   :func:`fetch_point`. The current queue has no geometry view.
 3. Append-only: a re-run appends new chunks (the newest wins on fetch);
    nothing here updates or deletes. They live and retire with the job ref.
 

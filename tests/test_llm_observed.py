@@ -44,16 +44,14 @@ def _openai_body(**extra: Any) -> dict[str, Any]:
 
 def _complete(body: dict[str, Any]) -> Any:
     """Run the summarize-client completion over ``body``."""
-    from precis.workers.llm_summarize import LlmClient, LlmConfig
+    from precis.utils.llm.local_client import LlmClient, LlmConfig
 
     cfg = LlmConfig(
-        enabled=True,
         url="http://example.invalid/v1",
         api_key="sk",
         model="requested-model",
         max_tokens=64,
         timeout=5.0,
-        concurrency=1,
     )
     return LlmClient(cfg, transport=_WireTransport(body)).complete(
         [{"role": "user", "content": "x"}]
@@ -65,7 +63,7 @@ def _dispatch_openai_compat(
 ) -> router.LlmResult:
     """Run ``_dispatch_openai_compat`` over a fake HTTP 200 carrying ``body``."""
     import precis.secrets as secrets
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     real = summ.LlmClient
     monkeypatch.setattr(
@@ -268,7 +266,7 @@ def test_logged_row_carries_requested_and_observed(
 ) -> None:
     """End-to-end: a routed openai_compat call logs both identity dicts."""
     import precis.secrets as secrets
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     tag = uuid4().hex[:8]
     src = f"obs-{tag}"

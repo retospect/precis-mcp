@@ -18,10 +18,9 @@ import precis.content as api
 from precis.config import PrecisConfig
 from precis.content import registry
 from precis.content.handler import ConnectionSource, ContentHandler
-from precis.content.kinds.gripe import GripeHandler
 from precis.content.kinds.memory import MemoryHandler
 from precis.content.kinds.todo import TodoHandler
-from precis.derive.policy import GENERIC, for_type
+from precis.derive.policy import ACTION, for_type
 from precis.dispatch import Hub, _construct_handler
 from precis.errors import BadInput
 from precis.protocol import Response
@@ -66,7 +65,7 @@ def test_todo_is_only_declarations_and_selectable_on_core(
     assert "precis.store" not in inspect.getsource(TodoHandler)
     assert registry.handler_class("todo") is TodoHandler
     assert registry.entries()["todo"].code == "td"
-    assert for_type("todo") is GENERIC
+    assert for_type("todo") is ACTION
     monkeypatch.setenv("PRECIS_CORE_KINDS", "todo")
     assert read.on_core("todo")
     assert api.core_kind_for(None, "td1") == "todo"
@@ -166,28 +165,6 @@ def test_open_excludes_all_terminals_and_retired_todos(
     assert handler.get(id="/open", limit=1, offset=1).result_ids == [first.id]
 
 
-@pytest.mark.db
-def test_gripe_done_preserves_claims(
-    handler: TodoHandler, content: Content, content_db: psycopg.Connection[Any]
-) -> None:
-    parent = content.put("gripe", text="Issue", tags=["topic:example", "STATUS:open"])
-    claim = "claimed-by:worker-one"
-    content.tag(
-        parent.id, add=[claim], expires_at=datetime.now(UTC) + timedelta(hours=1)
-    )
-    # A gripe closes on a resolved: comment; the claim question is what stays.
-    if "gripe_comment" not in registry_rows(content_db):
-        register_type(content_db, type="gripe_comment", code="z3")
-    content.put("gripe_comment", under=parent.id, text="resolved: abc1234 — checked")
-    gripe = GripeHandler(handler._pool, actor=ACTOR)
-    gripe.tag(id=parent.id, add=["STATUS:done"])
-    assert set(content.get(parent.id)[0].tags) == {
-        "topic:example",
-        "STATUS:done",
-        claim,
-    }
-
-
 def _row(id: int, *, type: str = "todo", tags: list[str] | None = None) -> Record:
     return Record(
         id=id,
@@ -220,6 +197,8 @@ def backend(monkeypatch: pytest.MonkeyPatch) -> tuple[TodoHandler, Mock, Mock]:
     pool = Mock()
     pool.connection.return_value = nullcontext(SimpleNamespace(transaction=transaction))
     content = Mock(spec=Content)
+    content._connection = Mock()
+    content._connection.execute.return_value.fetchone.return_value = None
     monkeypatch.setattr(api, "bind", Mock(return_value=content))
     return TodoHandler(pool, actor=ACTOR), content, transaction
 
@@ -321,7 +300,6 @@ def test_lander_tool_calls_append_a_comment_then_close_and_release(
     [
         (TodoHandler, "auto-timeout"),
         (TodoHandler, "open"),
-        (GripeHandler, "done"),
         (MemoryHandler, "done"),
     ],
 )
@@ -376,16 +354,6 @@ def test_core_dispatch_bypasses_legacy_hooks(
     operation = Mock(return_value=Response(body="Core result"))
     monkeypatch.setattr(handler, verb, operation)
     runtime = PrecisRuntime(config=PrecisConfig(), hub=hub)
-    forbidden = Mock(side_effect=AssertionError("legacy path used"))
-    for name in (
-        "_dispatch_inner_core",
-        "_invoke_handler",
-        "_bump_ref_read",
-        "_stamp_recalled",
-        "_append_trust_line",
-    ):
-        monkeypatch.setattr(runtime, name, forbidden)
     body, failed = runtime.dispatch_with_status(verb, {"kind": "todo", **arguments})
     assert not failed and body == "Core result"
     operation.assert_called_once_with(**arguments)
-    forbidden.assert_not_called()

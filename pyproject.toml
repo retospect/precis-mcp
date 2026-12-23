@@ -4,255 +4,42 @@ build-backend = "hatchling.build"
 
 [project]
 name = "precis-mcp"
-version = "9.0.1"
-description = "Untiring, token-efficient research collaborator: reads papers and patents, cites the paragraph, writes the paper, designs and simulates what it proposes."
+version = "10.5.3"
+description = "Memory and Factory MCP host with a configurable cluster worker."
 readme = "README.md"
 license = "GPL-3.0-or-later"
-# <3.15: rdkit ships no cp315 wheel, and uv in a venv-less tree took the
-# newest Homebrew python (gr551938). Not a .python-version: the session-MCP
-# image venv is 3.12 and the dev gate image 3.13 — one pin mismatches one.
 requires-python = ">=3.12,<3.15"
 authors = [{ name = "Reto Stamm", email = "reto@retostamm.com" }]
-keywords = [
-    "mcp",
-    "mcp-server",
-    "model-context-protocol",
-    "llm",
-    "ai-agent",
-    "agent-tools",
-    "context-management",
-    "token-optimization",
-    "progressive-disclosure",
-    "scientific-papers",
-    "pdf",
-    "markdown",
-    "latex",
-    "docx",
-    "python",
-    "code-navigation",
-    "ast",
-    "callgraph",
-    "semantic-search",
-    "pgvector",
-    "postgres",
-    "patents",
-    "wolfram-alpha",
-    "perplexity",
-    "youtube-transcripts",
-    "spaced-repetition",
-    "claude",
-    "cursor",
-    "windsurf",
-]
+keywords = ["mcp", "mcp-server", "memory", "job-queue"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Intended Audience :: Developers",
-    "Intended Audience :: Science/Research",
-    "Topic :: Text Processing :: Markup",
-    "Topic :: Text Processing :: Markup :: LaTeX",
-    "Topic :: Text Processing :: Markup :: Markdown",
-    "Topic :: Scientific/Engineering",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
-
 dependencies = [
     "mcp[cli]>=1.30,<2",
-    # The host owns skill and uses dispatch for paths, help, package files and toon.
-    "mcp-dispatch>=1.2.0,<2",
-    # The database layout of the port: schema `core`, its migrations and the
-    # functions that write it. A pre-release until the port lands.
-    "mcp-dispatch-pg>=0.2.0,<0.3",
+    "mcp-dispatch>=1.3.0,<2",
+    "mcp-dispatch-pg>=0.3.0,<0.4",
     "mcp-dispatch-store>=0.1.0,<0.2",
     "precis-static>=0.2,<0.3",
     "psycopg[binary,pool]>=3.3.6",
-    # pgvector-python >=0.5 returns fetched vector columns as a non-iterable
-    # ``Vector`` object (was a numpy array). Every raw-vector read now routes
-    # through ``precis.store._mappers._coerce_vector`` (``.to_list()``-aware),
-    # so the cap is lifted. The audit found exactly ONE naive site
-    # (``get_chunk_vector``); the Block mapper already coerced. Values are
-    # unchanged — the server-side float4 storage is set by the Postgres
-    # extension, not this client library.
     "pgvector>=0.3.0",
-    # Numerics for the hierarchical-SOM cluster maps (clusterize worker
-    # + precis-web /clusters grid). Already present transitively via the
-    # embed/paper stacks; promoted to a direct dep so the always-on
-    # system worker can import it without the heavy optional extras.
-    # Cap lifted with the py3.12 floor (requires-python >=3.12 + mypy
-    # python_version = "3.12"): numpy 2.5 dropped py3.11 and ships PEP 695
-    # `type`-statement stubs that only parse under a >=3.12 mypy target.
     "numpy>=1.24",
-    # Polygon booleans for the cad kind's mesh section check
-    # (`precis/cad/mesh_check.py`, lazy import). Core, not an extra, so the
-    # check never silently disappears from a venv. It was justified by the pcb
-    # copper path until that left for precis-pcb (2026-12-05), which declares
-    # its own dependency now.
-    "shapely>=2.0",
-    # The atomic builder is an external dependency, shared by server,
-    # dev and container installs. Its diag/probe adapters use precis_diag,
-    # which this wheel supplies.
-    "hexfold>=0.3.6",
-    # JIT kernels of structure/_pair_kernel.py (pair-MIC + geo relax, inline
-    # in serve) import numba lazily so the cli.main path (slim embedder venv)
-    # never pays the llvmlite load. The pcb maze router that first
-    # justified it left with the pcb kind.
-    "numba>=0.67.0",
     "pydantic-settings>=2.0",
-    "platformdirs>=4.0",
     "pyyaml>=6.0",
-    # Mojibake repair on Marker / fitz output. Used both by the paper
-    # ingest pipeline (vendored from acatome-extract in B3/B4) and the
-    # patent ingest path. Direct dep so the package keeps resolving
-    # without the optional ``[paper]`` extra installed.
-    "ftfy>=6.3",
-    # File-system watcher backing ``precis watch``. Used to be pulled
-    # in transitively via acatome-extract[embeddings]; promoted to a
-    # direct dep in B8 now that the watch loop lives in this package
-    # (`precis/cli/watch.py`).
-    "watchdog>=4.0",
-    # Line editor backing ``precis repl``. Pure-Python; gives arrow-key
-    # movement, persistent history, and tab completion of verb / param
-    # names without depending on system libreadline (the slim runtime
-    # image doesn't ship it, so the prior readline-based REPL silently
-    # fell back to no-editing input()).
-    "prompt-toolkit>=3.0",
-    # Pillow is NOT pinned here: marker-pdf 2.0.0 hard-caps Pillow<11, so a
-    # floor in this list makes precis-mcp[all] unresolvable. The security
-    # floor lives in [tool.uv] override-dependencies (pillow>=12.3.0) below.
-    # LaTeX export determinism: unicode→LaTeX-command translation so
-    # arbitrary scientific prose (≈, →, α, ™, …) never throws a
-    # "missing character" on pdflatex. Pure-Python, tiny; also backs the
-    # planned LaTeX→draft ingest parser.
-    "pylatexenc>=2.10",
-    # Abbreviation-aware sentence splitter for scientific prose; underpins
-    # central-sentence extraction + replaces the naive ". " fallback in
-    # text_chunker. Pure-Python rules engine (~50 KB, no model download),
-    # but imported at module top by ``utils/sentences``, which the
-    # verifier and chunker pull in on always-on (non-``[paper]``) paths —
-    # so it's a direct dep, like numpy/ftfy/watchdog above. (Was in the
-    # heavy ``[paper]`` extra, which broke host test collection.)
     "pysbd>=0.3.4",
-    # Retry/backoff decorators (S2 + CrossRef + OpenAlex fetch paths).
-    # Pure-Python, tiny, no compiled deps — BUT applied as ``@retry(...)``
-    # decorators at module top in ``workers/fetch_oa.py``, which
-    # ``cli.main`` imports eagerly (via ``cli.fetch_openalex``) to build
-    # the arg parser. So *any* ``precis`` entrypoint — including the
-    # torch-free ``serve-embeddings`` in its slim venv — imports it at
-    # startup. Gating it behind ``[paper]`` crash-looped the embedder
-    # service cluster-wide (ModuleNotFoundError: tenacity → serve exits
-    # 1 → every node's embedder dead → the embed worker crash-loops).
-    # Same reasoning as ``pysbd`` above: a top-of-module import on an
-    # always-on path is a core dep, not an extra.
     "tenacity>=8.0",
-    # Semantic Scholar + Crossref REST clients: pure-Python and small, but
-    # imported on gateway-served paths (paper acquire, stub_rank enrich,
-    # the provenance kind, citation resolution). Inside ``[paper]`` they
-    # never reached the shared MCP venv, which installs
-    # ``[web,pcb,estimate]`` only, so every acquire there minted
-    # unverified and the provenance kind stayed dark (gr489310). Same
-    # reasoning as ``tenacity`` above.
-    "semanticscholar>=0.8",
-    "habanero>=2.9.2",
-    # Deterministic number verbalization for the narration (TTS) path
-    # (``precis.draft.verbalize``) — Kokoro/espeak mispronounces raw digits
-    # ("1,000" splits into "one zero zero zero" on the comma), so the
-    # narrator spells numbers out before synth instead of leaning on a
-    # prompt rule. Pure-Python, no transitive deps; covers cardinals/
-    # ordinals/years correctly across the voice catalogue's languages
-    # (only English is wired up in v1 — see ``verbalize.py``). Imported at
-    # module top by ``draft/narrate.py``, which every audio-export path
-    # goes through, so it's core rather than the ``tts`` extra.
-    "num2words>=0.5.13",
-    # ── Deterministic, pure-code, no-API tool deps — promoted from
-    # optional extras (2026-08-12). Policy: a tool that is *just code* —
-    # local, deterministic, no network/API — lives in core so its kind can
-    # never silently vanish from a venv over a missing extra (the recurring
-    # "extra-gap" class, e.g. asa's /opt/asa venv lacking [calc]). Every
-    # dep below is torch-free, so the slim serve/worker/embeddings venvs
-    # (ADR 0020/0021) stay torch-free — they just carry a little more pure-
-    # Python / compiled-wheel weight. Heavy-but-pure packs (OCCT →
-    # [cad-step], kokoro → [tts]; rdkit was promoted, see below) and everything torch-bound
-    # (embed / paper / dft-ml / catalyst) deliberately stay optional.
-    #
-    # calc kind — sympy CAS + pint's curated unit registry.
-    "sympy>=1.14.0",
-    "pint>=0.23",
-    # plot / figure render — matplotlib (deterministic raster). pydantic is
-    # already present transitively via pydantic-settings; pinned direct
-    # because the plot spec models import it.
-    "matplotlib>=3.7",
     "pydantic>=2.0",
-    # docx + tex file handlers — python-docx / latex2mathml (pure-Python)
-    # over the shared lxml (compiled wheel) + resvg-py (Rust SVG raster,
-    # figure→PNG) pair; lxml also backs the patent kind's EPO XML parsing.
-    "python-docx>=1.2.0",
-    "latex2mathml>=3.77",
-    "lxml>=6.1.3",
-    "resvg-py>=0.1",
-    # mermaid kind — mermaidx runs real mermaid.js in embedded QuickJS +
-    # resvg (no Node/Chromium/network). The kind still ships dark behind
-    # PRECIS_MERMAID_ENABLED; core just guarantees the render/validate engine.
-    "mermaidx>=0.10.1",
-    # cad-export — manifold3d CSG kernel: in-process booleans → STL/3MF, no
-    # external app. Exact-STEP interchange ([cad-step] / OCCT, ~200 MB)
-    # stays optional.
-    "manifold3d>=2.5",
-    # dft (light, torch-free) — ASE + spglib back CIF I/O, symmetry, the EMT
-    # relax rung and slab ops. ase is also (harmlessly) listed by
-    # [dft-ml]. The MLIP rung ([dft-ml], torch) stays optional.
-    "ase>=3.29.0",
-    "spglib>=2.8.0",
-    # scipy — already present in every install transitively via ase;
-    # promoted to a direct dep for the se atomic clearance path (cKDTree
-    # + ConvexHull in precis_se/atomic/clearance.py) so the guarantee is
-    # declared, not borrowed from ase's requirements.
-    "scipy>=1.14",
-    # rdkit — promoted from [chem] (Reto, 2026-10-15). Torch-free (~35 MB
-    # wheel, ~100 MB installed); the serve venv needs it for rxn identity
-    # keys, the reaction classifier and chem-kind canonicalisation. [chem]
-    # still lists it so existing `--extra chem` invocations keep working.
-    "rdkit>=2023.9",
-    # Nanopub publication (me691903).
-    # `nanopub` is the ecosystem's reference Python implementation: rdflib
-    # TriG serialization, trusty-URI hashing (spec: never hand-rolled), and
-    # RSA signing — all offline. Core, not an extra: the `view='nanopub'`
-    # read path runs in the serve venv and the mint path in worker venvs,
-    # so an extra would recreate the deploy-extras gap. Pure Python
-    # (rdflib + pycryptodome + pyshacl), torch-free.
-    "nanopub>=2.1",
-    # OpenTimestamps anchoring (slice 3): Merkle tree build, .ots
-    # (de)serialization, calendar submission. Pure Python; the calendar
-    # round-trip only runs from the OTS sweep, which ships dark.
-    "opentimestamps>=0.4.5",
-    # avwx-engine — METAR/TAF parse + spoken-form render for the morning
-    # briefing's weather section (workers/weather.py, gr507718). Pure
-    # Python, bundled station DB, MIT; core so the worker venv never
-    # lacks it. Cap: 1.9.10 (2026-10-18) is <7 days old at pin time —
-    # relax the cap on a routine bump.
-    "avwx-engine>=1.9.9,<1.9.10",
-    # ── Light network-client deps — promoted from the former [external] /
-    # [patent] / [edgar] / [import] extras (2026-08-16), extending the
-    # 2026-08-12 promotion above. Policy: an extra is justified by WEIGHT
-    # (torch, OCCT, rdkit, ~200 MB packs) or PROCESS SHAPE (daemon venvs,
-    # [asa]/[web], whose absence fails loudly at service start) — never by
-    # niche-ness. Everything below is light pure-Python; the real gate on
-    # the paid kinds is an API key, which fails loudly at call time,
-    # whereas a missing extra made the kind fail silently (the recurring
-    # extras-gap class: asa's /opt/asa venv lacking [external]).
-    #
-    # httpx above all: ``utils/safe_fetch`` — the MANDATED SSRF-guarded
-    # outbound-HTTP seam, imported from core paths — lazily imports it, so
-    # it was never safely optional (it shipped only via extras + dev).
     "httpx>=0.27",
-    "wolframalpha>=5.0",           # wolfram kind (key-gated)
-    "youtube-transcript-api>=1.2.4", # youtube kind
-    "trafilatura>=2.3.1",            # web page → markdown extractor
-    "feedparser>=6.0",             # RSS/Atom for the news kind / news_poll
-    "python-epo-ops-client>=4.0",  # patent kind — EPO OPS (OAuth2 fair-use)
     "packaging>=24",
-    "docstring-parser>=0.18.0",
-    "simpleeval>=1.0.8",
+    "anyio>=4",
+    "httpcore>=1",
+    "pydantic-core>=2",
+    "requests>=2.32",
+    "starlette>=0.41",
+    "uvicorn>=0.32",
 ]
 
 [project.urls]
@@ -260,502 +47,53 @@ Homepage = "https://github.com/retospect/precis-mcp"
 Repository = "https://github.com/retospect/precis-mcp"
 
 [project.optional-dependencies]
-# The embedder backend — ``sentence-transformers`` (and, transitively,
-# ``torch``). Split out of ``paper`` (ADR 0020/0021) so the torch-free
-# serve / worker images can omit it and reach the model over HTTP via
-# ``RemoteEmbedder`` instead. The embedder *service* image installs this
-# extra; single-process PyPI installs that want an in-process model get
-# it via ``[all]`` or an explicit ``[embed]``.
-#
-# Without an embedder (no ``[embed]`` and no remote URL) the ``search()``
-# verb on every embedder-backed kind crashes with -32603 even though
-# tools/list advertises it (MCP critic CRITICAL). ``[all]`` includes
-# ``embed`` so the single-process install keeps working.
 embed = ["sentence-transformers>=3.0"]
-# asa — the Discord bridge that runs Asa as a Claude Code agent backed by
-# precis (folded in from the standalone asa-bot repo). A sibling package
-# (`src/asa_bot`) + the `asa-bot` entry point, like `precis_web` + `precis
-# web`. Deliberately NOT in `[all]`: asa is an operational daemon, not a
-# precis capability, and its only extra deps are discord.py + aiohttp
-# (psycopg + pyyaml are already core). asa keeps talking to `precis serve`
-# over stdio at runtime — the merge shares the code, not the process
-# boundary. Install target: `precis-mcp[asa]` on the asa host.
-asa = ["discord.py>=2.4", "aiohttp>=3.9"]
-# asa-slack — a Slack bridge to Asa, sibling to `asa` (`src/asa_slack` +
-# the `asa-slack` entry point). Unlike the Discord bridge it doesn't hand-
-# roll its own `claude -p` subprocess: it calls
-# `precis.utils.llm.router.dispatch()` in-process (forced to the sonnet
-# tier + a hard kind-allowlist), so its only extra deps are the Slack SDK
-# itself — psycopg/pyyaml/precis-mcp's own claude wrappers are already
-# core. Socket Mode (a persistent outbound WebSocket), so no HTTP/ingress
-# deps needed. Install target: `precis-mcp[asa-slack]` on the same host
-# `asa` runs on.
-asa-slack = ["slack_bolt>=1.20", "slack_sdk>=3.45.0"]
-# tts — local text-to-speech for the audio-export renderer (voice drafts +
-# the morning brief). Kokoro (per-language native voices, Apache) via
-# kokoro-onnx; soundfile for WAV I/O; numpy rides along. Heavy + host-specific
-# (installed on the inference node with the model files), so it's opt-in and
-# the engine import is lazy — non-tts builds never load it.
-tts = ["kokoro-onnx>=0.4", "soundfile>=0.12"]
-# Paper ingest — PDF → layout (marker-pdf) → chunks + metadata
-# lookup (CrossRef / Semantic Scholar). The full pipeline lives in
-# :mod:`precis.ingest` as of the v7 rewrite (was previously farmed out
-# to ``acatome-extract``).
-#
-# ``marker-pdf`` is gated on ``sys_platform != 'win32'`` because
-# Marker's surya / torch stack doesn't support Windows; on Windows
-# the install resolves but PDF layout extraction will error out at
-# call time with a clear ``ModuleNotFoundError: marker``.
-#
-# Dependabot #44/#45 (transformers <5.3.0 RCE) are FIXED as of 2026-07:
-# ``marker-pdf`` 2.0.0 lifted its ``transformers<5.0.0`` cap, so
-# ``transformers`` now resolves freely (currently 5.14.x) — no pin needed
-# here anymore. Note ``anthropic``/``openai``/``google-genai`` also ride in
-# transitively via marker-pdf (its own LLM-assisted-OCR fallback path) —
-# precis never imports them directly (``router.dispatch`` talks to LLM
-# backends over raw ``httpx``/``urllib``), so their versions float freely
-# too.
-#
-# Pillow: marker-pdf caps Pillow<11; we override it to >=12.3.0 via
-# [tool.uv] override-dependencies (see that table for why and when to drop).
-paper = [
-    "marker-pdf>=1.0; sys_platform != 'win32'",
-    "pymupdf>=2.0",     # ``fitz`` — page-level PDF text + metadata.
-                            # >=1.24.10 picks up the heap-corruption
-                            # fixes shipped in the 1.24 maintenance
-                            # series; agent-supplied PDFs reach
-                            # fitz.open via the OA cascade so we keep
-                            # the floor tight.
-    "opencv-python-headless>=4.10",
-                            # ``cv2`` — the figure digitiser (me695362) needs it for colour
-                            # masking / Hough lines. It resolved only
-                            # transitively via surya-ocr before gr514225 —
-                            # declared so an ``import cv2`` never rides an
-                            # accidental dependency.
-    "rapidfuzz>=3.0",       # title/author fuzzy match in verify_metadata
-    "fonttools>=4.67.0",      # embedded-font outlines for glyph recovery
-                            # (ingest/glyph_outline.py, gr228652); also
-                            # pulled in by matplotlib.
-    # NOTE: ``habanero`` and ``semanticscholar`` moved to the core
-    # ``dependencies`` block (gr489310): gateway-served paths import them.
-    # NOTE: ``tenacity`` moved to the core ``dependencies`` block — its
-    # ``@retry`` decorators run at import of ``workers/fetch_oa`` (on the
-    # always-on ``cli.main`` parser-build path), so gating it here broke
-    # the torch-free ``serve-embeddings`` venv. See the core-deps note.
-    # NOTE: ``pysbd`` moved to the core ``dependencies`` block — it is a
-    # pure-Python ~50 KB rules engine imported at module top by
-    # ``utils/sentences`` (verifier + chunker fallback), so gating it
-    # behind ``[paper]`` made non-paper test collection ImportError.
-    # NOTE: ``sentence-transformers`` is NOT here — it moved to the
-    # ``embed`` extra (ADR 0021). Marker still pulls ``torch`` for surya,
-    # so the ingest image is heavy regardless; serve / worker, which omit
-    # both ``paper`` and ``embed``, are the ones that go torch-free.
-]
-# NOTE: calc, tex, docx, plot, cad-export, dft, and mermaid were promoted
-# from extras into the core ``dependencies`` block (2026-08-12) — see the
-# "Deterministic, pure-code, no-API tool deps" policy note there. The
-# extras no longer exist; their kinds ship with every install.
-# The rented MLIP relax rung (ADR 0043 §9, `fidelity='ml'`): ASE + a machine-
-# learned potential (MACE-MP-0). torch is heavy — gated out of the default
-# install; rung-0 `clean` geometry repair needs none of this. GPAW/DFT
-# (`dft-gpaw`) runs as a cluster job, not inline.
-dft-ml = ["ase>=3.29.0", "mace-torch>=0.3", "torch-dftd>=0.4"]
-# Catalyst reaction-pathway plugin (bundle-pathway-in-tree proposal): the
-# `pathway` kind's KIND SURFACE — the `precis_pathway` glue imports the pure
-# `autocatpath` engine (numpy/scipy/ase/rdkit, no ML backend). Split from the
-# compute extra below (mirrors dft/dft-ml) so a gateway venv can serve
-# get {"path": "pathway/get", ...} without pulling torch. Kept out of `all` (heavy,
-# host-specific like the other dft-ml/cad/pcb extras).
-# >=0.20.0 is not on PyPI (release-gated): the lock resolves it from the
-# private catpath repo via [tool.uv.sources] below (needs GitHub auth at
-# lock/sync time — keychain locally, the gh_token BuildKit secret in the
-# image build). Cluster venvs never touch that source: the constraints
-# export excludes autocatpath (--no-emit-package, deploy/playbooks/
-# 03-precis-constraints.yml) and the catalyst installs resolve it from the
-# host wheelhouse (deploy/roles/autocatpath, --find-links).
-catalyst = ["autocatpath>=0.51.1"]
-# Catalyst reaction-pathway COMPUTE: pulls autocatpath's `mace` extra (torch +
-# MACE-MP) for in-process NEB/relax on the pinned GPU node (bio's shape, not
-# chem's container). Kept out of `all` — see wrinkle 2 in the shipped
-# bundle-pathway-in-tree-plugin proposal (git history; mutually-exclusive ML
-# backends + this repo's own dormant `dft-ml` torch extra targeting the same
-# GPU node). `cuequivariance-torch` makes the engine's `mlip.cueq: auto`
-# actually engage (same math, faster CUDA kernels) — upstream keeps its
-# `mace` extra lean, so the dep rides here; Linux-only (no macOS wheels).
-# Same 0.20.0-not-on-PyPI caveat as the `catalyst` floor above.
-catalyst-gpu = [
-    "autocatpath[mace]>=0.32.0",
-    "cuequivariance-torch; sys_platform == 'linux'",
-]
-# Global structure search (docs/backlog/global-structure-search-gofee-agox.md
-# slice 1): AGOX's GOFEE/basin-hopping/random search over a confined box,
-# oracle = the `ml` rung's own MACE calculator (no dep of its own here — see
-# `dft-ml` above). A separate extra from `catalyst-gpu` on purpose: AGOX
-# pulls ray, dscribe, ase-ga, scikit-learn, h5py, matplotlib — kept out of
-# the pathway compute stack's own resolve and out of `[all]`.
-struct-search = ["agox>=3.11,<4"]
-# repro — the pathway reproducibility-bundle writer (gr564186,
-# src/precis_pathway/archive.py): ro-crate-py serializes the RO-Crate 1.3 /
-# Process Run Crate 0.6 metadata the archive ships. Lazy-imported at export
-# time — a minimal install still boots; the export itself refuses with a
-# next= naming this extra. The validator (roc-validator) stays out of the
-# runtime install surface deliberately: profile validation is a dev/CI
-# concern (pinned in ``dev`` below), not a bundle-writer dependency.
-repro = ["rocrate>=0.16.0,<0.17"]
-# NOTE: [external] and [patent] were promoted into core (2026-08-16) —
-# light pure-Python network clients; see the promotion note in
-# ``dependencies``. The extras no longer exist.
-# Web surface — the precis_web FastAPI service (Tasks / Papers /
-# Console / Status tabs). Server-rendered (Jinja + HTMX from CDN), so
-# the only runtime deps are the framework + template + form parser.
-# See docs/design/precis-web-build.md.
-web = [
-    "fastapi>=0.110",
-    "uvicorn[standard]>=0.29",
-    "jinja2>=3.1.6",
-    "python-multipart>=0.0.9",
-    # /manual renders its markdown chapters (routes/manual.py). Already in
-    # the resolved tree as a transitive of rich, so this adds no install
-    # weight — declared because a route importing it must not depend on
-    # another package's dependency choices.
-    "markdown-it-py>=3.0",
-    "pygments>=2.18",
-    # ``fitz`` — the /files/pdf_page route renders a held PDF page to PNG
-    # (gr520326 ``page_image`` view). The gateway venv installs
-    # ``[web,estimate]`` only, so without this the route's
-    # ``require_optional("fitz")`` refuses on prod. Same floor as
-    # ``[paper]`` (the heap-corruption fixes note lives there).
-    "pymupdf>=2.0",
-]
-# CAD STEP interchange (ADR 0041 §10). The lightweight printable path
-# (``manifold3d`` CSG kernel → STL/3MF) is now core — see the "Deterministic,
-# pure-code, no-API tool deps" note above. ``cad-step`` adds the OpenCASCADE
-# B-rep kernel for *exact* STEP interchange (which a mesh kernel fundamentally
-# cannot emit). We import the **raw** ``OCP`` binding, not ``build123d``, so
-# the dependency is the bare OCCT wheel (``cadquery-ocp-novtk`` — pip-
-# installable, bundles the OCCT libs, no system OpenCASCADE / conda / VTK)
-# rather than build123d's whole jupyter/ezdxf/svg tree. Heavy (~200 MB of
-# bundled libs), so kept out of ``[all]`` like the torch-gated paths.
-cad-step = ["cadquery-ocp-novtk>=7.8"]
-# guide — the annotated user-guide capture/render pipeline
-# (scripts/guide-capture, scripts/guide-annotate; docs/backlog/
-# user-guide-demo.md slice 2). Pillow burns the highlight rect + connector
-# arrow + callout box onto captured screenshots. Already present
-# transitively today (matplotlib pulls it; marker-pdf under [paper] caps it
-# <11.0.0 — see the core-deps note above), but never a *direct* dependency
-# until now — declared explicitly so guide-annotate doesn't silently rely
-# on another extra's transitive graph. No upper pin here: when installed
-# alongside [paper] the resolver naturally intersects with that cap.
-guide = ["Pillow>=10.0"]
-# NOTE: [pcb] deleted (2026-08-27) — it was only ``easyeda2kicad``, and Flow-B
-# footprint resolution no longer depends on it: ``precis.pcb.easyeda`` fetches
-# the EasyEDA component JSON and parses the pad subset itself (easyeda2kicad
-# stays the reference implementation we cribbed from, NOT a dependency). That
-# removes the optional-extra silent-fail trap for footprints entirely — there
-# is no longer an install tier where footprint resolution is missing.
-# NOTE: [edgar] deleted (2026-08-16) — it was only ``httpx``, which is
-# core now. The edgar kind ships with every install (key-free).
-# Chemistry / protein tool-pack (ADR 0056; docs/design/chem-tools-integration.md).
-# The `route` kind + `retrosynth` job ship in the in-repo `precis_chem` plugin
-# (registered via the entry points below) and are gate-testable with the pure
-# in-process stub engine — so this extra carries NO deps for slice 1. The real
-# planners (AiZynthFinder / ASKCOS) run in **containers** on the compute node
-# (their heavy deps live in the image, not here). rdkit is the only in-process
-# chem dep on the horizon — SMILES canonicalization at LinChemIn normalization
-# (slice 2) — and lands here when that slice does. Kept out of `[all]` (heavy,
-# host-specific, and unused until a node actually runs an engine).
-chem = ["rdkit>=2023.9"]
-# NOTE: [import] deleted (2026-08-16) — both of its deps (``ase``,
-# ``httpx``) are core now, so it gated nothing. The ``structure/
-# importers/`` adapter registry stays dependency-free by design (ADR
-# 0053 §2); a future source with a genuinely heavy fetch dep gets its
-# own extra when it lands.
-# calc/tex/docx/plot/cad-export/dft/mermaid are core deps now, not extras —
-# see the "Deterministic, pure-code, no-API tool deps" note above.
-# `estimate` kind (me690660): the
-# millisecond chemistry-workup panel's slice-1 element-descriptor tier.
-# mendeleev (element property DB), pymatgen (ChemEnv/CrystalNN/
-# StructureMatcher — slice 2), tblite (GFN-xTB — slice 2) are all light,
-# PyPI-resolvable, torch-free — but kept as an extra (not core, not `[all]`)
-# because they aren't installed in every venv yet: a fresh prod deploy needs
-# `[estimate]` explicitly before `get {"path": "estimate/get", ...}` works. The
-# `precis_estimate` handler imports them lazily (module import never touches
-# them) so an `[estimate]`-less venv still boots every other kind cleanly.
-# tblite ships NO linux-aarch64 wheel (macOS arm64/x86_64 + manylinux x86_64
-# only) and won't build from source in the dev container — the platform
-# marker keeps `--all-extras` image rebuilds green on Apple-Silicon Docker
-# and aarch64 cluster nodes; the xtb tier (slice 2) degrades gracefully
-# where it's absent. The aarch64 compute hosts (where xtb struct_relax jobs
-# pin) get tblite from the wheelhouse instead: scripts/build-tblite-wheel
-# builds it, roles/autocatpath's wheelhouse.yml installs it (gr488907).
-# Drop the marker and that channel when upstream ships the wheel.
-estimate = [
-    "mendeleev>=1.2.0",
-    "pymatgen>=2026.5",
-    "tblite>=0.7 ; sys_platform == 'darwin' or platform_machine == 'x86_64'",
-]
-# `pourbaix` — the bulk Pourbaix verdict job (`pourbaix_bulk`,
-# src/precis_dft/pourbaix_bulk.py): pymatgen's PourbaixDiagram
-# (same pin as `[estimate]`) over Materials Project entries fetched with
-# mp-api. Installed into every venv that runs the `claude_inproc` pass
-# (deploy roles `mcps` and `precis_worker`); `precis_dft.pourbaix_bulk`
-# imports both lazily, so a venv without the extra still imports it.
-pourbaix = [
-    "pymatgen>=2026.5",
-    "mp-api>=0.47.0",
-]
-all =["precis-mcp[embed,paper,web]"]
 
 [project.scripts]
 precis = "precis.cli:main"
-asa-bot = "asa_bot.__main__:main"
-asa-slack = "asa_slack.__main__:main"
-
-# Core kinds use an in-tree `BUILTINS` registry (V2 dropped entry-point
-# discovery for them). The three groups below are the THIRD-PARTY / plugin
-# seam (precis.dispatch._load_plugins + Migrator.discover_sources +
-# workers.job_types._discover_job_type_plugins) — a tool-pack snaps in
-# through them with zero core churn (ADR 0056). `precis_chem` is the
-# first-party chem tool-pack, bundled in this repo but loaded as a plugin:
-# the `route` kind, the `retrosynth` job_type, and its migrations
-# (namespace `precis_chem`). It ships dark behind PRECIS_CHEM_ENABLED.
-# `precis_bio` is its protein sibling (slice 4): the `protein` kind, the
-# `fold` job_type (AlphaFold3 on the GPU node), and its migrations
-# (namespace `precis_bio`), dark behind PRECIS_BIO_ENABLED.
-# `precis_pathway` is the catalyst reaction-pathway sibling (bundle-pathway-
-# in-tree proposal): the `pathway` kind, the `autocatpath_explore` job_type
-# (autocatpath in-process on the GPU node), and its migrations — kept under
-# the `autocatpath` namespace (matches the value already applied in prod from
-# when the glue lived in the external autocatpath package). The kind is
-# gated on the `[catalyst]` extra being installed, not on a feature flag.
-# `pcb` and `se` are NOT here: both kinds left this repository for the
-# `precis-pcb` and `precis-se` packages (ruled 2026-12-05), which register
-# their handler, job types, migrations (namespaces `precis_pcb` and
-# `precis_se`), skills, CLI commands, handle codes, call-form wrappers and
-# web routes through the same groups below. The core imports neither of them
-# anywhere (import-linter contract "core does not import the pcb and se
-# plugins"). Applied migrations of a plugin that is not installed stay
-# applied; their tables stay in the database untouched.
-[project.entry-points."precis.handlers"]
-route = "precis_chem.route:RouteHandler"
-protein = "precis_bio.protein:ProteinHandler"
-pathway = "precis_pathway.handler:PathwayHandler"
-estimate = "precis_estimate.handler:EstimateHandler"
 
 [project.entry-points."precis.job_types"]
-retrosynth = "precis_chem.jobs:RETROSYNTH_SPEC"
-fold = "precis_bio.jobs:FOLD_SPEC"
-# autocatpath_explore: kept registered so pre-existing queued/legacy rows
-# don't error-loop; dispatch_autocatpath no longer mints it (§B-1,
-# gr180096 — see precis_pathway/job.py's docstring). autocatpath_seed /
-# autocatpath_aggregate are the fan-out replacement.
-autocatpath_explore = "precis_pathway.job:SPEC"
-autocatpath_seed = "precis_pathway.seed_job:SPEC"
-autocatpath_aggregate = "precis_pathway.aggregate_job:SPEC"
-autocatpath_kinetics = "precis_pathway.kinetics_job:SPEC"
-autocatpath_modes = "precis_pathway.modes_job:SPEC"
-# kinetics v2 slice 10 (D10): re-run a stored result from its validation
-# manifest and judge drift; explicit put only, never auto-minted.
-autocatpath_revalidate = "precis_pathway.revalidate_job:SPEC"
-# surface_coverage_scan: one MLIP model's coverage anchors on a slab + the
-# inner CHE sweep (me692414,
-# slice 1). Same ssh_node/target_node seam as autocatpath_seed.
-surface_coverage_scan = "precis_pathway.coverage_job:SPEC"
+llm_task = "precis.workers.llm_task:spec"
+llm_code = "precis.flow.jobs:llm_code"
+llm_ro = "precis.flow.jobs:llm_ro"
+compute = "precis.flow.jobs:compute"
+derive_summary = "precis.derive.maintenance:derive_summary"
+derive_vector = "precis.derive.maintenance:derive_vector"
 
-[project.entry-points."precis.migrations"]
-precis_chem = "precis_chem.migrations"
-precis_bio = "precis_bio.migrations"
-autocatpath = "precis_pathway.migrations"
-precis_estimate = "precis_estimate.migrations"
+[project.entry-points."mcp_dispatch.web"]
+load = "precis.web.load:service"
 
-# Skill roots a plugin ships with itself (plugin-split step 3). Each value is
-# a package holding *.md skills; precis.handlers.skill walks it after the
-# built-ins, which win any slug clash.
 [project.entry-points."precis.skills"]
-precis_pathway = "precis_pathway.skills"
-
-# CLI commands a plugin ships with itself: each entry point resolves to a
-# sequence of precis.cli.registry.Command (the plugin analogue of the core
-# COMMANDS rows). Core never imports the plugin module; the dispatcher
-# loads it only when the command is invoked.
-[project.entry-points."precis.cli"]
-pathway = "precis_pathway.cli:COMMANDS"
-
-# Call-form wrapper classes of kinds that ship in a plugin: `{kind} = "pkg.mod:Class"`
-# (the class is a `mcp_dispatch.Plugin`, like the ones in
-# `precis.mcpd.kinds`). Read by `precis.mcpd.kinds.plugin_kinds()` when the
-# MCP host is built; a built-in wrapper in `precis.mcpd.kinds.KINDS` wins a
-# name clash. Nothing is registered by this repository: `precis-pcb` lists
-# `pcb`, `precis-se` lists `se`. Example entry in a plugin's pyproject:
-#   [project.entry-points."precis.mcpd_kinds"]
-#   pcb = "precis_pcb.mcpd:Pcb"
-[project.entry-points."precis.mcpd_kinds"]
-
-# Core kinds (records stored through precis.content) that ship in a plugin:
-# `{kind} = "pkg.mod:Class"`, the class a `ContentHandler` subclass whose
-# `spec.kind` is the entry name. Read by `precis.content.registry.entries()`.
-# A built-in kind (a module of `precis.content.kinds`) needs no line here or
-# anywhere else: its module is found. A built-in wins a clash on the kind or
-# the code; a plugin that fails to load is logged and skipped. Example entry
-# in a plugin's pyproject:
-#   [project.entry-points."precis.content_kinds"]
-#   pcb = "precis_pcb.content:PcbHandler"
-[project.entry-points."precis.content_kinds"]
-
-# Web routes of a plugin: `{name} = "pkg.mod:register"`, where
-# `register(app)` receives the FastAPI app once, after the core routers, and
-# adds routers, template directories, Jinja filters and static directories
-# (`precis_web.plugins`). Called by `precis_web.app.create_app`. Example
-# entry in a plugin's pyproject:
-#   [project.entry-points."precis.web"]
-#   pcb = "precis_pcb.web:register"
-[project.entry-points."precis.web"]
-
-[project.entry-points."precis.handle_codes"]
-pathway = "precis_pathway.handles"
-estimate = "precis_estimate.handles"
-route = "precis_chem.handles"
-protein = "precis_bio.handles"
+workflow = "precis.flow.roles"
 
 [dependency-groups]
 dev = [
     "pytest>=8",
-    # Parallel test execution. The suite is CPU-bound and single-threaded
-    # without this; ``addopts = -n auto`` (below) fans it across cores. Safe
-    # because each xdist worker is its own process and so runs the
-    # session-scoped ``_initialise_test_db`` fixture independently — every
-    # worker gets its OWN ``precis_test_<uuid>`` clone, so the per-test
-    # TRUNCATE isolation never races across workers (see tests/conftest.py).
     "pytest-xdist>=3.8.0",
-    # Impact selection for the inner dev loop: `scripts/test --impacted` runs
-    # only the tests a working-tree change affects (testmon maps test↔code).
-    # Not in the ship gate (which runs the full suite); scripts/test pulls it
-    # in via `uv run --with` too, so this entry just bakes it into the image
-    # and documents the dep.
     "pytest-testmon>=2.1",
-    # Exact pins: ruff format / mypy are merge gates whose output is compared
-    # across worktrees and machines; a floor lets each resolve its own. Bump
-    # deliberately in its own commit carrying the reformat.
     "ruff==0.17.3",
     "mypy==2.3.0",
     "pre-commit>=4.7.0",
-    # FastAPI's TestClient (starlette) needs httpx; used by the
-    # precis_web route tests under tests/precis_web/.
     "httpx>=0.27",
-    # Module-level import graph for `scripts/coderef imports|importers` (the
-    # structural-retrieval verbs). Lazy-imported inside those verbs so coderef's
-    # stdlib core (resolve/anchor/check/deps/callers) stays dep-free and
-    # host-runnable; grimp only needs to be present under `uv run` / in the dev
-    # image. Needs a dev-image rebuild to activate the grimp verbs in-container;
-    # until then their tests `importorskip("grimp")`.
     "grimp>=3.17",
-    # Architecture contracts (`uv run lint-imports`, wired into the ship
-    # gate): mechanises the layering conventions that used to live only in
-    # prose — see [tool.importlinter] below. Built on grimp (already here).
     "import-linter>=2.1",
     "types-pyyaml>=6.0.12.20260906",
-    "lxml-stubs>=0.5.1",
-    "types-tqdm>=4.70.0.20260805",
-    "types-xmltodict>=1.0.1.20260518",
-    "types-networkx>=3.6.1.20260728",
-    # Diff-coverage gate: the full-suite ship gate (scripts/ship without
-    # --impacted) runs pytest under coverage and diff-cover then fails the
-    # ship if changed src lines aren't executed by a test. Also feeds
-    # scripts/mutate-diff its per-test contexts (--cov-context=test) so each
-    # mutant runs only its covering tests. Not used by /land or scripts/test.
     "pytest-cov>=7.1.0",
-    # Per-test ceiling (``timeout`` in [tool.pytest.ini_options]): a hung
-    # test fails by name with a stack dump instead of stalling its CI shard
-    # until the job's timeout-minutes cancels it anonymously (gr503084).
     "pytest-timeout>=2.4.0",
     "ansible-core>=2.21.5",
-    # ro-crate-py (the ``repro`` extra's writer) in the dev image, so the
-    # pathway bundle tests exercise the real RO-Crate path — pinned exact,
-    # the archive is a byte-determinism golden (tests/test_pathway_archive.py).
-    "rocrate==0.16.0",
-    # The validator, likewise pinned exact: tests/test_pathway_archive.py
-    # runs the produced crate through the real RO-Crate 1.3 / Process Run
-    # profiles — the writer/validator proof the spec asks for.
-    "roc-validator==0.13.1",
-    # Shell script linter: pinned to match .github/workflows/check.yml so the
-    # four shellcheck gate tests (test_scripts_lib, test_host_ops,
-    # test_overlay_sync, test_deploy_hardening_role) run in precis-dev from
-    # uv.lock (single pin source) instead of skipping.
     "shellcheck-py==0.11.0.1",
 ]
 
-# autocatpath is release-gated off PyPI past 0.13.0; resolve it from the
-# private repo, pinned to a release REV (not branch main: catpath main runs
-# ahead of its tags, and an untagged bump that moves energies — 0.24.0's
-# gas/H* corrections — must not enter through a plain re-lock). To take a
-# new engine: change `rev` to the release commit, then `uv lock -P
-# autocatpath`; the engine token the quest keys margins by follows. Auth:
-# git credential helper locally, gh_token BuildKit secret in the image build.
-# tool.uv.sources applies only to THIS project's lock/sync — cluster
-# `uv pip install precis-mcp[...]` never reads it (wheelhouse covers those).
-# Fetch caveat (gr514979): uv's GitHub fast path resolves git sources via
-# api.github.com / raw.githubusercontent.com UNAUTHENTICATED, so on this
-# private repo those calls 404 before uv falls back to git. A full-sha `rev`
-# (below) skips the API entirely — branch/tag revs and `#<sha>` URL fragments
-# do not (and `#` fragments are broken in uv 0.13.5: the `#` leaks into the
-# git fetch URL). Anywhere uv must fetch this source, export
-# UV_NO_GITHUB_FAST_PATH=1 (uv >= 0.7.13) to use the plain git transport —
-# docker/Dockerfile's uv-sync stages and deploy/roles/autocatpath do.
-# Pillow security override (Reto 2026-10-11). marker-pdf 2.0.0 hard-caps
-# Pillow<11; the override replaces that requirement so the lock takes
-# pillow>=12.3.0, clearing Dependabot #56-67. The reachable ones: paste/crop
-# out-of-bounds write, JPEG2000 decode DoS, ImageCms out-of-bounds write —
-# paper ingest (Marker + pymupdf) decodes images from untrusted PDFs.
-# Overrides only bind THIS project's lock/sync; cluster `uv pip install`s
-# pass `--overrides /opt/precis/overrides.txt`, which
-# deploy/playbooks/03-precis-constraints.yml derives from the exported
-# lock's `pillow==` line. Marker's runtime path was smoke-tested on 12.3.0.
-# Drop the pillow override (and the 03-precis-constraints overrides step,
-# and every `--overrides /opt/precis/overrides.txt`) once marker-pdf lifts
-# its cap. The filelock override clears Dependabot 179/187/188
-# (ReadWriteLock race; needs a local attacker): surya-ocr 0.22.1 caps
-# filelock<4 — drop it once surya lifts the cap.
-[tool.uv]
-override-dependencies = ["pillow>=12.3.0", "filelock>=4.2.1"]
-
 [tool.uv.sources]
-autocatpath = { git = "https://github.com/retospect/catpath", rev = "d5e39088e7727fb7e92d7cab727220ab54f8952c" }  # v0.51.1
+mcp-dispatch = { path = "vendor/mcp_dispatch-1.3.0-py3-none-any.whl" }
+mcp-dispatch-pg = { path = "vendor/mcp_dispatch_pg-0.3.0-py3-none-any.whl" }
+
+[tool.uv]
+override-dependencies = ["pillow>=12.3.0","filelock>=4.2.1"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/precis", "src/precis_web", "src/asa_bot", "src/asa_slack", "src/precis_chem", "src/precis_bio", "src/precis_pathway", "src/precis_dft", "src/precis_estimate", "src/precis_surface", "src/precis_chain", "src/precis_flow", "src/precis_geom", "src/precis_ws", "src/precis_diag"]
+packages = ["src/precis", "src/precis_jobrun", "src/precis_worker"]
 
-# Note: hatchling ≥ 1.20 already includes non-Python files inside a
-# packaged directory (Jinja .j2 templates under
-# ``src/precis_web/templates`` ship automatically with the
-# ``src/precis_web`` package). Earlier versions of this file carried
-# a ``[tool.hatch.build.targets.wheel.force-include]`` block that
-# duplicated the templates path; the newer hatchling detects the
-# duplicate and refuses to build with
-# "A second file is being added to the wheel archive at the same
-# path". The block was deleted in this commit.
-#
-# Workspace templates (LaTeX / Markdown scaffolds copied verbatim
-# into a freshly-initialized workspace by
-# ``precis.utils.workspace.ensure_initialized``) ship as package
-# data under ``src/precis/data/workspace_templates/``. The ``.tex``
-# / ``.md`` files come along automatically, but hatchling skips
-# dotfiles by default — so we widen the artifact pattern below to
-# include them. Without this, ``importlib.resources`` on a wheel
-# install finds ``main.tex`` but not ``.gitignore`` and the
-# initializer silently writes a workspace with no ignore file.
-
-[tool.hatch.build]
-artifacts = [
-    "src/precis/data/workspace_templates/**/.gitignore",
-]
-
-# Source distribution includes docker/ so packagers / downstream image
-# builders get the Dockerfile and entrypoint alongside the Python source
-# (`pip download --no-binary precis-mcp` lands a tarball with both).
-# tests/ ships so downstream can verify; docs/ ships so the ADRs travel
-# with the release. The wheel above stays src/precis only — Dockerfiles
-# aren't useful inside an installed package and would just bloat
-# every `pip install`.
 [tool.hatch.build.targets.sdist]
 include = [
   "src/",
@@ -777,223 +115,47 @@ include = [
 # The smaller plugin-ish packages (asa_slack, precis_chem, precis_bio,
 # precis_pathway) are roots too so their edges are visible to contracts.
 [tool.importlinter]
-# External packages are in the graph so a contract can name a package that is
-# not part of this repository (`hexfold`, `precis_pcb`, `precis_se`); a forbidden
-# module that nothing imports is simply absent from the graph and passes.
 include_external_packages = true
-root_packages = [
-    "precis",
-    "precis_web",
-    "asa_bot",
-    "asa_slack",
-    # `precis_chain` is a root so its (deliberately empty) outbound edge to the
-    # rest of the tree is visible to the contract below — the kernel is a
-    # numpy-only package destined for its own pip, like `hexfold`.
-    "precis_chain",
-    # `precis_flow` is the same shape (numpy + scipy, no first-party imports).
-    "precis_flow",
-    # `precis_geom` is the same shape again, stricter: stdlib only, no
-    # third-party deps either — the `precis-geom` wheel under
-    # `packaging/geom/` (structure-workspaces slice 2).
-    "precis_geom",
-    # `precis_diag` is the domain-free diagnostics core (shared-core-layers
-    # S1a): stdlib only, no first-party edge at all; ships in the
-    # precis-geom wheel AND the server wheel (precis_se's adapters import
-    # it).
-    "precis_diag",
-    # `precis_ws` is a root so the plugin contract covers the sandbox-side
-    # `out` writer. hexfold is external; its own repo checks its imports.
-    "precis_ws",
-    # The domain packages are roots too, so a later contract (the protected
-    # `mcp_dispatch_pg` import, gate-grant design §4) can see every importer
-    # under src/, not only the packages above (gr8888542).
-    "precis_bio",
-    "precis_chem",
-    "precis_dft",
-    "precis_estimate",
-    "precis_pathway",
-    "precis_surface",
-]
+root_packages = ["precis","precis_jobrun","precis_worker"]
+
+[[tool.importlinter.contracts]]
+name = "Native worker and queue library stay independent of the application"
+type = "forbidden"
+source_modules = ["precis_jobrun","precis_worker"]
+forbidden_modules = ["precis","precis_web","asa_bot","asa_slack"]
+
+[[tool.importlinter.contracts]]
+name = "Queue library cannot call worker policy"
+type = "forbidden"
+source_modules = ["precis_jobrun"]
+forbidden_modules = ["precis_worker"]
 
 [[tool.importlinter.contracts]]
 name = "core is surface-free: precis never imports web/discord/slack daemons"
 type = "forbidden"
 source_modules = ["precis"]
-forbidden_modules = ["precis_web", "asa_bot", "asa_slack"]
-# The one sanctioned edge: the `precis web` CLI subcommand is the web
-# app's composition root/launcher.
-ignore_imports = [
-    "precis.cli.web -> precis_web.app",
-    "precis.cli.web -> precis_web.config",
-]
+forbidden_modules = ["precis_web","asa_bot","asa_slack"]
 
 [[tool.importlinter.contracts]]
 name = "core does not import the pcb and se plugins"
 type = "forbidden"
-source_modules = [
-    "precis",
-    "precis_web",
-    "precis_geom",
-    "precis_ws",
-    "precis_diag",
-    "precis_flow",
-    "precis_chain",
-    "asa_bot",
-    "asa_slack",
-]
-forbidden_modules = ["precis_pcb", "precis_se"]
-# Both plugins register through entry points only (docs in the
-# `precis.handlers` group comment above). Nothing here may import them, not
-# lazily and not under `try`: grimp sees function-local imports too. A
-# plugin package is not a root package of this repository, so the contract
-# lists it as a forbidden external-name import (`as_packages` default).
+source_modules = ["precis","precis_jobrun","precis_worker"]
+forbidden_modules = ["precis_pcb","precis_se"]
 allow_indirect_imports = true
-
-[[tool.importlinter.contracts]]
-name = "surface daemons stay independent (web vs discord bridge)"
-type = "independence"
-modules = ["precis_web", "asa_bot"]
-
-[[tool.importlinter.contracts]]
-name = "precis_chain is a standalone numpy kernel: no precis/asa imports"
-type = "forbidden"
-source_modules = ["precis_chain"]
-forbidden_modules = ["precis", "precis_web", "asa_bot", "asa_slack"]
-# Direct AND transitive: unlike the two intra-precis contracts below, there is
-# no dense graph to indict here — the kernel's whole point is that its import
-# closure is numpy and the standard library. `tests/
-# test_precis_chain_import_boundary.py` is the belt to this braces (it catches a
-# `precis_se`/`precis_chem` plugin import too, which is not a root package here).
-
-[[tool.importlinter.contracts]]
-name = "precis_flow is a standalone numpy/scipy kernel: no precis/asa imports"
-type = "forbidden"
-source_modules = ["precis_flow"]
-forbidden_modules = ["precis", "precis_web", "asa_bot", "asa_slack"]
-# Same shape as the precis_chain contract above. `tests/test_precis_flow.py`
-# carries the AST-walk belt for non-root first-party packages (precis_se etc.).
-
-[[tool.importlinter.contracts]]
-name = "precis_geom imports only the precis-geom wheel's carved precis subset"
-type = "forbidden"
-source_modules = ["precis_geom"]
-forbidden_modules = ["precis", "precis_web", "asa_bot", "asa_slack"]
-unmatched_ignore_imports_alerting = "none"
-ignore_imports = [
-    "precis_geom -> precis",
-    "precis_geom.* -> precis",
-    "precis_geom -> precis.cad",
-    "precis_geom.* -> precis.cad",
-    "precis_geom -> precis.cad.*",
-    "precis_geom.* -> precis.cad.*",
-    "precis_geom -> precis.structsolve",
-    "precis_geom.* -> precis.structsolve",
-    "precis_geom -> precis.structsolve.*",
-    "precis_geom.* -> precis.structsolve.*",
-    "precis_geom -> precis.structure",
-    "precis_geom.* -> precis.structure",
-    "precis_geom -> precis.structure.*",
-    "precis_geom.* -> precis.structure.*",
-    "precis_geom -> precis.errors",
-    "precis_geom.* -> precis.errors",
-    "precis_geom -> precis.utils",
-    "precis_geom.* -> precis.utils",
-    "precis_geom -> precis.utils.units",
-    "precis_geom.* -> precis.utils.units",
-    "precis_geom -> precis.component_series",
-    "precis_geom.* -> precis.component_series",
-    "precis_geom -> precis.fit_classes",
-    "precis_geom.* -> precis.fit_classes",
-    # `precis_geom.mol` is a subpackage (modules one level deeper than the
-    # `precis_geom.*` globs above): same carved subset, no wider.
-    "precis_geom.mol.* -> precis.errors",
-    "precis_geom.mol.* -> precis.structure",
-    "precis_geom.mol.* -> precis.structure.*",
-]
-# The wheel's allow-list is the single boundary (Reto 2026-10-24, chat-9a):
-# `precis_geom` may import exactly the `precis` modules the precis-geom
-# wheel force-includes — `precis/__init__` + `precis/errors` +
-# `precis/utils/{__init__,units}` + `precis/component_series` +
-# `precis/{cad,structsolve,structure}` — listed above, not duplicated in a
-# test (`tests/test_geom_wheel_imports.py` lands with the packaging slice
-# and derives from the same list; the wheel excludes
-# `precis/structure/importers`, that one stays its concern). Sibling wheel
-# packages (`precis_flow`, `precis_chain`, `precis_ws`) are separate roots;
-# `hexfold` is an external dependency. They need no entry. The stdlib-only
-# AST belt narrows to `precis_geom.pcb` (`tests/workspaces/test_pcb_board.py`).
-
-[[tool.importlinter.contracts]]
-name = "precis_diag is stdlib-only"
-type = "forbidden"
-source_modules = ["precis_diag"]
-forbidden_modules = [
-    "precis",
-    "precis_web",
-    "asa_bot",
-    "asa_slack",
-    "precis_chain",
-    "precis_flow",
-    "precis_geom",
-]
-# The diagnostics core is stdlib-only (shared-core-layers S1a): no
-# first-party edge at all, so there are no ignore_imports — every root
-# package except precis_diag itself is forbidden. The old
-# `precis.utils.units` allowance is gone; `tests/test_precis_diag.py`
-# walks the AST and checks every import lands in
-# `sys.stdlib_module_names`.
-
-[[tool.importlinter.contracts]]
-name = "precis_geom never reaches server-side precis (store/fetch/web) even via carved modules"
-type = "forbidden"
-source_modules = ["precis_geom"]
-forbidden_modules = [
-    "precis.store",
-    "precis.utils.safe_fetch",
-    "precis_web",
-    "asa_bot",
-    "asa_slack",
-]
-# No ignores on this one: its graph keeps every carved edge, so a chain
-# like `precis_geom.* -> precis.cad.* -> precis.store` still indicts — the
-# carved subset's own outbound edges stay inside the wheel's graph too.
 
 [[tool.importlinter.contracts]]
 name = "the quota probe core is DB-free (me8892397)"
 type = "forbidden"
-source_modules = [
-    "precis.load.readings",
-    "precis.load.agy",
-    "precis.load.codex",
-    "precis.load.pools",
-    "precis.load.collect",
-    "precis.load.manifest",
-    "precis.load.overlay",
-]
-forbidden_modules = ["precis.store", "psycopg", "precis_web", "precis.utils.llm"]
-# The per-host quota_probe job runs these on worker hosts; a later standalone
-# worker takes them over unchanged. tests/test_quota_probe_job.py also checks
-# the runtime import set in a fresh interpreter.
+source_modules = ["precis.load.pools","precis.load.overlay"]
+forbidden_modules = ["precis.store","psycopg","precis_web","precis.utils.llm"]
 
 [[tool.importlinter.contracts]]
 name = "the availability evaluator never reaches for the database (me8892398)"
 type = "forbidden"
 source_modules = ["precis.load.availability"]
-forbidden_modules = ["precis.store", "psycopg", "precis_web", "precis.load.overlay_store"]
-# Direct imports only: it takes Pool, pacing and the reset-rule grammar from
-# precis.utils.llm.accounts, whose module also holds the ledger reads.
+forbidden_modules = ["precis.store","psycopg","precis_web","precis.load.overlay_store"]
 allow_indirect_imports = true
 
-[[tool.importlinter.contracts]]
-name = "slack bridge shares asa_bot runtime but never the web app"
-type = "forbidden"
-source_modules = ["asa_slack"]
-forbidden_modules = ["precis_web"]
-
-# The two intra-precis contracts are direct-import only: the package's
-# transitive graph is dense (utils → liveness → workers chains reach almost
-# everything), so a full-chain ban would indict every module. The convention
-# they encode — and the regression they catch — is a module *reaching for*
-# the higher layer by name.
 [[tool.importlinter.contracts]]
 name = "ingest below workers: the embedding/summary cascade is worker-owned"
 type = "forbidden"
@@ -1017,54 +179,9 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
-name = "lane_adapters declare, registry and testing reach no layer above them, even indirectly (gr8888411)"
-type = "forbidden"
-source_modules = [
-    "precis.lane_adapters.declare",
-    "precis.lane_adapters.registry",
-    "precis.lane_adapters.testing",
-]
-# Not indirect either: `plans/` reads specs through these, so they reach no
-# first-party package at all. The factory reads adapters; an adapter never
-# reads the factory.
-forbidden_modules = [
-    "precis.workers",
-    "precis.plans",
-    "precis.handlers",
-    "precis.store",
-    "precis.server",
-    "precis.cli",
-    "precis.jobs",
-    "precis.jobrows",
-    "precis.jobapi",
-    "precis.utils",
-    "precis.content",
-    "precis_web",
-]
-
-[[tool.importlinter.contracts]]
-name = "lane_adapters is below workers and plans (gr8888411)"
-type = "forbidden"
-source_modules = ["precis.lane_adapters"]
-# Direct imports only: a vendor module's function half (step 6) may call
-# into `precis.utils` (run_as, the llm helpers), which reach workers
-# indirectly. No adapter imports the factory itself.
-allow_indirect_imports = true
-forbidden_modules = [
-    "precis.workers",
-    "precis.plans",
-    "precis.handlers",
-    "precis.store",
-    "precis.server",
-    "precis.cli",
-    "precis.jobs",
-    "precis_web",
-]
-
-[[tool.importlinter.contracts]]
 name = "jobrows and jobapi are below their worker, domain and store callers"
 type = "forbidden"
-source_modules = ["precis.jobrows", "precis.jobapi"]
+source_modules = ["precis.jobrows","precis.jobapi"]
 allow_indirect_imports = true
 forbidden_modules = [
     "precis.workers",
@@ -1088,18 +205,6 @@ name = "todocore is below its worker, domain and store callers"
 type = "forbidden"
 source_modules = ["precis.todocore"]
 allow_indirect_imports = true
-# The offline rollback harness invokes both writers, and the read-only
-# comparison exercises the gated worker loader; runtime helpers stay below them.
-ignore_imports = [
-    "precis.todocore.check -> precis.workers.job_types.plan_dispatch",
-    "precis.todocore.writecheck -> precis.plans.templates",
-    "precis.todocore.writecheck -> precis.store",
-    "precis.todocore.writecheck -> precis.store.pool",
-    "precis.todocore.writecheck -> precis.workers.gripe_dispatch",
-    "precis.todocore.writecheck -> precis.workers.job_types.plan_dispatch",
-    "precis.todocore.writecheck -> precis.workers.job_types.run_slice",
-    "precis.todocore.writecheck -> precis.workers.job_types.land_slice",
-]
 forbidden_modules = [
     "precis.workers",
     "precis.plans",
@@ -1143,21 +248,27 @@ forbidden_modules = [
 name = "jobapi imports only jobrows and jobrun"
 type = "forbidden"
 source_modules = ["precis.jobapi"]
-forbidden_modules = [
-    "precis.*",
-    "*",
-]
+forbidden_modules = ["precis.*","*"]
 allow_indirect_imports = true
-# Both implementations stay allowed when the jobapi import switches.
 unmatched_ignore_imports_alerting = "none"
 ignore_imports = [
     "precis.jobapi -> precis.jobrows.names",
     "precis.jobapi -> precis.jobrun",
-    # The job switch reads the environment; the rest are type names.
     "precis.jobapi -> os",
     "precis.jobapi -> collections",
     "precis.jobapi -> typing",
     "precis.jobapi -> psycopg",
+]
+
+[[tool.importlinter.contracts]]
+name = "workers import store and utils, never handlers"
+type = "forbidden"
+source_modules = ["precis.workers"]
+forbidden_modules = ["precis.handlers"]
+allow_indirect_imports = true
+ignore_imports = [
+    "precis.workers.executors._common -> precis.handlers.skill",
+    "precis.workers.executors._context -> precis.handlers.job",
 ]
 
 [tool.ruff]
@@ -1179,6 +290,9 @@ force-exclude = true
 # parsing bash as Python; the Python scripts stay linted.
 # tests/test_ruff_scripts_excludes.py keeps this list in sync.
 extend-exclude = [
+    "scripts/backfill-daily-work.sql",
+    "scripts/backfill-memory-derives.sql",
+  "scripts/stage-worker",
     ".claude",
     # Python-free subdirectories.
     "scripts/exercise-mcp",
@@ -1432,144 +546,28 @@ mypy_path = "src:scripts:scripts/mine-sessions"
 # import path surfaces as an error instead of silently becoming ``Any``.
 [[tool.mypy.overrides]]
 module = [
-    "acatome_extract.*",
-    "acatome_store.*",
-    "agox",
-    "agox.*",
-    "aiohttp",
-    "aiohttp.*",
-    # ansible-core is a deploy-tool dep, never in the project venv;
-    # tests/test_deploy_split_args.py importorskips it.
     "ansible",
     "ansible.*",
-    "anki",
-    "anki.*",
-    # mcp-dispatch-jobs is not a dependency yet: only the declaration
-    # manifest precis.load.manifest imports it (tests importorskip it).
     "mcp_dispatch_jobs",
     "mcp_dispatch_jobs.*",
-    "autocatpath",
-    "autocatpath.*",
-    # the pcb and se kinds ship as their own packages: tests that need them
-    # import their modules behind `needs_kind` and an ImportError guard
+    "mcp_dispatch_web",
+    "mcp_dispatch_web.*",
     "precis_pcb",
     "precis_pcb.*",
     "precis_se",
     "precis_se.*",
-    "chgnet.*",
-    "discord",
-    "discord.*",
-    "epo_ops",
-    "epo_ops.*",
-    "fastapi",
-    "fastapi.*",
     "fitz",
-    "fontTools",  # no py.typed marker (ingest/glyph_outline.py)
-    "fontTools.*",
-    "gpaw",
-    "gpaw.*",
-    "habanero",
-    # jinja2 is a [web]-extra dep: absent from a bare host `uv sync`, so
-    # tests/test_deploy_monitoring_alerting.py's `import jinja2` resolves
-    # only in the container. Typed upstream — real types where installed.
     "jinja2",
     "jinja2.*",
-    "kokoro_onnx",
-    "kokoro_onnx.*",
-    "mace",
-    "mace.*",
-    "manifold3d",
-    "marker.*",
-    "markupsafe",
-    "markupsafe.*",
-    "mendeleev",
-    "mendeleev.*",
-    "mermaidx",
-    # mp-api (the [pourbaix] extra) ships no py.typed marker.
-    "mp_api",
-    "mp_api.*",
-    "num2words",
-    "numba",  # core dep (pcb/maze.py) that ships no py.typed marker
-    "numba.*",
-    "OCP",
-    "OCP.*",
-    "opentimestamps.*",
-    "pdf2doi",
-    "pygments",  # [web] extra (precis_web code view); no py.typed marker
-    "pygments.*",
-    "pylatexenc.*",
-    "pymatgen",
-    "pymatgen.*",
     "pysbd",
-    "rapidfuzz",
-    "rapidfuzz.*",
-    "ray",  # pulled by [struct-search] (agox); absent from the gate image like agox itself
-    "ray.*",
-    "rdkit",
-    "rdkit.*",
-    # ro-crate-py (the ``repro`` extra, src/precis_pathway/archive.py) ships
-    # no py.typed marker; imported lazily inside the export call.
-    "rocrate",
-    "rocrate.*",
-    # ro-crate-validator (dev pin, tests/test_pathway_archive.py) ships no
-    # py.typed marker; imported lazily inside the test.
-    "rocrate_validator",
-    "rocrate_validator.*",
-    # present in every install transitively (core dep ase requires it);
-    # ships no stubs for scipy.spatial (precis_se/atomic/clearance.py).
-    "scipy",
-    "scipy.*",
-    # ViennaRNA's module is `RNA` and ships no stubs; it is the `[chain]`
-    # extra, absent from the dev image until it is rebuilt, and imported
-    # lazily (precis_se/chain/fold.py::rna_module).
-    "RNA",
     "semanticscholar",
     "semanticscholar.*",
     "sentence_transformers",
     "sentence_transformers.*",
-    "shapely",
-    "shapely.*",
-    "simpleeval",  # core dep (utils/table_formula.py); no py.typed marker
-    "sklearn.*",
-    "slack_bolt",
-    "slack_bolt.*",
-    "slack_sdk",
-    "slack_sdk.*",
-    "soundfile",
-    "surya.*",
-    "sympy",
-    "sympy.*",
-    "tblite",
-    "tblite.*",
     "torch",
     "torch.*",
-    "torch_dftd",
-    "torch_dftd.*",
-    "transformers",
-    "transformers.*",
-    "wolframalpha",
 ]
 ignore_missing_imports = true
-
-# These modules touch heavy optional deps (kokoro-onnx, torch/transformers,
-# ase, slack SDK, starlette task plumbing) whose types only resolve where
-# the extras are installed — the container gate. There, their site ignores
-# are load-bearing; on a host/CI run without the extras the same ignores
-# read as unused. Exempt exactly these modules from unused-ignore warnings
-# so one mypy config is green in both environments; the suppressions
-# themselves still apply everywhere.
-[[tool.mypy.overrides]]
-module = [
-    "tests.test_tts_kokoro",
-    "tests.precis_web.test_todo",
-    "tests.precis_web.test_routes",
-    "tests.test_asa_slash",
-    "tests.test_asa_briefing_outbound",
-    "precis.ingest.marker",
-    "precis.structure.relax",
-    "precis.structure.preflight",
-]
-warn_unused_ignores = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -1621,26 +619,4 @@ exclude_also = [
     "if TYPE_CHECKING:",
     "raise NotImplementedError",
     "@overload",
-]
-
-[[tool.importlinter.contracts]]
-name = "workers import store and utils, never handlers"
-type = "forbidden"
-source_modules = ["precis.workers"]
-forbidden_modules = ["precis.handlers"]
-allow_indirect_imports = true
-# Ratchet: the remaining edges are legacy; migrate them to store/utils
-# helpers and delete the line — never add one.
-ignore_imports = [
-    "precis.workers.briefing -> precis.handlers.news",
-    "precis.workers.executors._common -> precis.handlers.skill",
-    "precis.workers.executors._context -> precis.handlers.job",
-    "precis.workers.executors._sandbox_harvest -> precis.handlers.plaintext",
-    "precis.workers.job_types.draft_export -> precis.handlers.draft",
-    "precis.workers.job_types.draft_refresh -> precis.handlers.draft",
-    "precis.workers.job_types.reground_claim -> precis.handlers.draft",
-    "precis.workers.job_types.taproot_backfill -> precis.handlers.draft",
-    "precis.workers.news_poll -> precis.handlers.news",
-    "precis.workers.orcid_enrich -> precis.handlers.orcid",
-    "precis.workers.planner_prompt -> precis.handlers.skill",
 ]

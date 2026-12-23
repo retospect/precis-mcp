@@ -21,6 +21,7 @@ import pytest
 
 from precis.content import gate
 from precis.errors import BadInput, PrecisError
+from tests._issue_fixture import issue_registry as issue_registry
 from tests.test_core_gate_pipeline import HIDDEN, _call, core
 
 pytestmark = pytest.mark.db

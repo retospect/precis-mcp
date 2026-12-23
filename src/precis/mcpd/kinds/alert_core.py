@@ -38,7 +38,7 @@ class Alert(Plugin):
 
         Args:
             id: Existing record handle or numeric id; get/tag also accept ordered lists, e.g. "me12".
-            view: Omitted, one handle reads as the depth-1 fisheye; a list reads full. full is title plus exact text alone; meta is Record JSON, links lists edges, history is change JSON; fisheye composes depth/limit, e.g. "full". Accepted: full, summary, keywords, fisheye, meta, links, history.
+            view: Default is a shared depth-1 fisheye. full is title plus exact text alone; meta is Record JSON, links lists edges, history is change JSON; fisheye composes depth/limit, e.g. "full". Accepted: full, summary, keywords, fisheye, meta, links, history.
             depth: Fisheye hop depth, an integer from 1 to 3; default 1. Without a view it reads the fisheye, e.g. 1.
             limit: Positive fisheye neighbourhood cap (default 60; without a view it reads the fisheye); kinds declaring /open also use this as a page size from 1 to 100 (default 10); kinds keeping a body use it as the size of the body window, e.g. 10.
             mark: Read attention marker; null skips attention, e.g. "read". Accepted: read.
@@ -57,6 +57,7 @@ class Alert(Plugin):
         call: Any,
         *,
         q: str | None = None,
+        sort: str | None = None,
         mode: str | None = "both",
         tags: list[str] | None = None,
         without: list[str] | None = None,
@@ -75,6 +76,7 @@ class Alert(Plugin):
 
         Args:
             q: Query text; absent, blank or * lists records, e.g. "migration".
+            sort: Sort lexical matches or listings by newest first, e.g. "recency".
             mode: Words/meaning combination; spelling ignores case and surrounding whitespace. Meaning needs an embedder; both discloses lexical fallback, e.g. "both". Accepted: words, lexical, meaning, semantic, both, hybrid.
             tags: Tag names; creation merges kind and session defaults by namespace, e.g. ["SPACE:repo-dev"].
             without: Exclude records carrying these tag names, e.g. ["STATUS:closed"].

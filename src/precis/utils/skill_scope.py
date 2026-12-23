@@ -101,7 +101,7 @@ _WRITE_TOOLS = frozenset({"create", "destroy"})
 GENERIC_POINTER = (
     "(write recipe omitted: this connection is read-only. The hinted "
     "steps need a write connection; to report a problem: "
-    'create {"path": "gripe/put", "text": "..."})'
+    'create {"path": "todo/put", "tags": ["gripe"], "text": "..."})'
 )
 
 
@@ -112,7 +112,7 @@ def _pointer(heading: str) -> str:
     return (
         "(write recipe omitted: this connection is read-only. "
         f'"{heading}" needs a write connection; to report a problem: '
-        'create {"path": "gripe/put", "text": "..."})'
+        'create {"path": "todo/put", "tags": ["gripe"], "text": "..."})'
     )
 
 
@@ -151,6 +151,13 @@ def _new_form_writes(call: str) -> tuple[bool, str]:
             continue
         if (
             verb == "put"
+            and payload.get("kind") == "todo"
+            and payload.get("tags") == ["gripe"]
+            and _flat_keys(payload) <= {"kind", "tags", "text"}
+        ):
+            continue
+        if (
+            verb == "put"
             and payload.get("kind") == "gripe"
             and not _flat_keys(payload) & _WRITE_SHAPING_KEYS
         ):
@@ -166,7 +173,7 @@ def is_write_call(call: str) -> bool:
 
     Reads both forms: ``create``/``destroy {"path": "<kind>/<verb>", ...}``
     and the legacy ``put(kind=..., ...)`` shape. The create-only gripe
-    filing (``create {"path": "gripe/put", "text": ...}`` or
+    filing (``create {"path": "todo/put", "tags": ["gripe"], "text": ...}`` or
     ``put(kind='gripe', text=...)`` with no write-shaping argument) is the
     read-only carve-out — ``False`` here, so the slice-2
     ``Next:``/hint/``next=`` filters keep it visible.

@@ -10,8 +10,9 @@ from typing import ClassVar
 
 from mcp_dispatch_pg import Record
 
+from precis.content import gate, seals
 from precis.content.handler import ContentHandler
-from precis.derive.policy import DerivePolicy
+from precis.derive.policy import ACTION
 from precis.protocol import KindSpec
 
 
@@ -19,15 +20,17 @@ class MemoryHandler(ContentHandler):
     """A memory is prose in one default SPACE, with a small editable data surface."""
 
     type = "memory"
-    derive_policy = DerivePolicy()
+    derive_policy = ACTION
     code = "me"
+    has_witnesses = True
     default_listing_view = "index"
     owns_under = True
     default_tags = ("SPACE:research",)
     data_keys: ClassVar[frozenset[str]] = frozenset(
-        {"hook", "type", "expires", "order", "rule", "warrant"}
+        {"hook", "type", "expires", "order", "rule", "warrant", "evidence"}
     )
     data_docs: ClassVar[Mapping[str, str]] = {
+        "evidence": 'Proof covered by the memory hash, e.g. [{"id":"cp12","quote":"exact passage","hash":"<64 hex>"}].',
         "hook": (
             "Stored index hook; any JSON value, with no one-line validation, "
             'e.g. "Start here".'
@@ -70,6 +73,14 @@ class MemoryHandler(ContentHandler):
         supports_chunk_selectors=False,
     )
 
+    def fisheye_expand(
+        self, record: Record, viewer: gate.Principal
+    ) -> list[Record | str]:
+        return [
+            *super().fisheye_expand(record, viewer),
+            *seals.expand(self, record, viewer),
+        ]
+
     def render_listing(self, record: Record) -> str:
         """Keep the index bullet on one line, with its space and type tags."""
         tags = [
@@ -78,10 +89,10 @@ class MemoryHandler(ContentHandler):
             if tag.partition(":")[0] in {"SPACE", "section", "STATUS", "project"}
         ]
         data = record.data if isinstance(record.data, dict) else {}
-        hook = str(data.get("hook") or "")
+        hook = data.get("hook")
         line = f"- {record.title or ''} ({record.handle})"
         if tags:
             line += " [" + ", ".join(tags) + "]"
-        if hook:
+        if hook is not None and hook != "":
             line += f" — {hook}"
         return " ".join(line.split())

@@ -33,11 +33,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _dispatch import last_json_object, robust_dispatch
-
 from precis.structure.export import to_extxyz
 from precis.structure.invariants import compare, fingerprint
 from precis.structure.ops import apply_ops
 from precis.structure.scene import Scene
+
 from precis.utils.llm.router import Tier
 
 SKILL = (
@@ -114,7 +114,6 @@ def generate() -> list[tuple[str, Scene]]:
 
 def _empty_cell():
     import numpy as np
-
     from precis.structure.cell import Cell
 
     return Cell(np.eye(3), (True, True, True))

@@ -6,9 +6,8 @@ and prints the offerings in cleverness order: credits left, window left,
 urgency, next reset, admission and advice, the binding pool and its
 freshness; then LOCAL INFERENCE and HOSTS. A missing or broken overlay
 prints a banner and the raw pools. ``--live`` runs the local probes and
-folds their readings in; ``--record`` also writes each numbered reading
-into its existing pool row (the only write; never creates a row). Works
-without a database. ``--json`` prints the same data. See :mod:`precis.load`.
+folds their readings into the display. This command never records readings.
+It works without a database. ``--json`` prints the same data.
 """
 
 from __future__ import annotations
@@ -79,13 +78,6 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         help="Run the local probes now and fold their readings into the view "
         "(nothing is written).",
     )
-    p.add_argument(
-        "--record",
-        action="store_true",
-        help="Run the local probes and write each numbered reading into its "
-        "existing llm: pool row (the only write; needs a database; never "
-        "creates a pool).",
-    )
     p.add_argument("--database-url", default=None, help="Override PRECIS_DATABASE_URL.")
 
 
@@ -133,36 +125,26 @@ def run(args: argparse.Namespace) -> None:
     except ValueError as exc:
         print(f"precis load: {exc}", file=sys.stderr)
         raise SystemExit(2) from None
-    live = args.live or args.record
     store = _open_store(args.database_url)
     try:
         data = view.collect(
             store,
-            live=live,
+            live=args.live,
             billing=billing,
             include_all=include_all,
             groups=groups,
             exclude_vendors=exclude_vendors,
             sort=sort,
         )
-        if args.record and store is not None:
-            data = view.record(store, data)
     finally:
         if store is not None:
             store.close()
     if args.json:
         print(view.to_json(data))
-    elif getattr(args, "toon", False):
+    elif args.toon:
         print(view.to_toon(data))
     else:
         print(view.render(data))
-    if args.record and store is None:
-        print("--record: no database, nothing recorded", file=sys.stderr)
-        raise SystemExit(1)
-    failed = [x.key for x in data.recorded if x.failed]
-    if failed:
-        print(f"--record: write failed for {', '.join(failed)}", file=sys.stderr)
-        raise SystemExit(1)
 
 
 __all__ = ["add_parser", "run"]

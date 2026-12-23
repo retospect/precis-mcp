@@ -11,41 +11,34 @@ from typing import Any
 
 from psycopg import Connection
 
+import precis_jobrun as native
 from precis import jobapi, jobrun
-from precis.jobrun import Holder, Run
+from precis.jobrun import Run
 from precis.utils import job_footprint
-from precis.workers.executors._common import release_resource_slots
-
-
-class _FinishLost(Exception):
-    """Roll back pending results when the holder cannot finish the run."""
+from precis.utils.secret_scan import mask_secrets
+from precis.workers import claim_holds
+from precis_worker import settlement
 
 
 def _refund(connection: Connection[Any], run: int) -> None:
     """Clear the reservation once and return any recorded resource slots."""
-    reserved = jobrun.unreserve(connection, run)
-    if not isinstance(reserved, Mapping):
-        return
-    host = reserved.get("host")
-    slots = reserved.get("slots")
-    if host and isinstance(slots, Mapping) and slots:
-        release_resource_slots(connection, str(host), dict(slots))
+    claim_holds.refund(connection, run, jobrun.unreserve(connection, run))
 
 
-def _wake_lane(connection: Connection[Any], run: Run | None) -> None:
-    """Wake only a lane actually freed; unsupported timer edits refuse atomically."""
-    from precis.plans import lanes
-
-    if run is not None and run.job_type == "run_slice":
-        lane = lanes.execution_lane(run, native=True)
-        if lane:
-            lanes.wake_lane_waiter(connection, lane)
+def _prepare(connection: Connection[Any], held: Run) -> dict[str, float] | None:
+    """Return local measurements for settlement of this attempt."""
+    measured = job_footprint.take(held.id)
+    return {
+        key: value
+        for key in ("ru_maxrss_mb", "cpu_s")
+        if (value := measured.get(key)) is not None
+    } or None
 
 
 def finish(
     connection: Connection[Any],
     run: int,
-    holder: Holder,
+    holder: jobrun.Claim,
     state: str,
     *,
     error: str | None = None,
@@ -54,71 +47,55 @@ def finish(
 ) -> Run | None:
     """Write successful results and finish atomically, then refund the run.
 
-    Results must precede finish while the run is held. A rejected finish
-    rolls back the savepoint so no result survives without its success.
+    Results must precede finish while the run is held. A refused result
+    or finish rolls back the savepoint and all earlier results.
     """
-    try:
-        with connection.transaction():
-            held = jobrun.hold(connection, run)
-            if (
-                held is not None
-                and held.state in {"running", "cancel_requested"}
-                and held.claimed_by == holder
-            ):
-                # Refuse an unavailable timer write before draining local usage.
-                _wake_lane(connection, held)
-            measured = job_footprint.take(run)
-            footprint = {
-                key: measured[key]
-                for key in ("ru_maxrss_mb", "cpu_s")
-                if measured.get(key) is not None
-            }
-            if state == "succeeded":
-                for result in results:
-                    jobrun.result(
-                        connection, run, holder, actor=jobapi.WORKER_ACTOR, **result
-                    )
-            if not jobrun.finish(
-                connection, run, holder, state, error, summary, footprint or None
-            ):
-                raise _FinishLost
-            _refund(connection, run)
-            ended = jobrun.get(connection, run)
-    except _FinishLost:
+    if not claim_holds.valid_grant(run, holder):
         return None
-    return ended
+    outputs = (
+        tuple(native.Output(actor=jobapi.WORKER_ACTOR, **result) for result in results)
+        if state == "succeeded"
+        else ()
+    )
+    request = settlement.Outcome(
+        native.Completion(
+            state=state, error=mask_secrets(error), summary=mask_secrets(summary)
+        ),
+        outputs,
+    )
+    receipt = settlement.finish(
+        connection,
+        run,
+        holder,
+        request,
+        settlement.Effects(prepare=_prepare, superseded=job_footprint.take),
+    )
+    return None if receipt is None else receipt.run
 
 
 def give_back(
     connection: Connection[Any],
     run: int,
-    holder: Holder,
+    holder: jobrun.Claim,
     *,
     due_at: datetime | None = None,
 ) -> bool:
     """Fold the local segment and refund work successfully yielded by its holder."""
-    job_footprint.fold(run)
-    changed = jobrun.yield_run(connection, run, holder, due_at)
-    if changed:
-        _refund(connection, run)
-    return changed
+    return settlement.suspend(connection, run, holder, due_at, job_footprint.fold)
 
 
 def park(
     connection: Connection[Any],
     run: int,
-    holder: Holder,
+    holder: jobrun.Claim,
     state: str,
     *,
     wake: Mapping[str, Any] | None = None,
     due_at: datetime | None = None,
 ) -> bool:
     """Fold the local segment and refund work successfully parked by its holder."""
-    job_footprint.fold(run)
-    changed = jobrun.wait(connection, run, holder, state, wake, due_at)
-    if changed:
-        _refund(connection, run)
-    return changed
+    request = native.Wait(state=state, wake=wake, due_at=due_at)
+    return settlement.suspend(connection, run, holder, request, job_footprint.fold)
 
 
 def wake(
@@ -140,17 +117,19 @@ def close(
     """Close work under the module's state and lease checks, then refund it."""
     with connection.transaction():
         before = jobrun.hold(connection, run)
+        if before is not None and not claim_holds.verified(connection, before):
+            return None
+        if before is not None and before.child_outstanding and not force:
+            return None
         if not jobrun.close(
             connection,
             run,
             state,
-            error,
+            mask_secrets(error),
             None if expect is None else list(expect),
             force,
         ):
             return None
-        if before is not None and before.state not in jobrun.TERMINAL:
-            _wake_lane(connection, before)
         _refund(connection, run)
         return jobrun.get(connection, run)
 
@@ -159,9 +138,13 @@ def cancel(connection: Connection[Any], run: int) -> str | None:
     """Return the cancellation state, refunding only immediately cancelled work."""
     with connection.transaction():
         before = jobrun.hold(connection, run)
+        if (
+            before is not None
+            and before.state not in {"running", "cancel_requested"}
+            and not claim_holds.verified(connection, before)
+        ):
+            return None
         state = jobrun.cancel(connection, run)
         if state == "cancelled":
-            if before is not None and before.state not in jobrun.TERMINAL:
-                _wake_lane(connection, before)
             _refund(connection, run)
         return state

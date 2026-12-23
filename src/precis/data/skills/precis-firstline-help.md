@@ -8,9 +8,9 @@ answers:
   - what's the actionable-axis pattern for something that points forward?
   - how do I write a good memory title and description?
   - which field does memory search match — title, hook, or first line?
-applies-to: memory/put, todo/put, gripe/put
+applies-to: memory/put, todo/put
 tags: drafting
-kinds: memory, todo, gripe
+kinds: [memory, todo]
 status: active
 ---
 
@@ -30,15 +30,9 @@ status: active
 - No plan label (slice/round/R-number/leg/wave) without its handle on the same line.
 - No bare commit sha older than 30 days; cite a live `path/file.py::Symbol` instead.
 
-On any numeric-ref kind (`memory`, `todo`, `gripe`) the
-**header is the entire scannable surface** — it's what shows in
-`/recent` listings, search hits, the grid, and review tiers. Everything
-else is body you only see after you've already decided to open it.
-
-For `memory`, that header is the **`title=`** field, backed by two more
-retrieval keys — `meta.hook` and the body's first line — defined under
-"Retrieval keys" below. For the other kinds the first line of the body
-*is* the header, by being first.
+Use a short, descriptive title for memory. For a todo, put the outcome
+or symptom first. A gripe is a todo with the `gripe` tag. Search and
+review lists may show only the heading, so include recognizable terms.
 
 ## Retrieval keys — title vs hook vs first body line
 

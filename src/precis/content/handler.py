@@ -21,10 +21,9 @@ through gate.check_read and every write through gate.check_write, and keeps
 no check of its own. Text is masked on the way in for callers that reach a
 door without the runtime's secret refusal.
 
-A get of one handle with no view is the depth-1 fisheye, byte for byte: the
-same walk, gate (_seen_walk) and rendering as view="fisheye", depth=1. A
-list of handles keeps the full read: neighbours per handle would multiply a
-batch past its byte budget. Retired legacy spellings
+A get defaults to one shared depth-1 fisheye. Each authorized focus has
+its own full slot before any neighbor is selected. Hooks add only visible
+pieces, after filtering their root and the caller's access. Retired legacy spellings
 (extent, ring, eye-ladder view labels) are refused by the host and the runtime
 door with the served call that replaces them, legacy-only arguments named as
 cut; retired_call holds the one translation (gr8887968).
@@ -42,6 +41,7 @@ from datetime import datetime
 from typing import Any, ClassVar, Protocol
 
 import psycopg
+from mcp_dispatch.registry import current_get
 from mcp_dispatch_pg import Content, Link, Record
 from mcp_dispatch_pg.content import Conflict as ContentConflict
 from mcp_dispatch_pg.content import EmbedFailed
@@ -65,6 +65,9 @@ from precis.utils.callform import EYE_LABELS, RECALL_SUFFIX
 from precis.utils.search_merge import SearchHit
 
 _log = logging.getLogger(__name__)
+_WINDOW: ContextVar[tuple[Record, int | str | None, int | None] | None] = ContextVar(
+    "content_window", default=None
+)
 
 
 def _failure(error: BaseException) -> str:
@@ -250,6 +253,7 @@ class ContentHandler(Handler):
     #: may (_comment_delete). A caller corrects a comment with a new one.
     #: Every kind with a comment_type says so in its own class body.
     comments_are_evidence: ClassVar[bool] = False
+    has_witnesses: ClassVar[bool] = False
     log_puts: ClassVar[bool] = False
     terminal_statuses: ClassVar[tuple[str, ...]] = ()
     release_namespaces: ClassVar[tuple[str, ...]] = ()
@@ -267,6 +271,8 @@ class ContentHandler(Handler):
     #: put takes parent_id, a structural parent of this kind (placement.py).
     placeable: ClassVar[bool] = False
     comment_preview_chars: ClassVar[int] = 400
+    window_size: ClassVar[int] = 5
+    reverse_display: ClassVar[bool] = False
     get_views: ClassVar[tuple[str, ...]] = (
         "full",
         "summary",
@@ -605,18 +611,23 @@ class ContentHandler(Handler):
         if view != "fisheye":
             return "\n\n".join(hooks[view](row) for row in rows)
         focus = [row for row in rows if row.step == 0]
-        parts = [self.render_full(row) for row in focus]
-        reached = [row for row in rows if row.step != 0]
+        parts = [
+            self.render_full(row)
+            + ("\n\n[working copy available]" if row.has_working else "")
+            for row in focus
+        ]
+        reached = [
+            row for row in rows if row.step != 0 and row.type != self.comment_type
+        ]
         masks = gate.check_read(self._principal(), reached, door=self)
         groups: dict[tuple[int | None, str | None], list[str]] = {}
         for row, mask in zip(reached, masks, strict=True):
             blocks = groups.setdefault((row.step, row.via), [])
             if mask is None:
-                blocks.append(
-                    self.render_summary(row)
-                    if row.step == 1
-                    else self.render_keywords(row)
-                )
+                text = hooks[row.level](row)
+                if row.fanout is not None and self._principal().credential is None:
+                    text += f"\n(+{row.fanout} links — not expanded)"
+                blocks.append(text)
             elif mask == gate.HIDDEN and f"- {mask}" not in blocks:
                 # One line for every record of a group this caller cannot
                 # read. A record of a kind off this surface shows nothing.
@@ -854,30 +865,105 @@ class ContentHandler(Handler):
             raise Gone(f"{handle} is retired", next="choose a live handle")
         return row, notice
 
-    def _comments(self, record: Record) -> str:
-        """Show five newest pieces, with an exact-handle full-read call.
+    def visible_window(
+        self, piece_type: str, N: int, reverse_display: bool
+    ) -> list[Record]:
+        """Newest authorized pieces. A visible retired piece remains a valid cursor."""
+        window = _WINDOW.get()
+        if window is None:
+            raise RuntimeError("Read a piece window inside fisheye_expand")
+        record, before, limit = window
+        size = limit or N
+        if not 1 <= size <= 100:
+            raise BadInput("Piece limit must be 1–100", next="pass limit=5")
+        cursor: tuple[float, int] | None = None
+        if before is not None:
+            candidates = self._read(before, follow=False)
+            if (
+                not candidates
+                or candidates[0].root != record.id
+                or candidates[0].type != piece_type
+                or candidates[0].parent is not None
+                or candidates[0].pos is None
+                or not gate.readable(self._principal(), candidates[0], door=self)
+            ):
+                raise NotFound(
+                    "Cursor is not a visible piece here",
+                    next="omit before and read the newest pieces",
+                )
+            cursor = candidates[0].pos, candidates[0].id
+        result: list[Record] = []
+        while len(result) <= size:
+            rows = self._content().window(
+                record.id, piece_type, before=cursor, limit=size + 1
+            )
+            verdicts = gate.check_read(self._principal(), rows, door=self)
+            result.extend(
+                r for r, mask in zip(rows, verdicts, strict=True) if mask is None
+            )
+            if len(rows) < size + 1:
+                break
+            if rows[-1].pos is None:
+                raise Conflict(
+                    "Unpositioned log piece",
+                    next="ask the operator to finish log positioning",
+                )
+            cursor = rows[-1].pos, rows[-1].id
+        selected = result[:size]
+        return list(reversed(selected)) if reverse_display else selected
 
-        Each passes gate.check_read as a reached row, judged by its root; a
-        refused one is dropped, leaving no placeholder and no count.
+    def fisheye_expand(
+        self, record: Record, viewer: gate.Principal
+    ) -> list[Record | str]:
+        """Extra rows and annotations for this focus, inside its read transaction.
+
+        Structural links are projected in full by the shared graph walk.
         """
-        if self.comment_type is None or record.type != self.type:
-            return ""
-        rows = self._content().find(
-            types=self.comment_type, under=record.id, order="created", limit=5
-        )
-        assert isinstance(rows, list)
-        verdicts = gate.check_read(self._principal(), rows, door=self)
+        if self.comment_type and record.type == self.type:
+            return [
+                *self.visible_window(
+                    self.comment_type, self.window_size, self.reverse_display
+                )
+            ]
+        return []
+
+    def _expand(
+        self,
+        record: Record,
+        before: int | str | None,
+        limit: int | None,
+        reserved: set[int],
+        seen: set[str],
+    ) -> str:
+        token = _WINDOW.set((record, before, limit))
+        try:
+            extra = self.fisheye_expand(record, self._principal())
+        finally:
+            _WINDOW.reset(token)
         blocks = []
-        for row, verdict in zip(rows, verdicts, strict=True):
-            if verdict is not None:
+        for item in extra:
+            if isinstance(item, str):
+                blocks.append(item)
                 continue
-            at = row.created_at.isoformat().replace("+00:00", "Z")
-            setter = f" by {row.created_by}" if row.created_by else ""
-            text = row.text or ""
-            if len(text) > self.comment_preview_chars:
-                call = json.dumps({"path": f"{self.type}/get", "id": row.handle})
-                text = text[: self.comment_preview_chars] + f"… [full: get {call}]"
-            blocks.append(f"## {row.handle} — {at}{setter}\n\n{text}")
+            if (
+                item.id in reserved
+                or item.handle in seen
+                or not gate.readable(self._principal(), item, door=self)
+            ):
+                continue
+            seen.add(item.handle)
+            if item.type == self.comment_type:
+                at = item.created_at.isoformat().replace("+00:00", "Z")
+                setter = f" by {item.created_by}" if item.created_by else ""
+                text = item.text or ""
+                if len(text) > self.comment_preview_chars:
+                    call = json.dumps(
+                        {"path": f"{self.type}/get", "id": item.handle, "view": "full"}
+                    )
+                    text = text[: self.comment_preview_chars] + f"… [full: get {call}]"
+                blocks.append(f"## {item.handle} — {at}{setter}\n\n{text}")
+            else:
+                blocks.append(self.render_full(item))
         return "\n\n" + "\n\n".join(blocks) if blocks else ""
 
     def get(
@@ -888,16 +974,32 @@ class ContentHandler(Handler):
         depth: int | None = None,
         limit: int | None = None,
         mark: str | None = "read",
+        max_fanout: int = 20,
+        working: bool = False,
+        before: str | int | None = None,
         **unsupported: Any,
     ) -> Response:
-        """Read handles; one handle with no view reads its depth-1 fisheye.
+        """Read one or more handles with a shared depth-1 fisheye.
 
-        The plain get of one handle is exactly view=fisheye with depth 1 (a
-        comment piece's own handle reads full). view=full is the record
-        alone. Explicit view, depth or limit win: depth or limit without a
-        view read the fisheye. A list of handles reads full. Declared open
-        listings (id="/open") take search's limit and offset.
+        Full shows only the focus. The default shows the newest visible log
+        entries and unique neighbors. Use before to page through older entries.
         """
+        if type(working) is not bool or type(max_fanout) is not int or max_fanout < 1:
+            raise BadInput(
+                "Use a positive fanout and a boolean working flag",
+                next="pass max_fanout=20, working=false",
+            )
+        if working and view not in (None, "full", "fisheye"):
+            raise BadInput("Working copies need full or fisheye", next="pass view=full")
+        if before is not None and (
+            not self.comment_type
+            or view not in (None, "fisheye")
+            or isinstance(id, list)
+        ):
+            raise BadInput(
+                "before selects a single log window",
+                next="pass one log id and view=fisheye",
+            )
         if mark is not None and mark not in self.door_choices("get")["mark"]:
             raise BadInput(
                 "mark must be read or null", next="use mark=null to skip attention"
@@ -913,15 +1015,8 @@ class ContentHandler(Handler):
                 view=view,
             )
         self._refuse(unsupported)
-        # One handle with no view reads the depth-1 fisheye, the same walk,
-        # gate and rendering as the explicit view; a list reads full.
-        default = view is None and not isinstance(id, list)
         if view is None:
-            view = (
-                "fisheye"
-                if default or depth is not None or limit is not None
-                else "full"
-            )
+            view = "fisheye"
         views = self.door_choices("get")["view"]
         if view not in views:
             raise BadInput(
@@ -942,37 +1037,94 @@ class ContentHandler(Handler):
         handles = self._handles(id)
         blocks, found = [], []
         with self._request() as content:
+            resolved: list[tuple[Record, str] | str] = []
             for handle in handles:
                 try:
-                    row, notice = self._resolve(handle, comments=True)
+                    resolved.append(self._resolve(handle, comments=True))
                 except (NotFound, Gone) as error:
                     if not isinstance(id, list):
                         raise
-                    blocks.append(f"[{type(error).__name__}] {error}")
+                    resolved.append(f"[{type(error).__name__}] {error}")
+            foci = [value[0] for value in resolved if not isinstance(value, str)]
+            reserved = {r.id for r in foci}
+            scope = current_get()
+            visited = scope.visited if scope else set()
+            grouped: dict[int, list[Record]] = {}
+            if view == "fisheye" and foci:
+                inline = [
+                    name
+                    for name in api.core_kinds()
+                    if api.registry.handler_class(name).spec.inline_full
+                ]
+                projected = self._read(
+                    [r.id for r in foci],
+                    view=view,
+                    depth=depth or 1,
+                    limit=limit or 60,
+                    mark=mark,
+                    max_fanout=max_fanout,
+                    inline_full=inline,
+                    working=working,
+                )
+                for piece in projected:
+                    if piece.near is not None:
+                        grouped.setdefault(piece.near, []).append(piece)
+                if scope and len(scope.foci) > 1:
+                    named = self._read(list(scope.foci), view="keywords", mark=None)
+                    reserved.update(
+                        r.id
+                        for r in named
+                        if gate.readable(self._principal(), r, door=self)
+                    )
+            for value in resolved:
+                if isinstance(value, str):
+                    blocks.append(value)
                     continue
-                shown = view
-                if default and row.type != self.type:
-                    # A comment piece named by its own handle reads as before.
-                    shown = "full"
-                level = (
-                    shown
-                    if shown in ("full", "summary", "keywords", "fisheye")
-                    else "full"
-                )
-                rows = self._read(
-                    handle, view=level, depth=depth or 1, limit=limit or 60, mark=mark
-                )
-                counted = True
-                if shown == "fisheye":
-                    rows, counted = self._seen_walk(content, rows, limit=limit or 60)
-                if shown == "links":
-                    body = _relations.render_links(self, content, row)
-                elif shown == "history":
-                    body = _json([asdict(change) for change in content.history(row.id)])
+                row, notice = value
+                if view == "fisheye":
+                    if row.handle in visited:
+                        continue
+                    visited.add(row.handle)
+                    rows, counted = self._seen_walk(
+                        content, grouped.get(row.id, []), limit=limit or 60
+                    )
+                    if not any(r.step == 0 for r in rows):
+                        raise NotFound(
+                            "Focus no longer visible",
+                            next="read the current handle again",
+                        )
+                    rows = [
+                        r
+                        for r in rows
+                        if r.step == 0
+                        or (r.handle not in visited and r.id not in reserved)
+                    ]
+                    visited.update(
+                        r.handle
+                        for r in rows
+                        if not r.step or r.type != self.comment_type
+                    )
+                    body = self._render(rows, view=view, counted=counted)
+                    body += self._expand(row, before, limit, reserved, visited)
                 else:
-                    body = self._render(rows, view=shown, counted=counted)
-                    if shown in ("full", "summary", "keywords", "fisheye"):
-                        body += self._comments(row)
+                    level = view if view in ("summary", "keywords") else "full"
+                    rows = self._read(row.id, view=level, mark=mark, working=working)
+                    if view == "links":
+                        body = _relations.render_links(self, content, row)
+                    elif view == "history":
+                        changes = [asdict(change) for change in content.history(row.id)]
+                        if self.has_witnesses and row.type == self.type:
+                            from precis.content.seals import history
+
+                            pins = history(self, row)
+                            for change in changes:
+                                archived = change.get("record") or {}
+                                digest = archived.get("hash")
+                                if digest and digest.hex() in pins:
+                                    change["seals"] = pins[digest.hex()]
+                        body = _json(changes)
+                    else:
+                        body = self._render(rows, view=view)
                 blocks.append(notice + body)
                 found.append(row.id)
         return Response(
@@ -1050,6 +1202,7 @@ class ContentHandler(Handler):
         data: dict[str, Any] | None = None,
         link: str | int | None = None,
         rel: str | None = None,
+        links: list[dict[str, Any]] | None = None,
         **fields: Any,
     ) -> Response:
         """Store prose or a comment, logging opted-in attempts before validation."""
@@ -1067,6 +1220,7 @@ class ContentHandler(Handler):
             "data": data,
             "link": link,
             "rel": rel,
+            "links": links,
         }
         try:
             if self.log_puts:
@@ -1136,24 +1290,7 @@ class ContentHandler(Handler):
                     if parent_handle is not None
                     else None
                 )
-                target = None
-                if link is not None:
-                    requested = self._handles(link)
-                    if len(requested) != 1 or isinstance(link, list):
-                        raise BadInput(
-                            "link requires one handle", next="pass link=<handle>"
-                        )
-                    targets = self._read(requested[0])
-                    if not targets or not gate.readable(who, targets[0], door=self):
-                        raise NotFound(
-                            f"link {link} is absent",
-                            next="choose an existing link target",
-                        )
-                    target = targets[0]
-                    if target.retired_at is not None:
-                        raise Gone(
-                            f"link {link} is retired", next="choose a live link target"
-                        )
+                edges = _relations.initial_links(self, content, link, rel, links)
                 granted = gate.check_write(
                     who,
                     gate.Write(
@@ -1169,6 +1306,10 @@ class ContentHandler(Handler):
                 new_tags = granted.add
                 record_type = self.comment_type if parent is not None else self.type
                 assert record_type is not None
+                if self.type == "todo" and parent is None:
+                    from precis.content.daily import place
+
+                    placed = place(content, placed, new_tags)
                 row = content.put(
                     record_type,
                     title=derive_title(text) if title is None else title,
@@ -1178,6 +1319,10 @@ class ContentHandler(Handler):
                     under=parent.id if parent is not None else None,
                     parent=placed.id if placed is not None else None,
                 )
+                if self.has_witnesses and row.type == self.type:
+                    from precis.content.seals import attribution
+
+                    attribution(content, row)
                 source = parent if parent is not None else row
                 if parent is not None and new_tags:
                     content.tag(parent.id, add=new_tags)
@@ -1188,8 +1333,8 @@ class ContentHandler(Handler):
                             content.get([parent.id], follow=False),
                             new_tags,
                         )
-                if target is not None:
-                    content.link(source.id, rel or "related-to", target.id)
+                for relation, target in edges:
+                    content.ensure_link(source.id, target.id, relation)
                 if parent is not None and _relations.closing(self, new_tags):
                     # After the link: a referrer linked in this call hears it.
                     _relations.cascade(
@@ -1290,7 +1435,13 @@ class ContentHandler(Handler):
         **fields: Any,
     ) -> Response:
         """Replace prose, retitle, merge permitted data or splice one exact anchor."""
+        parent = fields.pop("parent", None) if self.type == "todo" else None
         values = self._data(meta, data, fields)
+        if self.type in {"todo", "conv"} and expect is None:
+            raise BadInput(
+                "An action edit requires expect",
+                next="read view=meta and pass its hash",
+            )
         if mode not in self.door_choices("edit")["mode"]:
             self._refuse({"mode": mode})
         if mode == "find-replace":
@@ -1329,7 +1480,13 @@ class ContentHandler(Handler):
             raise BadInput(
                 "id requires one edit handle", next="edit one handle per call"
             )
-        if text is None and title is None and not values and not anchored:
+        if (
+            text is None
+            and title is None
+            and not values
+            and not anchored
+            and parent is None
+        ):
             raise BadInput("edit requires a change", next="pass text, title or meta")
         text, title, new, values = gate.masked((text, title, new, values))
         with self._request() as content:
@@ -1346,6 +1503,12 @@ class ContentHandler(Handler):
                     next=f"get {current.handle} view=meta, merge and retry with its hash",
                 )
             changes: dict[str, Any] = {}
+            if parent is not None:
+                from precis.content.daily import placement_change
+
+                changes["parent"] = placement_change(
+                    self, content, current, _relations._one(self, parent, "parent")
+                )
             if anchored:
                 assert old is not None and new is not None
                 text = replace_passage(current.text or "", old, new)
@@ -1358,6 +1521,10 @@ class ContentHandler(Handler):
             if values:
                 changes["data"] = values
             row = content.edit(current.id, expect=expected or current.hash, **changes)
+            if self.has_witnesses and current.hash != row.hash:
+                from precis.content.seals import attribution
+
+                attribution(content, row)
         return Response(
             body=f"{notice}Edited {row.handle} — {row.title}", ref_id=row.id
         )

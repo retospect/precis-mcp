@@ -63,22 +63,53 @@ def on_run() -> bool:
     return value == "1"
 
 
+def resolve_wall_seconds(params: dict[str, Any]) -> Any:
+    """Read the wall-clock budget: ``params.resources.wall_seconds``
+    (nested — matches ssh_node/coordinator/quest.compute/precis_pathway).
+    Returns whatever was stored (unvalidated type) or ``None``. Migration
+    0147 backfilled every job row still carrying the legacy flat
+    ``params.wall_seconds`` into this nested shape, so the read-both shim
+    this function used to be is retired (vocab-compaction Stage C).
+    """
+    resources = params.get("resources")
+    if isinstance(resources, dict):
+        return resources.get("wall_seconds")
+    return None
+
+
+def effective_wall_seconds(meta: dict[str, Any]) -> Any:
+    """Include run extensions while keeping the submitted params immutable.
+
+    Callers select this reader for job.run metadata, whose scratch data is
+    projected at the top level. An absent or invalid budget stays absent or
+    invalid; extending a deadline alone does not invent a wall budget.
+    """
+    wall = resolve_wall_seconds(meta.get("params") or {})
+    if isinstance(wall, (int, float)) and not isinstance(wall, bool):
+        return wall + (meta.get("extended_s") or 0)
+    return wall
+
+
 def run_meta(run: Run) -> dict[str, Any]:
     """Rebuild executor metadata from the run's columns and scratch data.
 
+    The columns checked at admission take precedence over scratch data.
     A finished run also gets ``wall_s``, derived as the old completion stamp
     wrote it: seconds from first start to finish, rounded to 0.1, and 0.0
     for a run that never started.
     """
     meta = {
+        **(run.data or {}),
         "job_type": run.job_type,
         "executor": run.executor,
         "params": run.params,
         "idem_key": run.idem_key,
         "origin": run.origin,
         "requires": run.requires,
-        **(run.data or {}),
     }
+    # Worker transcripts belong to the authorized task log. They are never
+    # execution options, even when the same attempt is reclaimed.
+    meta.pop("task_log", None)
     if run.finished_at is not None:
         wall = (
             0.0

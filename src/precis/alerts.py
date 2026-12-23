@@ -7,7 +7,12 @@ ack side). Kept out of the handler so a background pass (nursery,
 sweeper, quota_check, …) can raise an alert without going through the
 seven-verb dispatch layer.
 
-Lifecycle, all on the shared ``refs`` table. The dedup/lifecycle identity
+On core, the open alias identifies the condition. Its detail is the record
+text. Sighting, acknowledgement and resolution live in record state. The
+first successful opening attempts one chat notification. Failure leaves
+the alert visible in /open.
+
+Legacy lifecycle, all on the shared ``refs`` table. The dedup/lifecycle identity
 (``alert_source``, ``fingerprint``, ``resolved_at``) lives in real ``refs``
 columns (migration 0099) — not indexed jsonb ``meta`` keys — so the
 partial unique index (0030) and the per-sighting dedup write don't touch
@@ -75,13 +80,13 @@ import time
 import weakref
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from importlib.metadata import entry_points
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import psycopg
 
@@ -166,8 +171,6 @@ class _Sighting:
     first_seen: datetime
     last_seen: datetime
     count: int = 1
-    #: A page not yet delivered (see :func:`notify_critical_alert`).
-    page: dict[str, str] | None = None
 
 
 #: store -> ``(source, fingerprint)`` -> sighting, held weakly like
@@ -382,10 +385,7 @@ def _is_open(row: Record) -> bool:
 
 
 def _detail(row: Record) -> str:
-    """The text; a copied alert still keeps its detail in data."""
-    if row.text is not None:
-        return row.text
-    return str(_data(row).get("detail") or "")
+    return row.text or ""
 
 
 def _time(value: Any) -> datetime | None:
@@ -412,6 +412,11 @@ def _seen(row: Record) -> tuple[int, datetime]:
         count if isinstance(count, int) else 1,
         row.edited_at or row.created_at,
     )
+
+
+def occurrence_times(row: Record) -> tuple[datetime, datetime]:
+    """First and last recorded sightings of this alert, independent of acknowledgements."""
+    return row.created_at, _seen(row)[1]
 
 
 def _last_seen(row: Record) -> datetime:
@@ -566,7 +571,11 @@ def _ack_core(
     if fresh is None or not _is_open(fresh):
         return False
     content.state(
-        alert_id, ACKED, {"until": until.astimezone(UTC).isoformat(), "by": acked_by}
+        alert_id,
+        ACKED,
+        {"until": until.astimezone(UTC).isoformat(), "by": acked_by}
+        if until > datetime.now(UTC)
+        else None,
     )
     return True
 
@@ -646,12 +655,9 @@ def _refresh_core(
     changes: dict[str, Any] = {}
     if title != row.title:
         changes["title"] = title
-    if (row.text or "") != detail or "detail" in data:
+    if (row.text or "") != detail:
         changes["text"] = detail or None
     patch = {key: value for key, value in wanted.items() if data.get(key) != value}
-    if "detail" in data:
-        # A copied alert's detail moves into the text with its first edit.
-        patch["detail"] = None
     changed = (
         title != row.title or detail != _detail(row) or severity != data.get("severity")
     )
@@ -948,7 +954,8 @@ def raise_alert(
     ``False`` when this call bumped an already-open alert. Callers use it
     to fire a one-shot side effect — e.g. a Discord push for a *new*
     ``critical`` condition — exactly once per condition rather than every
-    pass while it stays open (see :func:`notify_critical_alert`).
+    pass while it stays open. On core this function attempts the notification
+    after opening the alert. Legacy callers use notify_critical_alert.
 
     When :func:`stood_down` (the database was copied to the new layout)
     nothing is written: the condition is logged at warning, throttled like
@@ -1027,12 +1034,14 @@ def raise_alert(
             ),
             label=f"raise_alert source={source}",
         )
-        return _sighted(store, "core", source, fingerprint, core_id, is_new)
+        if is_new:
+            _notify_open(store, source, fingerprint, title, detail)
+        return core_id, is_new
     if stood_down(store):
         ledger_id, is_new = _ledger_raise(
             store, source, fingerprint, title, detail, severity
         )
-        return _sighted(store, "ledger", source, fingerprint, ledger_id, is_new)
+        return ledger_id, is_new
 
     def _do() -> tuple[int, bool]:
         with store.tx() as conn:
@@ -1163,7 +1172,7 @@ def raise_alert(
             return int(ref.id), True
 
     old_id, is_new = retry_locked(_do, label=f"raise_alert source={source}")
-    return _sighted(store, "legacy", source, fingerprint, old_id, is_new)
+    return old_id, is_new
 
 
 def open_alert_severity(store: Store, *, source: str, fingerprint: str) -> str | None:
@@ -2153,269 +2162,73 @@ def remove_spooled_ops_message(key: str) -> None:
         pass
 
 
+_ACK_RE = re.compile(r"ack:(\d+)([mhd])")
+_ACK_UNITS = {"m": "minutes", "h": "hours", "d": "days"}
+_ACK_MAX = timedelta(days=90)
+_ACK_FORMS = (
+    "Accepted: add=['ack:<N>m|h|d'] (e.g. ack:30m, ack:6h, ack:7d; "
+    "1 minute to 90 days) to ack, remove=['ack'] to clear."
+)
+
+
+def _is_ack(tag: str) -> bool:
+    return tag.strip().lower() == "ack" or tag.strip().lower().startswith("ack:")
+
+
+def _parse_ack(tag: str) -> timedelta:
+    """``ack:6h`` → 6 hours; anything else refuses with the accepted forms."""
+    m = _ACK_RE.fullmatch(tag.strip().lower())
+    if m is None:
+        raise BadInput(
+            f"bad ack duration {tag!r}. {_ACK_FORMS}",
+            next='create {"path": "alert/tag", "id": "<id>", "add": ["ack:6h"]}',
+        )
+    try:
+        ttl = timedelta(**{_ACK_UNITS[m.group(2)]: int(m.group(1))})
+    except OverflowError:
+        ttl = _ACK_MAX + _ACK_MAX
+    if ttl <= timedelta(0) or ttl > _ACK_MAX:
+        raise BadInput(
+            f"ack duration {tag!r} out of range. {_ACK_FORMS}",
+            next='create {"path": "alert/tag", "id": "<id>", "add": ["ack:6h"]}',
+        )
+    return ttl
+
+
+def _notify_open(
+    store: Store, source: str, fingerprint: str, title: str, detail: str
+) -> None:
+    """The open listing is authoritative. Attempt delivery once, after commit."""
+    try:
+        plugin = next(
+            iter(entry_points(group="precis.alert_delivery", name="chat")), None
+        )
+        if plugin is None:
+            log.info("Alert opened without chat delivery: %s/%s", source, fingerprint)
+            return
+        plugin.load()(
+            store=store,
+            source=source,
+            fingerprint=fingerprint,
+            text=f"{title}\n{detail}".rstrip(),
+        )
+    except Exception:  # noqa: BLE001 - optional chat plugin boundary
+        log.warning(
+            "Chat delivery failed for alert %s/%s", source, fingerprint, exc_info=True
+        )
+
+
 def notify_critical_alert(
     store: Store, title: str, detail: str = "", *, fingerprint: str = ""
 ) -> bool:
-    """Best-effort proactive push for a newly-raised critical alert.
-
-    Thin wrapper over :func:`push_ops_message` — see that function for the
-    delivery mechanics. True when the page was queued or spooled (False
-    while dark until an operator wires the channel). Call only on
-    the *first* sighting of a ``critical`` alert (``raise_alert`` →
-    ``is_new``), so a standing condition pages once, not every minute.
-
-    Title and detail are masked like the alert itself before the page is
-    kept or sent. Delivery is acknowledged apart from the sighting: when
-    this page follows the :func:`raise_alert` of the same ``fingerprint``
-    in this context, the page is kept pending on that incident and cleared
-    only once it was queued or spooled. :func:`deliver_pending_pages`
-    (run after every raise of any condition on the store) sends a pending
-    page again; ``is_new`` keeps meaning first sighting.
-    """
+    """Legacy detector hook. Core alerts already attempted delivery on opening."""
+    if on_core():
+        return False
     title = mask_secrets(title)
-    detail = mask_secrets(detail)
-    title_with_siren = f"🚨 {title}"
-    body = title_with_siren
-    if detail:
-        body += f"\n{detail}"
-    reason = f"ops-alert {fingerprint or title}"
-    incident = _INCIDENT.get()
-    if incident is not None and (
-        incident.store is not store or incident.fingerprint != fingerprint
-    ):
-        incident = None
-    if incident is None or not _ops_alert_target().strip():
-        return bool(push_ops_message(store, title_with_siren, body, reason=reason))
-    page = {
-        "title": title_with_siren,
-        "body": body,
-        "reason": reason,
-        # The incident's delivery key: a retry, by any worker, of this page
-        # names the same spool file and the same queued message.
-        "key": _page_key(
-            f"{incident.source}/{incident.fingerprint}#{incident.alert_id}",
-            title_with_siren,
-            body,
-        ),
-    }
-    if not _keep_page(incident, page):
-        return bool(push_ops_message(store, title_with_siren, body, reason=reason))
-    return _deliver(incident)
-
-
-# ── pending pages: delivery acknowledged apart from the sighting ────
-#
-# A page is kept on its incident before it is sent and dropped only once it
-# was queued or spooled. Sending takes a claim first, so two workers never
-# send one page at the same time: on core the alert record's lock (taken
-# without waiting; a busy record is someone else's delivery), elsewhere
-# the page is taken out of this process's ledger under its lock. Each page
-# carries a delivery key: the spool file is named by it and a queued
-# message row is written once per key, so a retry after a lost
-# acknowledgement cannot post twice either. Core also lists the pending
-# alerts in installation state (:data:`_PENDING`), so any raise on the
-# store can retry them, not only the next sighting of the same condition.
-
-
-@dataclass(frozen=True)
-class _Incident:
-    """The condition the last :func:`raise_alert` in this context sighted."""
-
-    store: Any
-    layout: str  # "core", "ledger" or "legacy"
-    source: str
-    fingerprint: str
-    alert_id: int | None
-
-
-_INCIDENT: ContextVar[_Incident | None] = ContextVar("alert_incident", default=None)
-
-#: Installation state key prefix listing the core alerts with a pending page.
-_PENDING = "alert.pending"
-
-#: Pending pages of an uncopied database with alert off core, per store and
-#: process (the old rows are not changed for them): a restart forgets them.
-_PAGES: weakref.WeakKeyDictionary[Any, dict[tuple[str, str], dict[str, str]]] = (
-    weakref.WeakKeyDictionary()
-)
-_PAGES_BY_ID: dict[int, dict[tuple[str, str], dict[str, str]]] = {}
-
-
-def _pages(store: Any) -> dict[tuple[str, str], dict[str, str]]:
-    """The store's pending pages; call with :data:`_LEDGER_LOCK` held."""
-    try:
-        return _PAGES.setdefault(store, {})
-    except TypeError:
-        return _PAGES_BY_ID.setdefault(id(store), {})
-
-
-def _local_get(incident: _Incident) -> dict[str, str] | None:
-    """A non-core incident's pending page; call with ``_LEDGER_LOCK`` held.
-
-    Stood down, the page rides on the ledger entry (gone with a resolve).
-    """
-    key = (incident.source, incident.fingerprint)
-    if incident.layout == "ledger":
-        seen = _ledger(incident.store).get(key)
-        return None if seen is None else seen.page
-    return _pages(incident.store).get(key)
-
-
-def _local_set(incident: _Incident, page: dict[str, str] | None) -> bool:
-    """Set or clear a non-core pending page; ``_LEDGER_LOCK`` held.
-
-    False when a stood-down incident has no ledger entry (it was resolved).
-    """
-    key = (incident.source, incident.fingerprint)
-    if incident.layout == "ledger":
-        seen = _ledger(incident.store).get(key)
-        if seen is None:
-            return False
-        seen.page = page
-    elif page is None:
-        _pages(incident.store).pop(key, None)
-    else:
-        _pages(incident.store)[key] = page
-    return True
-
-
-def _keep_page(incident: _Incident, page: dict[str, str]) -> bool:
-    """Keep ``page`` pending on the incident. False when it cannot be kept."""
-    try:
-        if incident.layout == "core":
-            from precis.content.kinds.alert import PAGE
-
-            if incident.alert_id is None:
-                return False
-            with _core(incident.store) as content:
-                content.state(incident.alert_id, PAGE, cast(Any, page))
-                content.state(None, f"{_PENDING}.{incident.alert_id}", True)
-            return True
-        with _LEDGER_LOCK:
-            return _local_set(incident, page)
-    except Exception:
-        log.warning(
-            "alerts: pending page of %s/%s not kept",
-            incident.source,
-            incident.fingerprint,
-            exc_info=True,
-        )
-        return False
-
-
-def _push_page(store: Any, page: dict[str, Any]) -> OpsPush:
-    """Send one kept page under its delivery key. Never raises."""
-    key = str(page.get("key") or "") or None
-    try:
-        return push_ops_message(
-            store,
-            str(page.get("title", "")),
-            str(page.get("body", "")),
-            reason=str(page.get("reason", "")),
-            key=key,
-            once=key,
-        )
-    except Exception as error:
-        log.warning("alerts: page delivery failed", exc_info=True)
-        return OpsPush("failed", str(error))
-
-
-def _deliver_core(store: Any, alert_id: int) -> bool:
-    """Claim a core alert's pending page, send it, drop it when delivered.
-
-    Returns whether the page was delivered by this call. A record another
-    transaction holds is skipped: its holder is delivering or refreshing.
-    """
-    from precis.content.kinds.alert import PAGE
-
-    with _core(store) as content:
-        if not content.lock([alert_id]):
-            return False
-        rows = content.get(alert_id, follow=False)
-        page = rows[0].state.get(PAGE) if rows else None
-        if not isinstance(page, dict):
-            content.state(None, f"{_PENDING}.{alert_id}", None)
-            return False
-        if not _push_page(store, page):
-            return False
-        content.state(alert_id, PAGE, None)
-        content.state(None, f"{_PENDING}.{alert_id}", None)
-        return True
-
-
-def _deliver_local(store: Any, layout: str, key: tuple[str, str]) -> bool:
-    """Take a non-core page out of the ledger, send it, put it back on failure."""
-    incident = _Incident(store, layout, key[0], key[1], None)
-    with _LEDGER_LOCK:
-        page = _local_get(incident)
-        if page is not None:
-            _local_set(incident, None)
-    if page is None:
-        return False
-    if _push_page(store, page):
-        return True
-    with _LEDGER_LOCK:
-        if _local_get(incident) is None:
-            _local_set(incident, page)
-    return False
-
-
-def _deliver(incident: _Incident) -> bool:
-    if incident.layout == "core":
-        if incident.alert_id is None:
-            return False
-        return _deliver_core(incident.store, incident.alert_id)
-    return _deliver_local(
-        incident.store, incident.layout, (incident.source, incident.fingerprint)
+    body = f"🚨 {title}\n{mask_secrets(detail)}".rstrip()
+    return bool(
+        push_ops_message(store, title, body, reason=f"ops-alert {fingerprint or title}")
     )
-
-
-def deliver_pending_pages(store: Any) -> int:
-    """Send every page still pending on ``store``; returns how many went.
-
-    Run after each :func:`raise_alert`, so a page whose first push failed
-    goes out on the next detector pass of any condition, even when its own
-    detector never raises it again. Never raises.
-    """
-    sent = 0
-    try:
-        if on_core():
-            with _core(store) as content:
-                pending = content.states(_PENDING, prefix=True)
-            for name in pending:
-                alert_id = name.rsplit(".", 1)[-1]
-                if alert_id.isdigit():
-                    sent += _deliver_core(store, int(alert_id))
-            return sent
-        layout = "ledger" if stood_down(store) else "legacy"
-        with _LEDGER_LOCK:
-            if layout == "ledger":
-                keys = [k for k, seen in _ledger(store).items() if seen.page]
-            else:
-                keys = list(_pages(store))
-        for key in keys:
-            sent += _deliver_local(store, layout, key)
-    except Exception:
-        log.warning("alerts: pending page delivery failed", exc_info=True)
-    return sent
-
-
-def _sighted(
-    store: Any,
-    layout: str,
-    source: str,
-    fingerprint: str,
-    alert_id: int | None,
-    is_new: bool,
-) -> tuple[int | None, bool]:
-    """Remember the incident for a following page; retry pending pages."""
-    _INCIDENT.set(_Incident(store, layout, source, fingerprint, alert_id))
-    if layout == "legacy" and is_new:
-        with _LEDGER_LOCK:
-            # A resolved incident's page went with it.
-            _pages(store).pop((source, fingerprint), None)
-    deliver_pending_pages(store)
-    return alert_id, is_new
 
 
 __all__ = [
@@ -2430,7 +2243,6 @@ __all__ = [
     "OpsPush",
     "ack_alert",
     "alert_history",
-    "deliver_pending_pages",
     "list_open_alerts",
     "notify_critical_alert",
     "on_core",

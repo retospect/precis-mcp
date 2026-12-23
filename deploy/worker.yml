@@ -1,0 +1,92 @@
+---
+# Supply an inventory overlay with a service list for each participating host.
+# The operator drains the previous unit before choosing a host for replacement.
+- name: Check one installed worker per machine and optionally activate it
+  hosts: precis_worker_nodes
+  gather_facts: false
+  serial: 1
+  vars:
+    worker_executable: "{{ precis_worker_venv }}/bin/precis"
+    # Match the existing cluster worker. Linux keeps application state separate
+    # from the deploy account's pgpass. A private overlay can change either path.
+    worker_home: "{{ precis_worker_home | default('/Users/deploy' if os_family == 'darwin' else '/var/lib/precis') }}"
+    worker_environment:
+      HOME: "{{ worker_home }}"
+      PATH: "{{ precis_worker_venv }}/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+      PGPASSFILE: "{{ precis_worker_pgpass | default('/Users/deploy/.pgpass' if os_family == 'darwin' else '/home/deploy/.pgpass') }}"
+      PRECIS_DATABASE_URL: "{{ precis_worker_dsn }}"
+      PRECIS_HOST_NAME: "{{ inventory_hostname }}"
+      PRECIS_NODE: "{{ inventory_hostname }}"
+      PRECIS_PROCESS: precis-worker
+      PRECIS_SOURCE: precis-worker
+      PRECIS_JOB_RUN: '1'
+      PRECIS_CORE_KINDS: "{{ precis_core_kinds | default('memory,todo,alert,seal') }}"
+      PRECIS_EMBEDDER: remote
+      PRECIS_EMBEDDER_URL: "{{ precis_worker_embedder_url | default('http://127.0.0.1:8181') }}"
+      PRECIS_WORKER_SERVICES: "{{ precis_worker_services | join(',') }}"
+      PRECIS_LLM_TASK_MODEL: "{{ precis_worker_llm_model | default('') }}"
+      PRECIS_LLM_TASK_PORT: "{{ precis_worker_llm_port | default('') }}"
+      PRECIS_LLM_TASK_DISABLE_THINKING: "{{ '1' if precis_worker_llm_disable_thinking | default(false) else '0' }}"
+      PRECIS_DRAFT_LOCAL: "{{ '1' if 'draft_turn' in precis_worker_services else '0' }}"
+      PRECIS_DRAFT_LOCAL_ONLY: "{{ '1' if 'draft_turn' in precis_worker_services else '0' }}"
+      PRECIS_DRAFT_WORKSPACE_GROUP: "{{ precis_draft_workspace_group | default('') }}"
+      PRECIS_SUSPENDED_JOB_TYPES: >-
+        {{ [precis_suspended_job_types | default(''),
+            'factory_tick,factory_run,factory_check,factory_land'] | select | join(',') }}
+      PRECIS_AUTO_MIGRATE: '0'
+  tasks:
+    - name: Require a machine assignment and an installed release
+      ansible.builtin.assert:
+        that:
+          - os_family in ['darwin', 'linux']
+          - inventory_hostname is match('^[a-zA-Z0-9][a-zA-Z0-9.-]*$')
+          - precis_worker_venv is match('^/[a-zA-Z0-9._/-]+$')
+          - "worker_home is match('^/[a-zA-Z0-9._/-]+$')"
+          - "worker_environment.PGPASSFILE is match('^/[a-zA-Z0-9._/-]+$')"
+          - "precis_worker_activate_host is not defined or precis_worker_activate_host in ansible_play_hosts_all"
+          - "worker_environment.PRECIS_EMBEDDER_URL is match('^https?://[a-zA-Z0-9.-]+:[0-9]+(,https?://[a-zA-Z0-9.-]+:[0-9]+)*$')"
+          - precis_worker_services | type_debug == 'list'
+          - precis_worker_services | reject('string') | list | length == 0
+          - precis_worker_services | reject('match', '^[a-z][a-z0-9_]*$') | list | length == 0
+          - precis_worker_services | unique | length == precis_worker_services | length
+          - "'factory_land' not in precis_worker_services"
+          - "worker_environment.PRECIS_LLM_TASK_MODEL is match('^[a-zA-Z0-9._:/-]*$')"
+          - "worker_environment.PRECIS_LLM_TASK_PORT | string is match('^[0-9]{0,5}$')"
+          - "precis_worker_llm_disable_thinking | default(false) is boolean"
+          - "worker_environment.PRECIS_DRAFT_WORKSPACE_GROUP | string is match('^([1-9][0-9]{0,18})?$')"
+        quiet: true
+
+    - name: Use the existing password-free connection and pgpass
+      ansible.builtin.assert:
+        that:
+          - precis_worker_dsn is match('^postgresql://[a-zA-Z0-9_]+@[a-zA-Z0-9.-]+:[0-9]+/[a-zA-Z0-9_-]+$')
+        quiet: true
+      no_log: true
+
+    - name: Resolve installed services before touching a running worker
+      ansible.builtin.command:
+        argv: ["{{ worker_executable }}", worker, --profile, all, --show-services]
+        chdir: "{{ precis_worker_venv }}"
+      environment: "{{ worker_environment }}"
+      become: true
+      become_user: deploy
+      check_mode: false
+      changed_when: false
+      register: worker_plan
+
+    - name: Show selected jobs and suspensions
+      ansible.builtin.debug:
+        msg: "{{ worker_plan.stdout | from_json }}"
+
+    - name: Activate the verified worker on an explicitly selected host
+      ansible.builtin.include_role:
+        name: service_unit
+      vars:
+        service_unit_name: worker
+        service_unit_exec: "{{ worker_executable }} worker --profile all"
+        service_unit_working_dir: "{{ precis_worker_venv }}"
+        service_unit_run_as: deploy
+        service_unit_env: "{{ worker_environment }}"
+        service_unit_process_type: Interactive
+        service_unit_timeout_stop_sec: 60
+      when: precis_worker_activate_host | default('') == inventory_hostname

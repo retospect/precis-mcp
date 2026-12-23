@@ -177,7 +177,7 @@ def test_ready_backend_forwards_only_prepare_logs_to_stderr(
     runner = tmp_path / "wait-ready.sh"
     _write_executable(
         runner,
-        "set -o pipefail\nREADY_TIMEOUT=10\n"
+        "set -o pipefail\nREADY_TIMEOUT=10\nJOBS_SHA=\n"
         "running() { return 0; }\n"
         "probe_backend() { printf '401\\n'; }\n"
         "check_python_root_mounts() { return 0; }\n"
@@ -191,6 +191,7 @@ def test_ready_backend_forwards_only_prepare_logs_to_stderr(
         "  fi\n"
         "}\n"
         + _function("prepare_logs")
+        + _function("check_jobs_runtime")
         + _function("wait_backend_ready")
         + 'wait_backend_ready "test-backend"\n',
     )

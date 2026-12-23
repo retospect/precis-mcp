@@ -35,5 +35,4 @@ reply when speaking with the user.
    See [[precis-session-context-help]] for connector switch scope.
 
 Full detail, converter and clash handling: [[precis-word-handles-help]],
-[[precis-handle-help]], [[precis-session-context-help]]. Writing audio
-drafts and episodes is covered in [[precis-voice]].
+[[precis-handle-help]], [[precis-session-context-help]].

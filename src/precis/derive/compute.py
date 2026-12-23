@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Protocol
@@ -92,13 +93,17 @@ def keyword(
 
 
 def summary(
-    source: Source, context: Context, policy: DerivePolicy, model: ModelClient
+    source: Source,
+    context: Context,
+    policy: DerivePolicy,
+    model: ModelClient,
+    *,
+    stopped: Callable[[], bool] | None = None,
 ) -> str | None:
     """Generate llm-v1 with the existing numeric bypass and contract repairs."""
-    from precis.derive.summary_generate import _gen
+    from precis.derive.summary_generate import generate
     from precis.derive.summary_prompt import (
         NUMERIC_DUMP_TAG,
-        GistRejectedError,
         _Claimed,
         _contract_gate,
         _is_numeric_dump,
@@ -127,7 +132,6 @@ def summary(
         claim, doc_card=context.doc_card, summary_noun=policy.summary_noun
     )
     with run_scope():
-        result = _gen(model, messages, claim=claim, gate=_contract_gate(claim))
-    if result.summary is None:
-        raise GistRejectedError(result.reason or "Summary generation interrupted")
-    return result.summary
+        return generate(
+            model, messages, claim=claim, gate=_contract_gate(claim), stopped=stopped
+        )

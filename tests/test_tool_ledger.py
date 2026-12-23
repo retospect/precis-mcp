@@ -467,6 +467,63 @@ class TestCallsRead:
     write-only; "which views did that run call" needed a transcript
     regex)."""
 
+    def test_record_calls_only_for_exact_subjects(self, store: Store) -> None:
+        todo = int(uuid4().hex[:14], 16)
+        gripe = todo + 1
+        direct = _sample({"id": f"td{todo}", "q": "private query"})
+        records = [
+            _rec(
+                kind="todo",
+                arg_sample=direct,
+                client="client/1",
+                source="hidden",
+                session_id=uuid4().hex,
+                result_ids=[todo, todo, gripe],
+            ),
+            _rec(
+                kind="gripe",
+                arg_sample=_sample({"id": gripe}),
+                outcome="error",
+                source="triage",
+                error_head="private failure",
+            ),
+            _rec(kind="todo", verb="search", result_ids=[todo, todo, todo + 2]),
+            _rec(
+                kind="gripe", arg_sample=_sample({"id": f"gr{gripe}"}), client=_FAKE_KEY
+            ),
+            _rec(kind="memory", arg_sample=direct, result_ids=[todo]),
+            _rec(kind="todo", arg_sample=_sample({"id": f"gr{todo}"})),
+            _rec(kind="todo", arg_sample=_sample({"id": f"td{todo}0"})),
+            _rec(kind="todo", arg_sample=direct, verb="untrusted"),
+            _rec(kind="todo", arg_sample=direct, outcome="untrusted"),
+            _rec(kind="todo", verb="search", outcome="error", result_ids=[todo]),
+        ]
+        for rec in records:
+            tool_ledger.record_call(store, rec)
+        with store.pool.connection() as conn:
+            assert tool_ledger.record_calls(conn, {}) == []
+            rows = tool_ledger.record_calls(conn, {todo: "todo", gripe: "gripe"})
+        assert _FAKE_KEY not in str(rows)
+        assert rows[0][2].startswith("<redacted:")
+        assert [(i, actor, action) for i, _, actor, action in rows] == [
+            (gripe, rows[0][2], "gripe/get · ok"),
+            (todo, "MCP", "Returned by todo/search"),
+            (gripe, "triage", "gripe/get · error"),
+            (todo, "client/1", "todo/get · ok"),
+        ]
+
+    def test_record_calls_caps_newest_matches(self, store: Store) -> None:
+        todo = int(uuid4().hex[:14], 16)
+        with store.pool.connection() as conn, conn.transaction(force_rollback=True):
+            conn.execute(
+                """INSERT INTO tool_calls (kind, verb, outcome, arg_sample, client)
+                   SELECT 'todo', 'get', 'ok', %s::jsonb, sample.i::text
+                     FROM generate_series(1, 101) AS sample(i) ORDER BY sample.i""",
+                (_sample({"id": str(todo)}),),
+            )
+            rows = tool_ledger.record_calls(conn, {todo: "todo"})
+        assert [actor for _, _, actor, _ in rows] == [str(n) for n in range(101, 1, -1)]
+
     def test_calls_for_agentlog_round_trip(self, store: Any) -> None:
         tag = uuid4().hex[:8]
         alog = int(tag, 16)  # agentlog_id has no FK — a uuid tag is a run

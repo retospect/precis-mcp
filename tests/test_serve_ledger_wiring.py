@@ -189,28 +189,42 @@ def test_ctx_excluded_from_wire_schema(
 
 
 @pytest.mark.parametrize(
-    ("profile_server", "tool", "arguments"),
+    ("profile", "tool", "arguments"),
     [
         ("typed", "put", {"kind": "memory"}),
         ("dispatch", "create", {"path": "memory/put"}),
     ],
-    indirect=["profile_server"],
     ids=["typed", "dispatch"],
 )
-def test_wire_write_records_legacy_verb_and_kind(
-    profile_server: ModuleType,
+def test_wire_write_records_verb_and_kind(
+    profile: str,
     tool: str,
     arguments: dict[str, str],
-    runtime_with_store: PrecisRuntime,
+    copied_memory: PrecisRuntime,
     store: Store,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(core, "_get_runtime", lambda: runtime_with_store)
+    from mcp.server.fastmcp import FastMCP
+
+    from precis import server
+    from precis.mcpd.host import get_host
+
+    monkeypatch.setattr(core, "_get_runtime", lambda: copied_memory)
+    monkeypatch.setattr(core, "_runtime", copied_memory)
+    app = FastMCP("copied-memory-ledger")
+    monkeypatch.setattr(server, "mcp", app)
+    monkeypatch.setattr(server, "_mcp_profile", lambda: profile)
+    # Register only after the copied database fixture selects its Content kinds.
+    get_host.cache_clear()
+    try:
+        server._register_tools_from_registry()
+    finally:
+        get_host.cache_clear()
     client = types.Implementation(name=f"ledger-{uuid4().hex}", version="1")
 
     async def write() -> types.CallToolResult:
         async with create_connected_server_and_client_session(
-            profile_server.mcp, client_info=client
+            app, client_info=client
         ) as session:
             return await session.call_tool(tool, {**arguments, "text": client.name})
 
@@ -258,41 +272,27 @@ def test_skill_search_rejects_plural_tags(monkeypatch: pytest.MonkeyPatch) -> No
     assert core.search(kind="paper", q="x", tags=["STATUS:done"]) == "ok"
 
 
-def test_stateless_call_writes_ledger_group_and_resolves_ref(
-    runtime_with_store: PrecisRuntime,
+def test_stateless_calls_share_an_owner_ledger_group(
+    copied_memory: PrecisRuntime,
     store: Store,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """gr660588 slice 3: under ``PRECIS_MCP_STATELESS_HTTP`` every request
-    stands alone — the SDK mints a fresh session object per call — so the
-    tool ledger groups by ``owner@hour`` (non-null ``session_id``) and the
-    durable ``read_receipts`` row still licenses ``$ref`` across what
-    stateful mode would have called two sessions."""
     from precis import serve_ledger as ledger
-    from precis.store import ChunkInsert
-    from precis.utils import handle_registry
+    from precis import tool_ledger
 
     monkeypatch.setenv("PRECIS_MCP_STATELESS_HTTP", "1")
-
-    ref = store.insert_ref(kind="paper", slug="stateless-deref", title="S")
-    block = store.chunks.insert_chunks(ref.id, [ChunkInsert(ord=0, text="t")])[0]
-    handle = handle_registry.format_handle("paper", block.id, chunk=True)
-
     with principal.bind("oauth:7"):
-        # Two distinct session objects — the stateless SDK's
-        # fresh-per-request stand-ins.
         with ledger.session_scope(_FakeSession()):
-            runtime_with_store.dispatch("get", {"id": handle})
-        # A restart loses process counters, but the owner/hour group stays.
-        from precis import tool_ledger
-
+            receipt, failed = copied_memory.dispatch_with_status(
+                "put", {"kind": "memory", "text": "Sessionless write"}
+            )
+            assert not failed, receipt
         tool_ledger._SEQ_COUNTERS.clear()
         with ledger.session_scope(_FakeSession()):
-            out, is_error = runtime_with_store.dispatch_with_status(
-                "put", {"kind": "memory", "text": {"$ref": handle}}
+            body, failed = copied_memory.dispatch_with_status(
+                "get", {"id": receipt.split()[1]}
             )
-    assert not is_error, out
-    assert "dereferenced text" in out
+            assert not failed and "Sessionless write" in body
 
     with store.pool.connection() as conn:
         rows = conn.execute(

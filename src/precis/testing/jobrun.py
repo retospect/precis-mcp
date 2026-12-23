@@ -199,6 +199,13 @@ class _Database:
             ),
             connect_timeout=5,
         ) as connection:
+            # A plain worker debit still needs a negative owner lookup. Keep
+            # the stub private to this connection and retain the catalog-only
+            # path. Actual claim holds use the complete application fixture.
+            connection.execute(
+                "CREATE TEMP TABLE resource_slot_holds (holder text NOT NULL)"
+            )
+            connection.commit()
             yield connection
 
 

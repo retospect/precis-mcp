@@ -1,10 +1,4 @@
-"""``precis doctor`` — read-only install verification.
-
-Prints one line per check (``ok`` / ``warn`` / ``fail`` plus the next
-command on failure) and exits non-zero when any check fails. The check
-engine is :mod:`precis.doctor` — the web ``/status`` Setup tab renders
-the same table, so the two surfaces cannot drift.
-"""
+"""Check the database, accounts, worker heartbeat and installed content handlers."""
 
 from __future__ import annotations
 
@@ -32,14 +26,7 @@ def add_parser(sub: argparse._SubParsersAction) -> argparse.ArgumentParser:
     parser.add_argument(
         "--roles",
         action="store_true",
-        help="Also assert the tiered DB roles exist (deployments that ran "
-        "precis setup --roles).",
-    )
-    parser.add_argument(
-        "--probe",
-        action="store_true",
-        help="Run the provider probes for configured secrets "
-        "(precis.secret_status; default is presence-only).",
+        help="Also check the existing tiered PostgreSQL roles.",
     )
     return parser
 
@@ -49,7 +36,6 @@ def run(args: argparse.Namespace) -> None:
     checks = run_checks(
         dsn=getattr(args, "database_url", None),
         roles=getattr(args, "roles", False),
-        probe=getattr(args, "probe", False),
     )
     for c in checks:
         line = f"{_LEVEL_PAD[c.level]}  {c.name:<11} {c.detail}".rstrip()

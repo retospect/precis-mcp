@@ -4,7 +4,7 @@
 #   uv run python tests/test_bash_launch_admission.py --regen
 # paper-text-gate: allow — generated list of code identifiers, not paper text
 scripts/build-all::<top> 1
-scripts/build-image::<top> 3
+scripts/build-image::<top> 2
 scripts/build-tblite-wheel::<top> 3
 scripts/claude-local::<top> 1
 scripts/cluster-ping::<top> 2

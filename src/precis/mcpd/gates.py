@@ -8,6 +8,7 @@ from typing import Any
 from mcp_dispatch.errors import DispatchError
 from mcp_dispatch.registry import Registry
 
+from precis.mcpd import routes
 from precis.mcpd.wire import Refusal, to_legacy
 
 
@@ -21,7 +22,7 @@ def request_calls(
     nothing will run, and the host answers the same ``DispatchError``.
     """
     try:
-        batch = registry.batch(arguments, tool)
+        batch = routes.batch(registry, tool, arguments)
     except DispatchError:
         return None
     items = (arguments,) if batch is None else batch.calls

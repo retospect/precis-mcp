@@ -1,0 +1,10 @@
+{
+  "source": {
+    "src/precis/utils/mentions.py": -2,
+    "src/precis/workers/llm_summarize.py": -15
+  },
+  "tests": {
+    "tests/test_llm_policy.py": -1,
+    "tests/test_llm_summarize.py": -34
+  }
+}

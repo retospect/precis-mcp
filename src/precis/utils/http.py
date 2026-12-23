@@ -178,14 +178,7 @@ def _unwrap_retry(exc: BaseException) -> BaseException:
 
 
 def _status_of(exc: BaseException) -> int | None:
-    """HTTP status carried by ``exc``, or ``None`` when it has none.
-
-    The ``semanticscholar`` library raises its own types instead of
-    exposing the response (its ``ApiRequester`` maps 400/404/500/504 to
-    exception classes, 403 to ``PermissionError`` and 429 to
-    ``ConnectionRefusedError``); httpx and ``requests`` carry the response
-    on the exception. Only the S2 mapping needs the type-based table.
-    """
+    """Read HTTP status codes from urllib, httpx and requests failures."""
     exc = _unwrap_retry(exc)
     if isinstance(exc, urllib.error.HTTPError):
         return exc.code
@@ -193,20 +186,6 @@ def _status_of(exc: BaseException) -> int | None:
     code = getattr(response, "status_code", None)
     if isinstance(code, int):
         return code
-    try:
-        from semanticscholar import SemanticScholarException as s2x
-    except ImportError:  # pragma: no cover - optional dependency
-        return None
-    if isinstance(exc, s2x.ServerErrorException):
-        return 504 if isinstance(exc, s2x.GatewayTimeoutException) else 500
-    if isinstance(exc, s2x.ObjectNotFoundException):
-        return 404
-    if isinstance(exc, s2x.BadQueryParametersException):
-        return 400
-    if isinstance(exc, PermissionError):
-        return 403
-    if isinstance(exc, ConnectionRefusedError):
-        return 429
     return None
 
 

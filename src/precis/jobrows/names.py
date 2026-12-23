@@ -21,23 +21,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from mcp_dispatch_pg import Holder
 from psycopg import Connection
 
 from precis.jobrun import (
-    _GROUPS,
-    _ORDERS,
-    _RUN_SELECT,
-    By,
-    Count,
     Event,
     Footprint,
-    Order,
-    Run,
-    Where,
-    _choice,
-    _nonnegative,
-    _where,
+    ReadColumns,
+    ReadProjection,
+    nonnegative,
 )
 
 # Only top-level storage keys consumed by the projection leave scratch data.
@@ -49,7 +40,7 @@ _DATA_KEYS = """ARRAY[
     'lease_host', 'lease_process', 'lease_boot_id', 'last_claimed_at',
     'lease_until', 'lease_code', 'compute_handle', 'compute_handle_released'
 ]::text[]"""
-_FROM = f"""FROM public.refs AS j LEFT JOIN LATERAL (
+_RELATION = f"""public.refs AS j LEFT JOIN LATERAL (
     SELECT t.value, rt.created_at
     FROM public.ref_tags AS rt JOIN public.tags AS t USING (tag_id)
     WHERE rt.ref_id = j.ref_id AND t.namespace = 'STATUS'
@@ -97,7 +88,9 @@ _FROM = f"""FROM public.refs AS j LEFT JOIN LATERAL (
         j.meta->>'error' AS error, j.meta->'footprint' AS footprint,
         NULL::text AS summary, j.meta - {_DATA_KEYS} AS data,
         j.meta AS raw_meta, j.created_at AS created_at,
-        COALESCE(j.set_by, 'system') AS created_by
+        COALESCE(j.set_by, 'system') AS created_by,
+        NULL::text AS apply, NULL::text AS apply_why,
+        NULL::timestamptz AS applied_at, 0 AS claim_generation
 ) AS r"""
 _JOBS = "j.kind = 'job' AND j.retired_at IS NULL"
 _DEAD = """(
@@ -109,131 +102,33 @@ _DEAD = """(
 )"""
 
 
-def _columns(expression: str) -> str:
-    """Translate only fixed jobrun expressions, never caller SQL."""
-    return (
-        expression.replace("core.lease_dead(r.claimed_by, r.lease_until)", _DEAD)
-        .replace("(r.claimed_by).host", "r.holder_host")
-        .replace("(r.claimed_by).process", "r.holder_process")
-        .replace("(r.claimed_by).boot", "r.holder_boot")
-        .replace("r.claimed_by IS NOT NULL", "r.holder_host IS NOT NULL")
-    )
+_STATES = (
+    "EXISTS (SELECT 1 FROM public.ref_tags AS st"
+    " JOIN public.tags AS sv USING (tag_id) WHERE st.ref_id = j.ref_id"
+    " AND sv.namespace = 'STATUS' AND sv.value = ANY(%s::text[]))"
+)
 
-
-def _predicate(where: Where) -> tuple[str, tuple[Any, ...], bool]:
-    predicate, values, filtered = _where(where)
-    # Legacy data filters address the original scratch-bearing meta document.
-    predicate = _columns(predicate).replace("r.data", "r.raw_meta")
-    if where.states is not None:
-        # The projected state is a subquery per row; this repeats the filter
-        # in a form the planner can start from the tag instead of every job.
-        predicate += (
-            " AND EXISTS (SELECT 1 FROM public.ref_tags AS st"
-            " JOIN public.tags AS sv USING (tag_id) WHERE st.ref_id = j.ref_id"
-            " AND sv.namespace = 'STATUS' AND sv.value = ANY(%s::text[]))"
-        )
-        states = [where.states] if isinstance(where.states, str) else list(where.states)
-        values = (*values, states)
-    return predicate, values, filtered
-
-
-def _read_runs(
-    connection: Connection[Any], clause: str, values: tuple[Any, ...]
-) -> list[Run]:
-    rows = connection.execute(
-        f"SELECT {_columns(_RUN_SELECT)} {_FROM} WHERE {_JOBS} AND {clause}",
-        values,
-    ).fetchall()
-    return [
-        Run(
-            *(
-                *row[:19],
-                None if row[19] is None else Holder(row[19], row[20], row[21]),
-                *row[22:],
-            )
-        )
-        for row in rows
-    ]
-
-
-def get(connection: Connection[Any], run: int) -> Run | None:
-    """Read a run without acquiring a row lock."""
-    rows = _read_runs(connection, "r.id = %s", (run,))
-    return rows[0] if rows else None
-
-
-def hold(connection: Connection[Any], run: int) -> Run | None:
-    """Read and lock a run until transaction end, waiting for another holder."""
-    rows = _read_runs(connection, "r.id = %s FOR UPDATE OF j", (run,))
-    return rows[0] if rows else None
-
-
-def try_hold(connection: Connection[Any], run: int) -> Run | None:
-    """Read and lock a run, returning None immediately if unknown or locked."""
-    rows = _read_runs(connection, "r.id = %s FOR UPDATE OF j SKIP LOCKED", (run,))
-    return rows[0] if rows else None
-
-
-def runs(
-    connection: Connection[Any],
-    where: Where,
-    *,
-    order: Order = "newest",
-    limit: int | None = None,
-) -> list[Run]:
-    """List matching runs; an unfiltered listing requires an explicit limit."""
-    _choice("order", order, tuple(_ORDERS))
-    _nonnegative("limit", limit)
-    predicate, values, filtered = _predicate(where)
-    if not filtered and limit is None:
-        raise ValueError("Pass a Where filter or an explicit limit to list runs")
-    return _read_runs(
-        connection,
-        f"{predicate} ORDER BY {_ORDERS[order]} LIMIT %s",
-        (*values, limit),
-    )
-
-
-def pick(connection: Connection[Any], where: Where, *, limit: int) -> list[Run]:
-    """Lock the oldest matching runs, skipping locks until the limit is filled."""
-    _nonnegative("limit", limit)
-    if limit is None:
-        raise ValueError("Pass a nonnegative integer for limit")
-    predicate, values, filtered = _predicate(where)
-    if not filtered:
-        raise ValueError("Pass a Where filter to pick runs")
-    return _read_runs(
-        connection,
-        f"{predicate} ORDER BY r.id LIMIT %s FOR UPDATE OF j SKIP LOCKED",
-        (*values, limit),
-    )
-
-
-def count(
-    connection: Connection[Any], where: Where, *, by: Sequence[By] = ()
-) -> list[Count]:
-    """Count matches by ordered keys, or return exactly one total with no keys."""
-    for name in by:
-        _choice("by", name, tuple(_GROUPS))
-    predicate, values, _ = _predicate(where)
-    groups = [_columns(_GROUPS[name]) for name in by]
-    columns = ", ".join(groups)
-    grouping = (
-        " GROUP BY "
-        + columns
-        + " ORDER BY "
-        + ", ".join(column + " NULLS FIRST" for column in groups)
-        if groups
-        else ""
-    )
-    rows = connection.execute(
-        f"SELECT {columns + ', ' if columns else ''}pg_catalog.count(*), "
-        "pg_catalog.min(r.queued_at), pg_catalog.max(r.claimed_at), "
-        f"pg_catalog.max(r.finished_at) {_FROM} "
-        f"WHERE {_JOBS} AND {predicate}{grouping}",
-        values,
-    ).fetchall()
-    return [Count(tuple(row[: len(by)]), *row[len(by) :]) for row in rows]
+_ROWS = ReadProjection(
+    relation=_RELATION,
+    scope=_JOBS,
+    lock="j",
+    state_index=_STATES,
+    layout=ReadColumns(
+        holder=("r.holder_host", "r.holder_process", "r.holder_boot"),
+        held="r.holder_host IS NOT NULL",
+        dead=_DEAD,
+        data="r.raw_meta",
+        # A refs database can have no job schema at all. Count a running
+        # legacy row until a real transition frees it, even on an expiry hint.
+        unblocked="FALSE",
+    ),
+)
+get = _ROWS.get
+hold = _ROWS.hold
+try_hold = _ROWS.try_hold
+runs = _ROWS.runs
+pick = _ROWS.pick
+count = _ROWS.count
 
 
 def history(
@@ -244,7 +139,7 @@ def history(
     newest: int | None = None,
 ) -> list[Event]:
     """Read live event chunks oldest first, taking newest named events per run."""
-    _nonnegative("newest", newest)
+    nonnegative("newest", newest)
     rows = connection.execute(
         "SELECT e.id, e.run, e.run, e.event, e.actor, e.at, e.payload FROM ("
         "SELECT c.chunk_id AS id, c.ref_id AS run, c.chunk_kind AS event, "

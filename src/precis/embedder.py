@@ -21,6 +21,7 @@ paths must not share one budget.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import logging
 import math
@@ -204,6 +205,10 @@ _BGE_M3_DIM = 1024  # documented constant for BAAI/bge-m3
 # row → ``ForeignKeyViolation`` on every insert. See the 2026-05-24
 # incident note in CHANGELOG.md.
 _BGE_M3_HF_ID = "BAAI/bge-m3"
+_MISSING_BACKEND = (
+    "The sentence-transformers backend is unavailable. "
+    "Install it with pip install 'precis-mcp[embed]'."
+)
 _BGE_M3_REGISTRY_KEY = "bge-m3"
 
 # Hard ceiling on the per-text char length passed to bge-m3. The model's
@@ -379,11 +384,7 @@ class BgeM3Embedder:
             try:
                 from sentence_transformers import SentenceTransformer
             except ImportError as exc:
-                raise ImportError(
-                    "sentence-transformers is not installed. "
-                    "Install with: pip install 'precis-mcp[paper]' "
-                    "or: pip install sentence-transformers"
-                ) from exc
+                raise ImportError(_MISSING_BACKEND) from exc
             # Always load from the HF id — that's what the hub serves.
             # ``self._model_name`` is the registry key and is **not**
             # what ``SentenceTransformer`` resolves against.
@@ -421,6 +422,10 @@ class BgeM3Embedder:
         """
         if self._st is not None:
             return
+        # A core-only install will never finish warming. Check availability
+        # without importing the model stack on the request thread.
+        if importlib.util.find_spec("sentence_transformers") is None:
+            raise ImportError(_MISSING_BACKEND)
         from precis.errors import Upstream
 
         raise Upstream(

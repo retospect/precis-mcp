@@ -9,27 +9,16 @@
 # compose files.
 #
 # Usage:
-#   scripts/build-image                # builds the `precis` service
+#   scripts/build-image                # builds the `precis-dev` service
 #   scripts/build-image precis-dev     # builds the dev image
 #   scripts/build-image precis-dev --tag precis-dev:builders-$(git rev-parse --short=12 HEAD)
-#                                      # publishes only the distribution tag
+#                                      # creates only that local tag
 #
-# Explicit --tag names (or one PRECIS_BUILD_TAG) replace the service's default
-# output tag. All output tags are applied after the smoke check.
-#
-# Safety (gr544137): refuses below a free-disk floor
-# (PRECIS_BUILD_MIN_FREE_GB, default 60), builds to a temp tag, smoke-runs
-# `python -c 'import autocatpath'` in it, and publishes the output tags
-# only on success — a failed build leaves the previous image active.
-#
-# The compose file lives in this repo at
-# docker/dev/compose.yaml (override with $PRECIS_COMPOSE).
-# This wrapper collects the values on the host and threads them in via
-# --build-arg so you don't have to edit the compose file by hand.
+# Explicit tags leave the default image in place. The build always smoke
+# tests a temporary tag against the host packages before tagging it.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-source scripts/lib/git-network.sh
 
 INFRA_COMPOSE="${PRECIS_COMPOSE:-${PWD}/docker/dev/compose.yaml}"
 if [[ ! -f "${INFRA_COMPOSE}" ]]; then
@@ -62,7 +51,7 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
-SERVICE="${SERVICE:-precis}"
+SERVICE="${SERVICE:-precis-dev}"
 # PRECIS_BUILD_TAG is the env form of --tag (one name); it loses to the flag.
 if [[ -z "${OUTPUT_TAGS[0]+set}" && -n "${PRECIS_BUILD_TAG:-}" ]]; then
     OUTPUT_TAGS+=("${PRECIS_BUILD_TAG}")
@@ -75,22 +64,8 @@ for _tag in ${OUTPUT_TAGS[@]+"${OUTPUT_TAGS[@]}"}; do
             ;;
     esac
 done
-unset _tag
 
-# The test-image repair must have an exact lock commit before touching Docker.
-# shellcheck source=scripts/lib/autocatpath-wheel.sh
-source scripts/lib/autocatpath-wheel.sh
-AUTOCATPATH_REV="$(autocatpath_locked_sha uv.lock 2>/dev/null || true)"
-if [[ "$SERVICE" == precis-dev && "${#AUTOCATPATH_REV}" != 40 ]]; then
-    echo "ERR: build-image: precis-dev requires a full autocatpath Git commit in uv.lock." >&2
-    echo "     Restore uv.lock from the revision being tested and rerun scripts/build-image precis-dev." >&2
-    exit 1
-fi
-
-# Free-space floor (gr544137): one dev-image build used ~50 GB, and two builds
-# that ran out of disk at the final unpack broke the fleet's :latest. Refuse up
-# front, reading free space the way scripts/test does (docker-disk.sh).
-# PRECIS_BUILD_MIN_FREE_GB overrides the floor; 0 skips the check.
+# Keep a reserve for layers. This host no longer bakes models or TeX.
 # shellcheck source=scripts/lib/docker-disk.sh
 source scripts/lib/docker-disk.sh
 # shellcheck source=scripts/lib/dev-image-hash.sh
@@ -106,36 +81,9 @@ if [[ "${MIN_FREE_GB}" -gt 0 ]]; then
             ;;
     esac
     if [[ "${FREE_GB}" -lt "${MIN_FREE_GB}" ]]; then
-        echo "ERR: build-image: docker VM disk has ${FREE_GB} GB free, a build needs ~${MIN_FREE_GB} GB (PRECIS_BUILD_MIN_FREE_GB overrides). Free space first; nothing was built or retagged" >&2
+        echo "ERR: build-image: docker VM disk has ${FREE_GB} GB free, the configured reserve is ${MIN_FREE_GB} GB (PRECIS_BUILD_MIN_FREE_GB overrides). Free space first; nothing was built or retagged" >&2
         exit 3
     fi
-fi
-
-# The compose build's models stage COPYs from the `premodels` context
-# (additional_contexts in compose.yaml) — ensure the tag exists first:
-# seed-bootstrap from any model-bearing local image, else build the models
-# stage once. Mirrors scripts/precis-shell's guard; without it a fresh
-# machine gets a confusing docker-image:// resolve error.
-BASE_IMAGE="precis-mcp:premodels"
-have_image() { docker image inspect "$1" >/dev/null 2>&1; }
-if ! have_image "${BASE_IMAGE}"; then
-    for seed in precis-mcp:latest precis-mcp:dev precis-dev; do
-        if have_image "${seed}"; then
-            echo "[build-image] tagging ${seed} as ${BASE_IMAGE} (seed bootstrap)" >&2
-            docker tag "${seed}" "${BASE_IMAGE}"
-            break
-        fi
-    done
-fi
-if ! have_image "${BASE_IMAGE}"; then
-    echo "[build-image] building ${BASE_IMAGE} (target=models — slow, one-time)" >&2
-    docker build \
-        --target models \
-        --build-arg "UID=$(id -u)" \
-        --build-arg "GID=$(id -g)" \
-        -t "${BASE_IMAGE}" \
-        -f docker/Dockerfile \
-        .
 fi
 
 GIT_SHA="$(git rev-parse HEAD)"
@@ -156,33 +104,7 @@ BUILD_USER="${USER:-unknown}"
 UV_LOCK_SHA256="$(dev_image_sha256_file uv.lock)"
 DEV_INPUTS_SHA256="$(dev_image_inputs_sha256 .)"
 
-# Build the dev image's autocatpath layer from the commit uv.lock pins — the
-# same engine the cluster wheelhouse is built from (scripts/deploy reads the
-# same stanza), so a dev container and a prod worker key margins by one
-# engine token. Catpath main runs ahead of its tags (2026-10-07: main at
-# 0.24.0 with energy-moving corrections on by default while the lock sat at
-# v0.23.0 for part of the day), so
-# resolving main's HEAD here would bake an engine the lock never took. Docker
-# keys the layer on command text, so threading the sha also busts the cache
-# exactly when the pin moves. The fallback is for other service builds
-# when the lock has no git-sourced autocatpath.
-if [[ -z "$AUTOCATPATH_REV" ]]; then
-    AUTOCATPATH_REV="$(git_network ls-remote https://github.com/retospect/catpath main | cut -f1)"
-fi
-AUTOCATPATH_REV="${AUTOCATPATH_REV:-main}"
-
-# The catpath repo is private: the in-build `git fetch` needs a token the
-# host's keychain can't supply. Threaded as a BuildKit secret (see the
-# autocatpath layer in docker/Dockerfile) — an empty value is harmless when
-# anonymous access works. A caller-set GH_TOKEN wins over `gh auth token`.
-export GH_TOKEN="${GH_TOKEN:-$(gh auth token 2>/dev/null || true)}"
-
-# gr544137: build to a temp tag and move the service's own tag only after the
-# built image proves it can import its engine. Building straight onto the tag
-# let two out-of-space builds leave precis-dev:latest on a half-unpacked image
-# (and the last good one untagged), breaking every fresh gate container in the
-# fleet. A compose override renames the build's output; :latest is untouched
-# until the smoke run passes.
+# Hold the service tag until the candidate imports and the locked tools check out.
 IMAGE="$(docker compose -f "${INFRA_COMPOSE}" config --format json \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"][sys.argv[1]]["image"])' "${SERVICE}")" || IMAGE=""
 if [[ -z "${IMAGE}" ]]; then
@@ -203,7 +125,6 @@ build_rc=0
 docker compose -f "${INFRA_COMPOSE}" -f "${OVERRIDE_FILE}" build \
     --build-arg "PRECIS_UV_LOCK_SHA256=${UV_LOCK_SHA256}" \
     --build-arg "PRECIS_DEV_INPUTS_SHA256=${DEV_INPUTS_SHA256}" \
-    --build-arg "AUTOCATPATH_REV=${AUTOCATPATH_REV}" \
     --build-arg "PRECIS_GIT_LAST_TAG=${GIT_LAST_TAG}" \
     --build-arg "PRECIS_GIT_SHA=${GIT_SHA}" \
     --build-arg "PRECIS_GIT_SHA_SHORT=${GIT_SHA_SHORT}" \
@@ -216,19 +137,10 @@ docker compose -f "${INFRA_COMPOSE}" -f "${OVERRIDE_FILE}" build \
     "${SERVICE}" || build_rc=$?
 if [[ "${build_rc}" != 0 ]]; then
     echo "[build-image] build failed (exit ${build_rc}); ${IMAGE} left untouched" >&2
-    if [[ "$SERVICE" == precis-dev && -z "$GH_TOKEN" ]]; then
-        echo "[build-image] No GitHub credential for private autocatpath. Run gh auth login or set GH_TOKEN, then retry." >&2
-    fi
     exit "${build_rc}"
 fi
 
-SMOKE_MODULE="${PRECIS_BUILD_SMOKE_MODULE:-}"
-if [[ -z "${SMOKE_MODULE}" ]]; then
-    case "${SERVICE}" in
-        precis-dev) SMOKE_MODULE=autocatpath ;;
-        *) SMOKE_MODULE=precis ;;
-    esac
-fi
+SMOKE_MODULE="${PRECIS_BUILD_SMOKE_MODULE:-precis.cli, precis_jobrun, precis_worker}"
 echo "[build-image] smoke-testing ${TEMP_TAG}: python -c 'import ${SMOKE_MODULE}'" >&2
 smoke_rc=0
 docker run --rm --pull=never --entrypoint python "${TEMP_TAG}" \
@@ -241,14 +153,14 @@ if [[ "${smoke_rc}" != 0 ]]; then
 fi
 
 if [[ "${SERVICE}" == precis-dev ]]; then
-    echo "[build-image] verifying ${TEMP_TAG} dev-tool versions (uv.lock + git >= 2.43.0 + pinned rg + sshd)" >&2
+    echo "[build-image] verifying ${TEMP_TAG} dev-tool versions (uv.lock + git >= 2.43.0 + pinned rg)" >&2
     ver_rc=0
     # admission: exempt — sub-second version probe on freshly built temp image before retag
     docker run --rm -i --pull=never --entrypoint sh "${TEMP_TAG}" \
-        -eu -c 'for k in /etc/ssh/ssh_host_*; do [ ! -e "$k" ] || { echo "ERR: baked SSH host key: $k" >&2; exit 1; }; done; git_ver="$(git --version)"; rg_ver="$(rg --version)"; sshd_bin="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"; sshd_ver="$("$sshd_bin" -V 2>&1)"; /opt/venv/bin/python -B /app/scripts/lib/check-dev-tool-versions.py --git-version="$git_ver" --rg-version="$rg_ver" --sshd-version="$sshd_ver" -' \
+        -eu -c '/opt/venv/bin/python -B /app/scripts/lib/check-dev-tool-versions.py --git-version="$(git --version)" --rg-version="$(rg --version)" -' \
         < uv.lock || ver_rc=$?
     if [[ "${ver_rc}" != 0 ]]; then
-        echo "[build-image] dev-tool version check failed (exit ${ver_rc}): ${TEMP_TAG} does not match uv.lock, git >= 2.43.0, pinned rg, or sshd." >&2
+        echo "[build-image] dev-tool version check failed (exit ${ver_rc}): ${TEMP_TAG} does not match uv.lock, git >= 2.43.0, or pinned rg." >&2
         echo "[build-image] ${IMAGE} left untouched. Inspect the build with: docker run --rm -it --entrypoint bash ${TEMP_TAG}" >&2
         echo "[build-image] once done, drop it with: docker rmi ${TEMP_TAG}" >&2
         exit 1

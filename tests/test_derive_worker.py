@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
@@ -17,9 +18,11 @@ from mcp_dispatch_pg.pool import Holder
 from psycopg.pq import TransactionStatus
 
 from precis.content import EmbedderAdapter
+from precis.derive import summary_generate
 from precis.derive.compute import Context, Source, keyword, summary, vector
 from precis.derive.loop import _retry_at, drain_once
 from precis.derive.policy import DerivePolicy, for_type
+from precis.derive.summary_prompt import GIST_REPAIR_ATTEMPTS, GistRejectedError
 from precis.embedder import EmbedderUnavailable, MockEmbedder
 from precis.testing.content import (
     ACTOR,
@@ -97,10 +100,11 @@ def test_memory_round_stores_all_groups(
     content_db: psycopg.Connection[Any],
     content: Content,
 ) -> None:
-    row = Content(content_db, actor=ACTOR).put("memory", title="Adsorption", text=TEXT)
+    row = Content(content_db, actor=ACTOR).put(
+        "memory", title="Adsorption", text=TEXT * 9
+    )
     assert {w[0] for w in derive_work_rows(content_db, row.id)} == {
         "vector",
-        "keyword",
         "summary",
     }
     backend = FakeEmbedder(lambda: _assert_no_transaction(content_db))
@@ -109,10 +113,10 @@ def test_memory_round_stores_all_groups(
     saved = derive_result_rows(content_db, row.id)
     assert saved["vectors"][0][:2] == (FAKE_EMBEDDER, "body")
     assert saved["vectors"][0][3] == row.hash
-    assert saved["keywords"][0][0]
-    assert "25 °C" in saved["keywords"][0][0]
+    assert saved["keywords"] == []
+    assert {v[1] for v in saved["vectors"]} == {"body", "summary"}
     assert saved["summaries"][0] == (
-        "llm-v1",
+        "short",
         "porous catalysts selectively adsorb carbon dioxide\n\n"
         "stable adsorption across repeated cycles; polar sites govern selectivity.",
         row.hash,
@@ -151,7 +155,6 @@ def test_edit_invalidates_claim_and_preserves_new_work(
     assert derive_result_rows(content_db, row.id)["vectors"] == []
     assert {w[:2] for w in derive_work_rows(content_db, row.id)} == {
         ("vector", "pending"),
-        ("keyword", "pending"),
         ("summary", "pending"),
     }
 
@@ -166,7 +169,7 @@ def test_short_keyword_completes_without_result(
     )
     backend = FakeEmbedder()
     counts = drain_once(BorrowedPool(content_db), artifacts=("keyword",), embed=backend)
-    assert counts["keyword"]["skipped"] == 1
+    assert counts["keyword"]["claimed"] == 0
     assert derive_result_rows(content_db, row.id)["keywords"] == []
     assert "keyword" not in {w[0] for w in derive_work_rows(content_db, row.id)}
     assert backend.calls == []
@@ -177,7 +180,7 @@ def test_embedder_outage_retries_and_model_error_parks(
     content_db: psycopg.Connection[Any],
     content: Content,
 ) -> None:
-    row = Content(content_db, actor=ACTOR).put("memory", title="Outage", text=TEXT)
+    row = Content(content_db, actor=ACTOR).put("memory", title="Outage", text=TEXT * 9)
 
     class Unavailable(FakeEmbedder):
         def embed(self, texts: list[str]) -> list[list[float]]:
@@ -237,7 +240,7 @@ def test_numeric_dump_stores_tag_without_calling_model(
     content_db: psycopg.Connection[Any],
     content: Content,
 ) -> None:
-    row = Content(content_db, actor=ACTOR).put("memory", text="1234567890 " * 25)
+    row = Content(content_db, actor=ACTOR).put("memory", text="1234567890 " * 250)
     model = FakeModel()
     drain_once(BorrowedPool(content_db), artifacts=("summary",), model=model)
     assert derive_result_rows(content_db, row.id)["summaries"][0][1] == "(tabular data)"
@@ -256,7 +259,7 @@ def test_compute_adapters_and_generic_memory_policy() -> None:
     model = FakeModel()
     assert summary(source, Context(), policy, model)
     assert "a document;" in model.calls[0][0]["content"]
-    assert for_type("memory") == policy
+    assert not for_type("memory").keyword and for_type("memory").summary_bytes
 
 
 @pytest.mark.parametrize("slug", ["references", "scan_geometry", "paper_note", "field"])
@@ -446,3 +449,220 @@ def test_cli_reports_only_rounds_with_work(
         "derive: draining vector",
         "derive: vector claimed=2 ok=2",
     ]
+
+
+def test_worker_derive_refuses_legacy_before_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import ExitStack
+
+    from precis.cli._worker_passes import build_ref_passes
+
+    monkeypatch.setattr("precis.content.is_copied", lambda store: False)
+    with ExitStack() as stack, pytest.raises(SystemExit, match="precis port"):
+        build_ref_passes(
+            cast(Any, object()),
+            {"derive"},
+            once=True,
+            stack=stack,
+            dsn="unused",
+            stop=Event(),
+        )
+
+
+@pytest.mark.db
+def test_selected_worker_drains_content_and_closes_pool(
+    content_db: psycopg.Connection[Any],
+    content: Content,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import ExitStack
+
+    from precis.cli._worker_passes import build_ref_passes
+    from precis.derive import loop
+    from precis.workers import services
+    from precis.workers.runner import _service_name
+
+    backend = FakeEmbedder(lambda: _assert_no_transaction(content_db))
+    model = FakeModel()
+    opened: list[str] = []
+    closed: list[bool] = []
+
+    @contextmanager
+    def pool(address: str, *, process: str) -> Iterator[Pool]:
+        opened.append(process)
+        try:
+            yield BorrowedPool(content_db)
+        finally:
+            closed.append(True)
+
+    monkeypatch.setenv("PRECIS_WORKER_SERVICES", "derive")
+    monkeypatch.setattr("precis.content.is_copied", lambda store: True)
+    monkeypatch.setattr("mcp_dispatch_pg.Pool", pool)
+    monkeypatch.setattr(loop, "configured_embedder", lambda: backend)
+    monkeypatch.setattr(loop, "DispatchClient", lambda **kwargs: model)
+    selected = services.selected()
+    assert selected is not None
+    assert selected.passes == {"derive", "heartbeat"}
+    assert selected.jobs == frozenset()
+    stop = Event()
+    with ExitStack() as stack:
+        passes = build_ref_passes(
+            cast(Any, object()),
+            selected.passes,
+            once=False,
+            dsn="postgresql://unused/db",
+            stack=stack,
+            stop=stop,
+        )
+        (derive,) = [p for p in passes if _service_name(p) == "derive"]
+        # Clear the fixture's namespace tag vectors before measuring one Memory.
+        assert derive(64).failed == 0
+        assert derive(1).claimed == 0
+        record = Content(content_db, actor=ACTOR).put(
+            "memory", title="Adsorption", text=TEXT * 9
+        )
+        first = derive(1)
+        assert (first.handler, first.claimed, first.ok, first.failed) == (
+            "derive",
+            3,
+            3,
+            0,
+        )
+        assert derive_work_rows(content_db, record.id) == []
+        saved = derive_result_rows(content_db, record.id)
+        assert saved["vectors"][0][3] == record.hash
+        assert saved["keywords"] == []
+        assert saved["summaries"][0][2] == record.hash
+        assert derive(1).claimed == 0
+        stop.set()
+        later = Content(content_db, actor=ACTOR).put(
+            "memory", title="Leave queued", text=TEXT
+        )
+        assert derive(1).claimed == 0
+        assert len(derive_work_rows(content_db, later.id)) == 2
+        assert len(opened) == 1 and not closed
+    assert closed == [True]
+
+
+SOURCE = Source("Title", TEXT, "memory", b"rev")
+LEAK = "Let me analyze this passage. It is about porous catalysts."
+OVERRUN = "BRIEF: " + " ".join(f"word{i}" for i in range(40)) + "\nDETAIL: d."
+INVENTED_ID = (
+    "BRIEF: porous catalysts adsorb carbon dioxide\nDETAIL: see arXiv:2301.12345."
+)
+
+
+class ScriptedModel(FakeModel):
+    """Serve scripted (text, model) replies, then FakeModel's valid reply."""
+
+    def __init__(self, replies: list[tuple[str, str]]) -> None:
+        super().__init__()
+        self.replies = list(replies)
+
+    def complete(self, messages: list[dict[str, str]]) -> Any:
+        if not self.replies:
+            return super().complete(messages)
+        self.calls.append(messages)
+        text, model = self.replies.pop(0)
+        return SimpleNamespace(text=text, total_tokens=None, model=model)
+
+
+@pytest.mark.parametrize(
+    ("reply", "reason"),
+    [(LEAK, "reasoning preamble"), (OVERRUN, "brief grossly over budget (40 words)")],
+)
+def test_summary_rejection_is_terminal_after_repairs(
+    monkeypatch: pytest.MonkeyPatch, reply: str, reason: str
+) -> None:
+    monkeypatch.setattr(summary_generate, "drain_requested", lambda: False)
+    model = ScriptedModel([(reply, "m")] * (1 + GIST_REPAIR_ATTEMPTS))
+    with pytest.raises(GistRejectedError) as caught:
+        summary(SOURCE, Context(), DerivePolicy(), model)
+    assert str(caught.value) == reason
+    assert len(model.calls) == 1 + GIST_REPAIR_ATTEMPTS  # no escalation in derive
+
+
+def test_summary_names_each_turns_rejection_and_model(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(summary_generate, "drain_requested", lambda: False)
+    model = ScriptedModel(
+        [(LEAK, "small-a"), (OVERRUN, "small-b"), (INVENTED_ID, "small-c")]
+    )
+    with caplog.at_level(logging.WARNING), pytest.raises(GistRejectedError) as caught:
+        summary(SOURCE, Context(), DerivePolicy(), model)
+    assert "2301.12345" in str(caught.value)
+    repairs = [call[-1]["content"] for call in model.calls[1:]]
+    assert "reasoning preamble" in repairs[0]
+    assert "brief grossly over budget" in repairs[1]
+    lines = [r.getMessage() for r in caplog.records]
+    rejected = [m for m in lines if "candidate rejected" in m]
+    assert "model=small-a" in rejected[0] and "model=small-b" in rejected[1]
+    assert "model=small-c" in rejected[2] and "2301.12345" in rejected[2]
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("signal", ["worker", "command"])
+def test_interrupted_summary_stays_pending_and_stops_the_batch(
+    content_db: psycopg.Connection[Any],
+    content: Content,
+    monkeypatch: pytest.MonkeyPatch,
+    signal: str,
+) -> None:
+    writer = Content(content_db, actor=ACTOR)
+    rows = [writer.put("memory", title=t, text=TEXT * 9) for t in ("One", "Two")]
+    stop = Event()
+    monkeypatch.setattr(summary_generate, "drain_requested", lambda: signal == "worker")
+
+    class StoppingModel(ScriptedModel):
+        def complete(self, messages: list[dict[str, str]]) -> Any:
+            if signal == "command":
+                stop.set()
+            return super().complete(messages)
+
+    model = StoppingModel([(LEAK, "small-a")])
+    counts = drain_once(
+        BorrowedPool(content_db), artifacts=("summary",), model=model, stop=stop
+    )
+    assert stop.is_set()
+    assert counts["summary"]["claimed"] == 2
+    assert (counts["summary"]["retry"], counts["summary"]["parked"]) == (1, 0)
+    assert len(model.calls) == 1  # the second claim was never dispatched
+    work = [
+        {w[0]: w[1:] for w in derive_work_rows(content_db, r.id)}["summary"]
+        for r in rows
+    ]
+    assert all(state != "failed" for state, _due, _error in work)
+    assert sum("interrupted" in (error or "") for *_, error in work) == 1
+    assert all(derive_result_rows(content_db, r.id)["summaries"] == [] for r in rows)
+    monkeypatch.setattr(summary_generate, "drain_requested", lambda: False)
+    retry = drain_once(
+        BorrowedPool(content_db), artifacts=("summary",), model=FakeModel()
+    )
+    assert retry["summary"]["ok"] == 1
+
+
+@pytest.mark.db
+def test_summary_dispatch_keeps_token_headroom(
+    content_db: psycopg.Connection[Any],
+    content: Content,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from precis.derive import loop
+    from precis.derive.summary_generate import SUMMARIZE_DISPATCH_MAX_TOKENS
+    from precis.utils.llm.local_client import LlmConfig
+
+    Content(content_db, actor=ACTOR).put("memory", title="Headroom", text=TEXT * 9)
+    seen: dict[str, Any] = {}
+    model = FakeModel()
+
+    def client(**kwargs: Any) -> FakeModel:
+        seen.update(kwargs)
+        return model
+
+    monkeypatch.setattr(loop, "DispatchClient", client)
+    counts = drain_once(BorrowedPool(content_db), artifacts=("summary",))
+    assert counts["summary"]["ok"] == 1
+    assert seen["max_tokens"] == SUMMARIZE_DISPATCH_MAX_TOKENS > LlmConfig.max_tokens
+    assert seen["source"] == "llm_summarize"

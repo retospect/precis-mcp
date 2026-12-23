@@ -29,7 +29,6 @@ from precis.config import PrecisConfig
 from precis.content import gate
 from precis.content.handler import ContentHandler
 from precis.content.kinds.alert import AlertHandler
-from precis.content.kinds.gripe import GripeHandler
 from precis.content.kinds.memory import MemoryHandler
 from precis.content.kinds.todo import TodoHandler
 from precis.dispatch import Hub
@@ -40,6 +39,8 @@ from precis.runtime import scope as runtime_scope
 from precis.store import Store
 from precis.store.revision_context import revision_context
 from precis.testing.content import ACTOR, register_type, registry_rows
+from tests._issue_fixture import IssueFixture
+from tests._issue_fixture import issue_registry as issue_registry
 
 #: The old content tables, renamed away for each test's transaction.
 OLD_TABLES = ("refs", "ref_tags", "tags", "chunks", "links")
@@ -52,7 +53,7 @@ FAKE_SECRET = "gh" + "p_" + "Q7" * 18
 # ── no database: the argument's shape and who takes it ──────────────────────
 
 
-@pytest.mark.parametrize("handler_class", [TodoHandler, GripeHandler])
+@pytest.mark.parametrize("handler_class", [TodoHandler, IssueFixture])
 def test_the_inventory_declares_reason_on_comment_kinds(
     handler_class: type[ContentHandler],
 ) -> None:
@@ -144,7 +145,7 @@ def core(
     pool = SimpleNamespace(connection=lambda: nullcontext(content_db))
     handlers = {
         "memory": MemoryHandler(pool, actor=ACTOR),
-        "gripe": GripeHandler(pool, actor=ACTOR),
+        "gripe": IssueFixture(pool, actor=ACTOR),
         "todo": TodoHandler(pool, actor=ACTOR),
     }
     hub = Hub(copied_database=True, handlers=handlers)

@@ -49,7 +49,7 @@ from .world import FAKE_ORIGIN, World
 NODE = "rehearsal-host"
 
 DEFAULT_PASSES = ("heartbeat", "job_ssh_node", "job_inproc")
-CORE_ENV = {"PRECIS_CORE_KINDS": "memory,todo,gripe", "PRECIS_JOB_RUN": "1"}
+CORE_ENV = {"PRECIS_CORE_KINDS": "memory,todo,alert,seal", "PRECIS_JOB_RUN": "1"}
 
 #: Names a worker must be given a scratch value for, so the real one
 #: (``~/.secrets``, the keychain, a CLI login) is never consulted.

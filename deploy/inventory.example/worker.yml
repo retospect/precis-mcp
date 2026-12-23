@@ -1,0 +1,20 @@
+---
+# Combine this host group with the cluster inventory. Each listed host needs
+# an installed release, a password-free DSN and its existing deploy pgpass.
+# Hostnames here are examples. The play checks the plan without activating it.
+precis_worker_nodes:
+  vars:
+    precis_worker_venv: /opt/precis/worker/releases/example/venv
+    precis_worker_dsn: postgresql://worker@queue.example.org:5432/precis_test
+  hosts:
+    maple:
+      os_family: darwin
+      precis_worker_services: [derive, wake_runner, llm_task]
+      precis_worker_llm_model: example-model
+      precis_worker_llm_port: '8000'
+    cedar:
+      os_family: linux
+      precis_worker_services: [sweeper]
+    fir:
+      os_family: linux
+      precis_worker_services: []

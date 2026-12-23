@@ -1,5 +1,0 @@
-"""Only a docstring."""
-
-
-def f(x):
-    return f"get(kind='paper', id={x!r})"

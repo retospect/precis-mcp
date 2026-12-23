@@ -16,7 +16,7 @@ Real regressions this guard reproduces (all fixed 2026-06-19):
 
 Mechanism
 ---------
-AST-walk ``src/precis`` + ``src/precis_web`` for ``.execute()`` /
+AST-walk all three installed packages for ``.execute()`` /
 ``.executemany()`` calls whose
 SQL argument is *statically reconstructable* — a string literal, ``+``- or
 implicitly-concatenated literals, a module-level string constant, or an
@@ -58,12 +58,9 @@ from precis.testing import jobrun as _job_fixtures
 job_database = _job_fixtures.job_database
 
 SRC_ROOT = Path(__file__).resolve().parent.parent / "src"
-#: Packages scanned for static SQL. ``precis_web`` is here for a reason: its
-#: own test suite runs against a ``FakeStore`` that never parses SQL, so a
-#: route naming a dead column is green there and 500s in prod — which is
-#: exactly how ``routes/asks.py`` shipped a ``refs.slug`` reference
-#: (fixed a4775105). This guard is that suite's only schema check.
-SCAN_ROOTS = (SRC_ROOT / "precis", SRC_ROOT / "precis_web")
+# Each package with static SQL in the wheel must contribute to the check.
+_ROOT_MINIMUM = {"precis": 80, "precis_jobrun": 20, "precis_worker": 5}
+SCAN_ROOTS = tuple(SRC_ROOT / name for name in _ROOT_MINIMUM)
 
 # SQLSTATE codes that mean "the schema object this SQL names does not exist".
 _DRIFT_CODES = {
@@ -343,15 +340,13 @@ def test_static_sql_resolves_against_schema(
         f"extracted only {len(explainable)} explainable queries — "
         "extractor likely broke"
     )
-    # Per-root floor: the aggregate above is dominated by ``precis``, so a
-    # scan root that silently stops contributing (a moved package, a bad
-    # rglob) would still clear it. Each root is asserted separately so the
-    # guard cannot quietly narrow back to where it was when the
-    # ``precis_web`` ``r.slug`` bug slipped through.
+    # A missing package can go unnoticed in the aggregate count.
     for root in SCAN_ROOTS:
         pkg = root.name
         n = sum(1 for q in explainable if q.file.split("/", 1)[0] == pkg)
-        assert n >= 20, f"only {n} explainable queries from {pkg}/ — root not scanned?"
+        assert n >= _ROOT_MINIMUM[pkg], (
+            f"only {n} explainable queries from {pkg}/ — root not scanned?"
+        )
 
     dsn = store.dsn
     assert dsn is not None

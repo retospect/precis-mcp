@@ -56,6 +56,10 @@ PACKAGE = "precis.content.kinds"
 #: The entry-point group of core kinds that ship in another distribution.
 GROUP = "precis.content_kinds"
 
+# Only these built-ins are mounted by the Memory and Factory application.
+# Discovering another declaration alone must not publish a new tool.
+BUILTINS = frozenset({"memory", "todo", "seal", "alert"})
+
 #: Where every core kind's ancestry must end, as ``(module, class name)``.
 _BASE = ("precis.content.handler", "ContentHandler")
 #: How many bases :func:`_descends` follows before it stops proving.

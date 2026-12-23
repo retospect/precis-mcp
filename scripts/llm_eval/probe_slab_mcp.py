@@ -33,11 +33,11 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _dispatch import last_json_object, robust_dispatch
-
 from precis.handlers.structure import _build_cell, _ops_establish_cell
 from precis.structure.cell import Cell
 from precis.structure.ops import OpError, apply_ops
 from precis.structure.scene import FIX_ALL, Scene
+
 from precis.utils.llm.router import Tier
 
 SKILL = (

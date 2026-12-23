@@ -268,17 +268,11 @@ class Hub:
     #: handler modules, which import ``Hub`` themselves). ``ClassVar``
     #: — a plain shared constant, not a per-instance dataclass field.
     _SIBLING_HANDLERS: ClassVar[dict[str, tuple[str, str]]] = {
-        "todo": ("precis.handlers.todo", "TodoHandler"),
         "job": ("precis.handlers.job", "JobHandler"),
-        "structure": ("precis.handlers.structure", "StructureHandler"),
-        "taxon": ("precis.handlers.taxon", "TaxonHandler"),
-        "quest": ("precis.handlers.quest", "QuestHandler"),
-        "finding": ("precis.handlers.finding", "FindingHandler"),
-        "conv": ("precis.handlers.conversation", "ConversationHandler"),
-        "memory": ("precis.handlers.memory", "MemoryHandler"),
+        "skill": ("precis.handlers.skill", "SkillHandler"),
         "profile": ("precis.handlers.profile", "ProfileHandler"),
-        "youtube": ("precis.handlers.youtube", "YouTubeHandler"),
-        "perplexity-reasoning": ("precis.handlers.perplexity", "ThinkHandler"),
+        "schema": ("precis.handlers.schema", "SchemaHandler"),
+        "handle": ("precis.handlers.handle", "HandleHandler"),
     }
 
     def sibling(self, kind: str) -> Any:
@@ -310,11 +304,14 @@ class Hub:
         existing = self.handlers.get(kind)
         if existing is not None:
             return existing
+        from precis.content import core_handler_class
+
         target = self._SIBLING_HANDLERS.get(kind)
-        if target is not None:
+        cls = core_handler_class(kind)
+        if cls is None and target is not None:
             module_name, class_name = target
             cls = getattr(importlib.import_module(module_name), class_name)
-        else:
+        if cls is None:
             try:
                 eps = [
                     ep for ep in _entry_points(group=PLUGIN_GROUP) if ep.name == kind
@@ -1075,77 +1072,16 @@ def _plugin_import_reason(exc: BaseException) -> str:
 # Composition root
 # ---------------------------------------------------------------------------
 
-#: Every kind the store-backed boot section constructs. When ``boot`` runs
-#: without a store that whole section is skipped; recording a deferred
-#: ``store required`` verdict for each kind here keeps the loadability
-#: index truthful — without it a stateless process answered
-#: ``get(kind='memory')`` with ``NotFound: unknown kind: memory`` plus a
-#: precis-get-help pointer, when the kind exists and the store is what is
-#: missing (gr779330). Same pattern as the file kinds' ``missing
-#: PRECIS_ROOT`` deferred branch in ``boot``. Kept in sync with the boot
-#: section by tests/test_storeless_kind_verdicts.py.
-_STORE_DEFERRED_KINDS: tuple[str, ...] = (
-    "agentlog",
+#: Built-ins that require a database even when their storage is disabled.
+_STORE_DEFERRED_KINDS = (
     "alert",
-    "alias",
-    "anki",
-    "cad",
-    "cfp",
-    "checklist",
-    "chem",
-    "citation",
-    "component",
-    "concept",
-    "conv",
-    "datasheet",
-    "draft",
-    "edgar",
-    "email",
-    "figure",
-    "finding",
-    "fleet",
-    "folder",
-    "gripe",
-    "gtd",
     "job",
-    "learning",
-    "llm",
-    "machine",
-    "make",
-    "markdown",
-    "material",
-    "math",
-    "measure",
     "memory",
-    "mermaid",
-    "message",
-    "news",
-    "oracle",
-    "orcid",
-    "paper",
-    "part",
-    "patent",
-    "perplexity-reasoning",
-    "perplexity-research",
-    "plaintext",
-    "plan",
-    "pres",
     "profile",
-    "quest",
-    "random",
-    "rxn",
     "schema",
-    "semanticscholar",
+    "seal",
     "skill",
-    "structure",
-    "tag",
-    "taxon",
-    "tex",
     "todo",
-    "web",
-    "websearch",
-    "wikipedia",
-    "youtube",
 )
 
 
@@ -1162,54 +1098,14 @@ def boot(
     kinds_disabled_reasons: dict[str, str] | None = None,
     boot_writes: bool = True,
 ) -> Hub:
-    """Build and return a fully-populated :class:`Hub`.
+    """Boot the configured content kinds and their supporting handlers.
 
-    The composition root. Hand-ordered by dependency: construct
-    infrastructure kinds first (embedder, store-backed primitives),
-    then the kinds that consume them. Each step goes through
-    :func:`_try` so any :class:`InitError` is logged and the kind
-    silently drops off the LLM surface.
-
-    ``boot_writes=False`` suppresses the non-idempotent boot writes
-    (the ``kinds`` / ``kind_provider`` upserts and the oracle /
-    checklist reconcile threads) for callers that boot a hub only to
-    reach a worker pass — e.g. ``precis maintenance`` (gr508690).
-
-    Even with ``boot_writes`` on, the registry upsert refuses when the
-    process isn't a fleet worker on a fleet DB (``PRECIS_PROCESS``
-    unset; ``PRECIS_REGISTRY_WRITE`` is the explicit opt-in — see
-    :func:`_registry_write_permitted`), and refuses outright when any
-    handler import failed — a degraded spec set never reaches the
-    ``kinds`` table.
-
-    Stateless handlers (handle, provenance) are always attempted. Store-backed
-    handlers (memory, todo, paper, ...) are skipped when ``store`` is
-    ``None`` — this preserves the phase-1 stateless deployment mode
-    from the old ``registry.builtins()`` — and each records a deferred
-    ``store required`` verdict (:data:`_STORE_DEFERRED_KINDS`) so the
-    dispatcher surfaces ``Unsupported`` with the missing store named
-    instead of ``NotFound: unknown kind`` (gr779330).
-
-    Optional-dependency handlers (math needs sympy, patent needs
-    ``epo_ops``, etc.) raise :class:`InitError` from their own
-    ``__init__`` when their deps aren't satisfied; :func:`_try`
-    catches and logs.
-
-    The returned :class:`Hub` carries the live ``store`` and
-    ``embedder`` references so handlers can reach them via
-    ``self.hub.embed_one(...)`` etc. without each one needing its
-    own copy of the dependency wiring.
-
+    Resolve the storage selection before importing any handler. Installed
+    plugins still go through the same gate as the built-in handlers.
     """
-    from precis.content import core_kinds, is_copied
+    from precis.content import core_kinds, is_copied, registry
 
-    # Configuration errors must fail even a stateless or disabled-kind boot.
-    core_kinds()
-
-    # If a store is wired but no embedder was provided, fall back to
-    # the deterministic mock at the right dim. Doing this here —
-    # rather than per-handler — means every handler that asks the
-    # hub for an embedder gets the same instance.
+    selected = core_kinds()
     if store is not None and embedder is None:
         from precis.embedder import MockEmbedder
 
@@ -1271,483 +1167,19 @@ def boot(
 
     _gated(HandleHandler)
 
-    # Provenance — Crossref-backed retraction / amendment check.
-    # Works with or without a store: when the parent paper is in
-    # the store, write-through persists notice refs and STATUS tags;
-    # otherwise the result is informational only. Handler raises
-    # InitError when habanero isn't installed.
-    from precis.handlers.provenance import ProvenanceHandler
-
-    _gated(ProvenanceHandler)
-
-    # Git-worktree roots for the DB-free repo kinds (python and md):
-    # one parsed spec — PRECIS_PYTHON_WORKTREES / PRECIS_PYTHON_GITDIR_MAP
-    # describe the main checkout's worktree set, not a python-specific
-    # config — but one WorktreeRegistry per kind so each kind's lazy
-    # LRU/idle bookkeeping stays its own.
-    from precis.handlers._python_worktrees import (
-        WorktreeRegistry,
-        parse_gitdir_map,
-        parse_worktrees_spec,
-    )
-
-    wt_spec = parse_worktrees_spec(os.environ.get("PRECIS_PYTHON_WORKTREES"))
-    wt_gitdir_map = parse_gitdir_map(os.environ.get("PRECIS_PYTHON_GITDIR_MAP"))
-    try:
-        wt_max = int(os.environ.get("PRECIS_PYTHON_WORKTREE_MAX", "0"))
-    except ValueError:
-        wt_max = 0
-    try:
-        wt_idle_h = float(os.environ.get("PRECIS_PYTHON_WORKTREE_IDLE_HOURS", "24"))
-    except ValueError:
-        wt_idle_h = 24.0
-
-    def _worktree_registry() -> WorktreeRegistry | None:
-        if wt_spec is None:
-            return None
-        return WorktreeRegistry(
-            wt_spec[0],
-            wt_spec[1],
-            gitdir_map=wt_gitdir_map,
-            max_indexes=wt_max,
-            idle_ttl=wt_idle_h * 3600.0,
-        )
-
-    # Python — DB-free in-memory AST index. Skipped when no roots
-    # are configured or every entry is malformed (parse_python_roots
-    # logs each rejection).
-    python_checkout_roots = {}
-    from precis.config import load_config
-
-    python_repos_dir = python_repos_dir or load_config().python_repos_dir
-    if python_roots or python_repos_dir:
-        from precis.handlers.python import PythonHandler, parse_python_roots
-
-        python_checkout_roots = parse_python_roots(python_roots, python_repos_dir)
-        if python_checkout_roots:
-            _gated(
-                PythonHandler,
-                roots=python_checkout_roots,
-                worktrees=_worktree_registry(),
-                lazy_roots=set(parse_python_roots(None, python_repos_dir))
-                - set(parse_python_roots(python_roots)),
-            )
-        else:
-            # Roots configured but every entry was malformed — same
-            # deferred-kind treatment as markdown/plaintext/tex below.
-            from precis.kind_gate import Loadability
-
-            hub.loadabilities["python"] = Loadability(
-                kind="python",
-                loaded=False,
-                reason="PRECIS_PYTHON_ROOTS / PRECIS_PYTHON_REPOS_DIR parsed empty",
-            )
-    else:
-        # PRECIS_PYTHON_ROOTS unset — record python as deferred so the
-        # dispatcher returns Unsupported-with-env-var. (Round-2 picky
-        # F-4 / N3.)
-        from precis.kind_gate import Loadability
-
-        hub.loadabilities["python"] = Loadability(
-            kind="python",
-            loaded=False,
-            reason="missing PRECIS_PYTHON_ROOTS or PRECIS_PYTHON_REPOS_DIR",
-        )
-
-    # md — DB-free in-memory markdown index (hybrid lexical + semantic
-    # search over workspace prose). Reuse Python's parsed checkout roots
-    # for read-only repo navigation when PRECIS_MD_ROOTS and PRECIS_ROOT
-    # are unset.
-    use_python_checkouts = not precis_root and "python" in hub.kinds
-    if md_roots or use_python_checkouts:
-        from precis.handlers.md import MdHandler, parse_md_roots
-
-        roots = parse_md_roots(md_roots) if md_roots else python_checkout_roots
-        if roots:
-            _gated(MdHandler, roots=roots, worktrees=_worktree_registry())
-        else:
-            from precis.kind_gate import Loadability
-
-            hub.loadabilities["md"] = Loadability(
-                kind="md",
-                loaded=False,
-                reason="PRECIS_MD_ROOTS parsed empty",
-            )
-    else:
-        from precis.kind_gate import Loadability
-
-        hub.loadabilities["md"] = Loadability(
-            kind="md", loaded=False, reason="missing PRECIS_MD_ROOTS"
-        )
-
-    # --- Store-backed handlers ------------------------------------------
-
     if store is not None:
-        from precis.handlers.agentlog import AgentLogHandler
-        from precis.handlers.alert import AlertHandler
-        from precis.handlers.anki import AnkiHandler
-        from precis.handlers.cad import CadHandler
-        from precis.handlers.checklist import ChecklistHandler
-        from precis.handlers.citation import CitationHandler
-        from precis.handlers.component import ComponentHandler
-        from precis.handlers.concept import ConceptHandler
-        from precis.handlers.conversation import ConversationHandler
-        from precis.handlers.datasheet import DatasheetHandler
-        from precis.handlers.draft import DraftHandler
-        from precis.handlers.email import EmailHandler
-        from precis.handlers.figure import FigureHandler
-        from precis.handlers.finding import FindingHandler
-        from precis.handlers.fleet import FleetHandler
-        from precis.handlers.folder import FolderHandler
-        from precis.handlers.gripe import GripeHandler
         from precis.handlers.job import JobHandler
-        from precis.handlers.llm import LlmHandler
-        from precis.handlers.machine import MachineHandler
-        from precis.handlers.make import MakeHandler
-        from precis.handlers.material import MaterialHandler
-        from precis.handlers.measure import MeasureHandler
-        from precis.handlers.memory import MemoryHandler
-        from precis.handlers.mermaid import MermaidHandler
-        from precis.handlers.message import MessageHandler
-        from precis.handlers.oracle import OracleHandler
-        from precis.handlers.paper import PaperHandler
-        from precis.handlers.part import PartHandler
-        from precis.handlers.plan import PlanHandler
-        from precis.handlers.presentation import PresentationHandler
-        from precis.handlers.quest import QuestHandler
-        from precis.handlers.random import RandomHandler
-        from precis.handlers.rxn import RxnHandler
-        from precis.handlers.skill import SkillHandler
-        from precis.handlers.structure import StructureHandler
-        from precis.handlers.tag import TagHandler
-        from precis.handlers.taxon import TaxonHandler
-        from precis.handlers.todo import TodoHandler
-
-        # Numeric- and slug-addressed refs. Cheap; always available
-        # when the store is up. Each handler reads ``hub.store`` /
-        # ``hub.embedder`` directly — boot only threads the hub.
-        _gated(MemoryHandler)
         from precis.handlers.profile import ProfileHandler
-
-        _gated(ProfileHandler)
-        from precis.handlers.alias import AliasHandler
-
-        _gated(AliasHandler)
-        _gated(TodoHandler)
-        _gated(FolderHandler)
-        _gated(GripeHandler)
-        _gated(AlertHandler)
-        _gated(AgentLogHandler)
-        _gated(FleetHandler)
-        _gated(JobHandler)
-        _gated(AnkiHandler)
-        from precis.handlers.learning import LearningHandler
-
-        _gated(LearningHandler)
-        from precis.handlers.gtd import GtdHandler
-
-        _gated(GtdHandler)
-        _gated(ConceptHandler)
-        _gated(TaxonHandler)
-        _gated(QuestHandler)
-        _gated(LlmHandler)
-        _gated(CitationHandler)
-        _gated(FindingHandler)
-        _gated(ConversationHandler)
-        _gated(MessageHandler)
-        _gated(EmailHandler)
-        _gated(PresentationHandler)
-        _gated(DraftHandler)
-        _gated(PlanHandler)
-        _gated(MakeHandler)
-        _gated(FigureHandler)
-        # mermaid — the second instance of the diagram core. A
-        # first-class kind (like figure): registered unconditionally; its
-        # mermaidx engine is lazy-imported, so a build without the [mermaid]
-        # extra still advertises the kind and degrades validation/render
-        # gracefully (accept-as-authored) rather than hiding it.
-        _gated(MermaidHandler)
-        _gated(CadHandler)
-        _gated(StructureHandler)
-        _gated(PartHandler)
-        _gated(DatasheetHandler)
-        # material — CRC-handbook-style engineering properties store
-        # (materials-handbook-kind proposal). Slug entity + typed property
-        # registry + sourced value fact table; canonical-units-only in v1.
-        _gated(MaterialHandler)
-        # machine — one ref per fleet host (gr549585). Slug entity
-        # (ma_<host>): stable facts in meta+card, live load/temp/last-seen
-        # overlaid at get time from host_heartbeat (0017), never stored.
-        _gated(MachineHandler)
-        # component — general procurable-part store. Mirrors material's star schema plus a
-        # category-scoped spec registry; made-of links to a material.
-        _gated(ComponentHandler)
-        # rxn — sourced reaction-fact store. Same star schema as material with a
-        # transformation as the entity; many rows per (reaction, property) is the
-        # point, since the spread of reported yields IS the finding.
-        _gated(RxnHandler)
-        # measure — read/search surface over the `measures` table (migration
-        # 0187): one sourced number per row for any subject, range-and-
-        # conditions search in the caller's unit. Rows are not refs, so it is
-        # a handler-searched kind like tag/skill; the kinds row comes from the
-        # boot upsert, no migration.
-        _gated(MeasureHandler)
-        # checklist — Checklist-Manifesto-style argued check ledgers
-        # (me693927). Named, versioned items;
-        # per-target verdicts accumulate in an append-only ledger instead
-        # of restarting.
-        _gated(ChecklistHandler)
-        # Shipped checklist definitions live in the wheel (src/precis/
-        # data/checklists/*.yaml); reconcile them into the DB on every
-        # boot so a wheel upgrade or local edit propagates without an
-        # explicit sync run — same rationale and shape as the oracle
-        # sync just below (jobs/checklist_sync.py mirrors
-        # jobs/oracle_sync.py: sha256 content-state, advisory lock,
-        # idempotent). Best-effort: any failure here is logged and
-        # ignored so a sync hiccup never breaks startup.
-        if "checklist" in hub.kinds:
-            from precis.jobs.checklist_sync import is_disabled_by_env, sync_all
-
-            if writes_store is not None and not is_disabled_by_env():
-                import threading
-
-                def _bg_checklist_sync() -> None:
-                    try:
-                        sync_all(store=hub.store)
-                    except Exception:  # pragma: no cover
-                        log.exception("checklist_sync: background sync failed")
-
-                threading.Thread(
-                    target=_bg_checklist_sync,
-                    name="precis-checklist-sync",
-                    daemon=True,
-                ).start()
-        _gated(OracleHandler)
-        # Oracle YAML lives in the wheel; reconcile it against the
-        # DB-recorded version on every boot so a wheel upgrade or
-        # local edit propagates without an explicit ingest run. Older
-        # peers see their version is below the stored one and skip,
-        # avoiding the cross-host stomp scenario. See
-        # ``jobs/oracle_sync.py`` for the full gating logic. Best-
-        # effort: any failure here is logged and ignored so a sync
-        # hiccup never breaks startup.
-        if "oracle" in hub.kinds:
-            from precis.jobs.oracle_sync import is_disabled_by_env, maybe_reingest
-
-            if writes_store is not None and not is_disabled_by_env():
-                # F11: run oracle_sync on a daemon thread rather than
-                # inline. Synchronous reconcile blocked every CLI
-                # invocation behind the bge-m3 cold-start whenever the
-                # bundled YAML version was newer than the stored
-                # version — so read-only calls like ``view='bibtex'``
-                # paid 30-50 s for no reason. Backgrounding it keeps
-                # the boot path fast; the YAML changes propagate on
-                # the first read that actually completes after sync
-                # finishes (and the postgres advisory lock prevents
-                # concurrent syncs from stepping on each other).
-                import threading
-
-                def _bg_sync() -> None:
-                    try:
-                        maybe_reingest(store=hub.store, embedder=hub.embedder)
-                    except Exception:  # pragma: no cover
-                        log.exception("oracle_sync: background reconcile failed")
-
-                threading.Thread(
-                    target=_bg_sync,
-                    name="precis-oracle-sync",
-                    daemon=True,
-                ).start()
-        _gated(SkillHandler, worktrees=_worktree_registry())
-        _gated(PaperHandler)
-        # CFP — spec-role sibling of paper (same ingest + reader core,
-        # non-citable). Imported lazily after PaperHandler since it
-        # subclasses it.
-        from precis.handlers.cfp import CfpHandler
-
-        _gated(CfpHandler)
-
-        # Tag — corpus-wide discovery surface over the tags table.
-        # Always-on (store-only dep); the embedder is optional and
-        # the handler falls back to lexical search without it.
-        _gated(TagHandler)
-
         from precis.handlers.schema import SchemaHandler
+        from precis.handlers.skill import SkillHandler
 
+        for kind in sorted(selected & registry.BUILTINS):
+            _gated(registry.handler_class(kind))
+        _gated(JobHandler)
+        _gated(ProfileHandler)
+        _gated(SkillHandler)
         _gated(SchemaHandler)
-
-        # Corpus-wide random-pick. Store-backed because it reads
-        # ``blocks`` directly; no embedder needed (it uses the
-        # stored embeddings as a "has content" filter, not for
-        # similarity). Raises NotFound on an empty corpus.
-        _gated(RandomHandler)
-
-        # Cache-backed kinds. Each declares its env / optional-dep
-        # requirements inside __init__ and raises InitError when
-        # they aren't met.
-        from precis.handlers.math import MathHandler
-
-        _gated(MathHandler)
-
-        from precis.handlers.youtube import YouTubeHandler
-
-        _gated(YouTubeHandler)
-
-        from precis.handlers.web import WebHandler
-
-        _gated(WebHandler)
-
-        # File handlers — markdown / plaintext / tex all walk the same
-        # PRECIS_ROOT, scoped by extension. The whole trio is hidden
-        # when no root is configured. Each handler's __init__ raises
-        # InitError for a missing / non-existent / non-directory root.
-        # PRECIS_ROOTS adds mirrored roots (``alias/<slug>``); its
-        # ``workspace`` alias stands in for an unset PRECIS_ROOT.
-        from precis.handlers._roots import parse_mirror_roots
-
-        mirrors = parse_mirror_roots(precis_roots)
-        workspace = mirrors.pop("workspace", None)
-        if workspace is not None and workspace.ro:
-            # The workspace is the writable root by definition; a ``:ro``
-            # workspace would mount writable, so it is not mounted at all.
-            log.warning("PRECIS_ROOTS: workspace:ro is not supported - skipped")
-        elif workspace is not None and precis_root:
-            log.warning("PRECIS_ROOTS: workspace alias ignored - PRECIS_ROOT is set")
-        elif workspace is not None:
-            precis_root = str(workspace.path)
-        if precis_root:
-            from pathlib import Path
-
-            from precis.handlers.markdown import MarkdownHandler
-            from precis.handlers.plaintext import PlaintextHandler
-            from precis.handlers.tex import TexHandler
-
-            root = Path(precis_root)
-            _gated(MarkdownHandler, root=root, mirrors=mirrors)
-            _gated(PlaintextHandler, root=root, mirrors=mirrors)
-            _gated(TexHandler, root=root, mirrors=mirrors)
-        else:
-            # PRECIS_ROOT unset — record the file kinds as deferred so
-            # the dispatcher (runtime._resolve_handler) returns
-            # ``Unsupported`` with the missing env var named, rather
-            # than ``NotFound: unknown kind``. Without this branch the
-            # short-circuit above skipped `_gated` entirely and the
-            # kinds were invisible to the loadability index. Round-2
-            # picky F-4 / N3, 2026-05-30. We avoid importing the
-            # handler modules to keep the no-root boot path lean.
-            from precis.kind_gate import Loadability
-
-            for kind in ("markdown", "plaintext", "tex"):
-                hub.loadabilities[kind] = Loadability(
-                    kind=kind, loaded=False, reason="missing PRECIS_ROOT"
-                )
-
-        # Perplexity Sonar trio. Each raises InitError independently
-        # when httpx or the API key is missing.
-        from precis.handlers.perplexity import (
-            ResearchHandler,
-            ThinkHandler,
-            WebsearchHandler,
-        )
-
-        _gated(WebsearchHandler)
-        _gated(ThinkHandler)
-        _gated(ResearchHandler)
-
-        # Semantic Scholar — paper search via the S2 Graph API.
-        # API key is optional (just raises the rate limit), so this
-        # always registers when httpx is available.
-        from precis.handlers.semanticscholar import SemanticScholarHandler
-
-        _gated(SemanticScholarHandler)
-
-        # ORCID — durable author-identity node. Resolves an
-        # iD via the ORCID Public API, stores a refreshable link hub,
-        # links works already held, and reports the missing ones (fetching
-        # is LLM-gated via args={'enqueue': N}). The handler raises
-        # InitError when the client-credentials env vars (ORCID_CLIENT_ID /
-        # ORCID_CLIENT_SECRET) are missing, so the kind degrades to
-        # disabled rather than blocking boot.
-        from precis.handlers.orcid import OrcidHandler
-
-        _gated(OrcidHandler)
-
-        # Wikipedia — on-demand article fetch via the MediaWiki API.
-        # No API key; httpx is the only requirement (declared in the
-        # handler), so this always registers when httpx is available.
-        from precis.handlers.wikipedia import WikipediaHandler
-
-        _gated(WikipediaHandler)
-
-        # Chem — name/CAS/abbreviation → SMILES + InChIKey (PubChem,
-        # OPSIN, CIR over safe_get; rdkit canonicalises when present).
-        from precis.handlers.chem import ChemHandler
-
-        _gated(ChemHandler)
-
-        # News — RSS/Atom article fetch. Like web/wikipedia, httpx +
-        # trafilatura are the only requirements (declared on the
-        # handler); always registers when those are available. The
-        # news_poll worker feeds it from the news_sources registry.
-        from precis.handlers.news import NewsHandler
-
-        _gated(NewsHandler)
-
-        # Patent — EPO OPS. The EPO credentials are the one real gate
-        # (``requires_secret``, resolved through the vault); the raw-root
-        # cache dir is incidental and now defaults (factory-console slice
-        # 5), so patent no longer declares ``requires_env``. The
-        # ``epo_ops`` import is deferred inside the handler's
-        # ``__init__`` so a missing optional dep doesn't take down
-        # other handlers' boot path.
-        #
-        # Banner honesty (#40): the env-var gate alone wasn't enough —
-        # if the operator set the EPO env trio but the venv lacked the
-        # EPO client (a ``[patent]`` extra until the 2026-08-16
-        # promotion; core since), the cold-start banner said
-        # "available" and the first call crashed with the lazy
-        # ``import epo_ops`` failure. Probe for the package here so
-        # the kind appears as deferred with an actionable reason
-        # instead of pretending to work. We don't import — just
-        # check for spec presence — to keep boot fast.
-        import importlib.util
-
-        if importlib.util.find_spec("epo_ops") is None:
-            from precis.kind_gate import Loadability
-
-            hub.loadabilities["patent"] = Loadability(
-                kind="patent",
-                loaded=False,
-                reason=(
-                    "missing python-epo-ops-client (core dep — broken "
-                    "venv?); reinstall with "
-                    "`pip install --force-reinstall precis-mcp`"
-                ),
-            )
-        else:
-            from precis.handlers.patent import PatentHandler
-
-            _gated(PatentHandler)
-
-        # EDGAR — SEC filings. Both former gates (a descriptive User-Agent
-        # and a raw-cache dir) are incidental and now default (factory-
-        # console slice 5), so edgar declares no ``requires_env`` and is
-        # available everywhere. The SEC APIs need no credentials and the
-        # HTTP dep (``httpx``) is already a top-level dep, so no package
-        # probe is needed either.
-        from precis.handlers.edgar import EdgarHandler
-
-        _gated(EdgarHandler)
     else:
-        # No store: the whole store-backed section above is skipped.
-        # Record a deferred verdict for every kind it would have
-        # constructed so the dispatcher answers ``Unsupported (store
-        # required)`` — naming the real missing precondition — instead
-        # of ``NotFound: unknown kind``, which sent agents to
-        # precis-get-help for kinds that exist (gr779330). Same
-        # deferred-verdict pattern as the file kinds' ``missing
-        # PRECIS_ROOT`` branch above; no handler module is imported,
-        # keeping the stateless boot lean.
         from precis.kind_gate import Loadability, gate
         from precis.protocol import KindSpec
 
@@ -1838,7 +1270,7 @@ def boot(
         # construction gave: "not on the new layout yet" would be wrong. A
         # legacy kind skipped earlier (a missing root) still gets the layout
         # reason, since configuring the root would not serve it.
-        for kind in (*_STORE_DEFERRED_KINDS, "python", "handle", "provenance"):
+        for kind in (*_STORE_DEFERRED_KINDS, "handle"):
             if kind in hub.layout_admitted and kind in hub.loadabilities:
                 continue
             handler = hub.handler_for(kind)

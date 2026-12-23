@@ -7,6 +7,7 @@ import pytest
 from precis.dispatch import Hub
 from precis.handlers.skill import SkillHandler
 from precis.mcpd.verbcall import render_verb
+from tests._temporary_skills import skill_plugin as skill_plugin
 
 
 @pytest.fixture
@@ -54,14 +55,42 @@ def test_served_alias_registry_is_sound(skill: SkillHandler) -> None:
 # ── subdirectory discovery + include expansion ───────────────────────
 
 
-def test_personas_subdir_is_discoverable() -> None:
-    """Persona files under ``data/skills/personas/`` are findable.
+@pytest.fixture
+def reviewers(skill_plugin) -> None:
+    """Discover a nested provider and expand its shared sections."""
+    shared = """---
+flavor: reference
+---
+# Reviewer instructions
 
-    The recursive walk in ``_load_skills_map`` means subdirectory
-    organisation (personas/, refs/, runbooks/, …) is transparent to
-    callers; every ``*.md`` whose stem matches the slug regex is
-    reachable via ``_load_skill`` regardless of its directory.
-    """
+## Picky reviewer stance
+
+Quote verbatim. Give no benefit of the doubt.
+
+## Output findings table format
+
+Write one finding per row.
+
+## Include syntax
+
+```text
+{{include doc:precis-common-reviewer#picky-reviewer-stance}}
+{{include doc:precis-common-reviewer#output-findings-table-format}}
+```
+"""
+    stanza = "\n\n{{include doc:precis-common-reviewer#picky-reviewer-stance}}\n"
+    skill_plugin(
+        {
+            "precis-common-reviewer.md": shared,
+            "personas/precis-adversarial-reviewer.md": "# Adversarial reviewer"
+            + stanza,
+            "personas/precis-citation-reviewer.md": "# Citation discipline" + stanza,
+        }
+    )
+
+
+@pytest.mark.usefixtures("reviewers")
+def test_personas_subdir_is_discoverable() -> None:
     from precis.handlers.skill import _list_skills
 
     slugs = _list_skills()
@@ -69,14 +98,8 @@ def test_personas_subdir_is_discoverable() -> None:
     assert "precis-citation-reviewer" in slugs
 
 
+@pytest.mark.usefixtures("reviewers")
 def test_load_skill_expands_includes(skill: SkillHandler) -> None:
-    """``_load_skill`` resolves ``{{include doc:…}}`` directives.
-
-    The adversarial-reviewer persona pulls 6 sections from
-    ``precis-common-reviewer.md`` via include directives. The body
-    returned by ``_load_skill`` must have those expanded inline —
-    no HTML-comment markers, no raw directive tokens.
-    """
     from precis.handlers.skill import _load_skill
 
     body = _load_skill("precis-adversarial-reviewer")
@@ -91,18 +114,8 @@ def test_load_skill_expands_includes(skill: SkillHandler) -> None:
     assert "Quote verbatim" in body
 
 
+@pytest.mark.usefixtures("reviewers")
 def test_common_reviewer_fenced_example_not_expanded(skill: SkillHandler) -> None:
-    """Regression for gr311346.
-
-    ``precis-common-reviewer.md`` teaches personas the ``{{include}}``
-    syntax inside a fenced code example — and that example happens to
-    be a syntactically valid, self-referential directive (it names
-    sections of ``precis-common-reviewer`` itself). Fence-unaware
-    expansion spliced the resolved sections mid-fence, duplicating
-    "Picky reviewer stance" / "Output findings table format" and
-    leaving a dangling ``` fence. The fenced example must survive
-    verbatim and each section must render exactly once.
-    """
     from precis.handlers.skill import _load_skill
 
     body = _load_skill("precis-common-reviewer")
@@ -115,6 +128,7 @@ def test_common_reviewer_fenced_example_not_expanded(skill: SkillHandler) -> Non
     assert body.count("```") % 2 == 0
 
 
+@pytest.mark.usefixtures("reviewers")
 def test_get_skill_returns_expanded_body(skill: SkillHandler) -> None:
     """`get(kind='skill', id='precis-adversarial-reviewer')` returns
     expanded content — agents fetching via MCP see resolved includes,
@@ -124,18 +138,8 @@ def test_get_skill_returns_expanded_body(skill: SkillHandler) -> None:
     assert "Picky reviewer stance" in out.body
 
 
+@pytest.mark.usefixtures("reviewers")
 def test_personas_are_searchable_by_unique_term(skill: SkillHandler) -> None:
-    """End-to-end: personas under ``data/skills/personas/`` show up
-    in ``search(kind='skill', q=…)`` when the query matches text
-    unique to that persona.
-
-    Without an embedder wired (the fixture builds SkillHandler with a
-    bare Hub), search falls through to the substring/lexical path of
-    FileCorpusIndex. The persona's body must therefore be in the
-    files dict — proving that the recursive walk picked it up AND
-    that include expansion produced content (the included sections
-    are part of what makes these queries hit).
-    """
     out = skill.search(q="adversarial")
     assert "precis-adversarial-reviewer" in out.body, (
         "adversarial-reviewer persona under personas/ should be "
@@ -149,6 +153,7 @@ def test_personas_are_searchable_by_unique_term(skill: SkillHandler) -> None:
     )
 
 
+@pytest.mark.usefixtures("reviewers")
 def test_personas_search_finds_included_content(skill: SkillHandler) -> None:
     """A query matching text from ``precis-common-reviewer``'s shared
     blocks (which personas pull in via ``{{include}}``) must hit the
@@ -293,39 +298,6 @@ def test_precis_help_listed_in_index(skill: SkillHandler) -> None:
     assert "active kinds" in out.body
 
 
-# ── precis-overview kinds table stays honest ──────────────────────────
-
-
-def test_overview_kinds_table_names_env_gates() -> None:
-    """Every file-backed kind row in the precis-overview kinds table
-    must name the env var that gates it, so a reader is never
-    surprised by ``[error:NotFound] unknown kind: markdown`` after
-    copying an example. (Review 2026-05: MAJOR-C — kind='markdown'
-    advertised as active but unknown to registry.)"""
-    from importlib import resources
-
-    text = (
-        resources.files("precis.data.skills")
-        .joinpath("precis-overview.md")
-        .read_text(encoding="utf-8")
-    )
-    # Every shipped file-backed kind row names its env-var gate.
-    # ``markdown`` / ``plaintext`` / ``tex`` all share ``PRECIS_ROOT``
-    # after the May 2026 consolidation; ``python`` keeps its own var.
-    for kind, env in (
-        ("markdown", "PRECIS_ROOT"),
-        ("plaintext", "PRECIS_ROOT"),
-        ("tex", "PRECIS_ROOT"),
-        ("python", "PRECIS_PYTHON_ROOTS"),
-    ):
-        # Look for a line containing both the kind name and the env var.
-        found = any(f"`{kind}`" in line and env in line for line in text.splitlines())
-        assert found, (
-            f"precis-overview kinds table must name {env} on the "
-            f"{kind!r} row so readers know when the kind is active"
-        )
-
-
 # ── seven-verb-surface regression test ─────────────────────────────
 
 
@@ -459,75 +431,22 @@ def test_skills_use_seven_verb_surface() -> None:
 # ── precis-overview drift detection ───────────────────────────────────
 
 
-def test_precis_overview_kind_table_covers_live_registry(hub: Hub) -> None:
-    """Every live ``hub.kinds`` entry must appear in ``precis-overview``.
-
-    ``precis-overview`` is the tier-1 discovery skill — if a kind is
-    active in the registry but not documented here, a caller reading
-    the canonical discovery doc learns a wrong set of kinds and
-    concludes a working feature doesn't exist. This happened with the
-    ``patent`` kind (MCP critic MAJOR-C, 2026-05-02).
-
-    The test asserts the *markdown file* on disk mentions every live
-    kind by its inline-code slug (``\u0060kind\u0060``).  Hand-maintained
-    table is fine — what matters is drift detection.
-
-    Takes the ``hub`` fixture (Postgres-backed, the same one
-    handler tests use) so every store-gated kind shows up — calling
-    bare ``boot()`` would register only ``calc`` and miss the whole
-    refs surface.
-    """
-    from precis.handlers.skill import _load_skill
-
-    text = _load_skill("precis-overview")
-    assert text is not None, "precis-overview.md missing from package data"
-    missing = [k for k in sorted(hub.kinds) if f"`{k}`" not in text]
-    assert not missing, (
-        "precis-overview drifts from live registry — "
-        f"missing kinds: {missing}. "
-        "Add a row to the refs/tools/discovery table for each, "
-        "or mark explicitly as env-gated in the Needs column."
-    )
-
-
-def test_precis_overview_ref_kinds_table_matches_registry(hub: Hub) -> None:
-    """The "ref kinds" table specifically must list every kind that
-    supports the full get/search/tag/link surface.
-
-    The looser sibling test above passes when a kind is mentioned
-    anywhere in the markdown, which let ``finding``/``job``/
-    ``provenance``/``tag`` drop out of the canonical table even though
-    they were referenced elsewhere — broad-pass usability finding #8.
-
-    This test extracts the rows under the "## The ref kinds" heading
-    and asserts every full-verb-surface kind in ``hub.kinds`` is
-    listed as a row by its inline-code slug in the first column.
-    """
+def test_overview_matches_the_shipped_kind_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import re
 
     from precis.handlers.skill import _load_skill
+    from precis.mcpd import kinds
 
+    monkeypatch.setattr(kinds, "plugin_kinds", lambda: {})
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory,todo,alert,seal")
     text = _load_skill("precis-overview")
-    assert text is not None, "precis-overview.md missing from package data"
-
-    m = re.search(
-        r"^## The ref kinds[^\n]*\n(.*?)(?=\n## |\Z)",
-        text,
-        re.MULTILINE | re.DOTALL,
-    )
-    assert m, "precis-overview missing the 'ref kinds' table heading"
-    table_block = m.group(1)
-    listed = set(re.findall(r"^\|\s*`([^`]+)`\s*\|", table_block, re.MULTILINE))
-
-    full_surface = (
-        hub.kinds_supporting("get")
-        & hub.kinds_supporting("search")
-        & hub.kinds_supporting("tag")
-        & hub.kinds_supporting("link")
-    )
-    missing = sorted(full_surface - listed)
-    assert not missing, (
-        "precis-overview 'ref kinds' table drifts from registry — "
-        f"missing rows for: {missing}. Add a row each, or change the "
-        "table's stated contract."
-    )
+    assert text
+    table = text.split("## Where does my work live?", 1)[1].split("\n## ", 1)[0]
+    listed = re.findall(r"^\| ([a-z_]+) \|", table, re.MULTILINE)
+    assert len(listed) == len(set(listed))
+    assert set(listed) == set(kinds.all_kinds())
+    for name in ("memory", "todo", "seal", "alert", "job"):
+        assert f"| {name} |" in table
+    assert "[[precis-kinds-disabled-help]]" in table

@@ -64,38 +64,9 @@ DEFAULT_DRAIN_FILE = "/opt/precis/worker.drain"
 DRAIN_TTL_S = 3600.0
 
 
-#: Rescue-critical ref-passes: the passes other recovery depends on
-#: (``sweeper`` terminalizes orphaned claims, ``nursery`` raises the health
-#: alerts, ``quest_loop_reconcile`` re-mints swept quest loops). Keyed by
-#: service name. ``workers/conditions.py``'s rescue-gap probe watches the
-#: same set from the outside.
-RESCUE_SERVICES: tuple[str, ...] = ("sweeper", "nursery", "quest_loop_reconcile")
-
-#: Passes :func:`run_loop` ages to the front on the same budget as
-#: :data:`RESCUE_SERVICES`, without joining the rescue-gap alert set: the
-#: coordinator executor, which claims a parked ``quest_tick`` (5-min
-#: ``at_time`` heartbeat) once it is back at ``STATUS:queued`` (gr493226).
-#: The wake pass that re-queues it (``wake_runner``) was interleaved here
-#: too (gr507636) but still waited out a ~10 min job batch, so it now runs
-#: on its own thread (``wake_runner.start_wake_thread``, gr626353) and is
-#: not in this tuple.
-#: ``chunk_keywords`` (gr549751): same starvation shape — a steady drain
-#: whose 1.6M-chunk backlog sank to ~3-7 runs/h under the serial
-#: rotation. Safe to interleave only because the pass now bounds itself
-#: (~60 s wall cap) and its single-runner advisory lock makes a peer
-#: host's overdue trigger a graceful no-op.
-#: ``minter`` (gr622922): the ``dispatch`` pass that mints the factory's
-#: control ticks (release_poll, factory_rescue_tick, ci_watch,
-#: gripe_validate) sits at PLANNER band 10, behind the in-line JOB lane, so
-#: it waited out 8-10 min embed_batch / derived_drain jobs and the whole
-#: background tail (24 min to mint). Bounded by ``run_dispatch_pass``'s
-#: own limit; not a rescue pass, so it stays out of the rescue-gap set.
-INTERLEAVED_SERVICES: tuple[str, ...] = (
-    *RESCUE_SERVICES,
-    "job_coordinator",
-    "chunk_keywords",
-    "minter",
-)
+#: Run overdue sweep and coordinator passes between long job batches.
+#: The wake runner already has a separate thread in daemon mode.
+INTERLEAVED_SERVICES: tuple[str, ...] = ("sweeper", "job_coordinator")
 
 #: Env var overriding :data:`DEFAULT_RESCUE_BUDGET_S`; ``0`` turns the
 #: rescue interleave off (rescue passes run only in their rotation slot).
@@ -390,19 +361,10 @@ def _service_name(ref_pass: RefPass) -> str | None:
 
 
 def _emit_handler(service: str | None, fallback: str) -> str:
-    """The ``payload.handler`` name a ref-pass's liveness rows land under.
+    """Use a service's declared log name even when its pass raised.
 
-    The success row carries ``result.handler`` — the pass's self-reported
-    log identity (``ServiceSpec.log_handler``: ``fetch`` logs as
-    ``fetch_oa``, ``chase`` as ``finding_chase``). The failure paths have
-    no result to read, so they resolve the same identity from the
-    registry here. Minting the service token instead (the pre-gr506756
-    behaviour) wrote *failure-only* rows under a name no success ever
-    used — when the fetch pass's deadline crashes stopped, ``fetch`` went
-    silent and pass-dead fired on a live pass; it also made the crashes
-    invisible to the ``/factory`` console, which reads by ``log_name``.
-    Services outside the static registry (``axis:*`` closures, ad-hoc
-    ``--only`` passes) emit under their service name — ``fallback``.
+    Failure rows have no result to read. A pass outside the registry
+    uses its ordinary service name.
     """
     if service is not None:
         # Lazy import: workers.registry pulls in utils.llm.router at

@@ -1,26 +1,4 @@
-"""Dev-tool pins come solely from uv.lock; image builds stamp combined inputs and fail on skew.
-
-Step A (gr8888951, gr8888520):
-- ``docker/Dockerfile`` never spells a dev-tool version (``pytest==``,
-  ``ruff==``, ``mypy==``, ``shellcheck-py==``, or any other
-  ``[dependency-groups] dev`` package); both ``dev-venv`` and ``code-task``
-  read their versions from ``uv.lock``.
-- ``dev-system`` installs the gate CLI tools (``tmux``, ``openssh-client``,
-  ``openssh-server`` binary only with no host keys or enabled service,
-  ``sudo``/``visudo``, ``lsof``), builds pinned upstream ``git >= 2.43.0``
-  (``git-build`` stage), and installs pinned upstream ``ripgrep`` (``>= 15.0.0``
-  static musl archive, sha256-verified) without adding them to ``system-base``
-  or ``runtime``.
-- ``docker/Dockerfile``'s ``dev`` stage carries both ``precis.uv_lock_sha256``
-  (kept for existing readers) and ``precis.dev_inputs_sha256`` (combined hash
-  of ``uv.lock`` and ``docker/Dockerfile`` via ``scripts/lib/dev-image-hash.sh``).
-- The image build runs the installed-versions check as its own last ``RUN``
-  step (``scripts/lib/check-dev-tool-versions.py`` in ``dev``, bind-mounted
-  ``uv.lock`` check in ``code-task``), failing the build if any tool differs
-  from ``uv.lock``, if ``git --version < 2.43.0``, if ``rg --version`` differs
-  from the pinned ripgrep version, if ``sshd -V`` is missing or unreadable, or
-  if any ``/etc/ssh/ssh_host_*`` key was baked in.
-"""
+"""Pin the tools used to build and test the Memory + Factory host."""
 
 from __future__ import annotations
 
@@ -40,20 +18,16 @@ from packaging.utils import canonicalize_name
 REPO = Path(__file__).resolve().parents[1]
 DOCKERFILE = REPO / "docker" / "Dockerfile"
 PYPROJECT = REPO / "pyproject.toml"
-CODE_TASK_PLAYBOOK = REPO / "deploy" / "playbooks" / "34-code-task-image.yml"
 DEV_IMAGE_HASH = REPO / "scripts" / "lib" / "dev-image-hash.sh"
 CHECK_TOOL_VERSIONS = REPO / "scripts" / "lib" / "check-dev-tool-versions.py"
 
 DEV_TOOLS: tuple[str, ...] = ("pytest", "ruff", "mypy", "shellcheck-py")
-CODE_TASK_TOOLS: tuple[str, ...] = ("pytest", "ruff", "mypy")
 MIN_GIT_VERSION: tuple[int, int, int] = (2, 43, 0)
 MIN_RG_VERSION: tuple[int, int, int] = (15, 0, 0)
 PINNED_RG_VERSION: tuple[int, int, int] = (15, 2, 0)
 DEV_SYSTEM_PACKAGES: tuple[str, ...] = (
     "tmux",
     "openssh-client",
-    "openssh-server",
-    "sudo",
     "lsof",
 )
 
@@ -143,106 +117,32 @@ def test_no_dev_tool_version_spelled_in_dockerfile() -> None:
 
 
 def test_dockerfile_stages_source_dev_tools_from_uv_lock() -> None:
-    """Both dev-venv and code-task derive their dev tools from uv.lock, and
-    the code-task Ansible playbook ships uv.lock in the build context."""
-    text = DOCKERFILE.read_text(encoding="utf-8")
-    assert "uv sync --frozen --no-install-project --inexact --only-group dev" in text
-    assert "--mount=type=bind,source=uv.lock,target=/tmp/uv.lock" in text
-
-    playbook = CODE_TASK_PLAYBOOK.read_text(encoding="utf-8")
-    assert "uv.lock" in playbook
-
-
-def test_code_task_playbook_staleness_hash_tracks_dev_tool_pins(
-    tmp_path: Path,
-) -> None:
-    """34-code-task-image.yml hashes Dockerfile + locked ruff/mypy/pytest pins
-    using stdlib Python (no 3.11-only tomllib requirement for macOS /usr/bin/python3)."""
-    import yaml
-
-    docs = yaml.safe_load(CODE_TASK_PLAYBOOK.read_text(encoding="utf-8"))
-    tasks = docs[0]["tasks"]
-    hash_task = next(t for t in tasks if "staleness key" in t["name"])
-    raw_cmd = hash_task["ansible.builtin.shell"]["cmd"]
-
-    root = tmp_path / "repo"
-    (root / "deploy" / "playbooks").mkdir(parents=True)
-    (root / "docker").mkdir()
-    (root / "docker" / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
-    lock_v1 = (
-        '[[package]]\nname = "ruff"\nversion = "0.17.3"\n\n'
-        '[[package]]\nname = "mypy"\nversion = "2.3.0"\n\n'
-        '[[package]]\nname = "pytest"\nversion = "9.1.1"\n'
-    )
-    (root / "uv.lock").write_text(lock_v1, encoding="utf-8")
-    cmd = raw_cmd.replace("{{ playbook_dir }}", str(root / "deploy" / "playbooks"))
-    cmd = cmd.replace("python3 -c", f"{sys.executable} -c", 1)
-
-    h1 = subprocess.check_output(
-        ["bash", "-c", cmd], text=True, encoding="utf-8", timeout=30
-    ).strip()
-    assert len(h1) == 64
-
-    (root / "uv.lock").write_text(lock_v1.replace("0.17.3", "0.18.0"), encoding="utf-8")
-    h2 = subprocess.check_output(
-        ["bash", "-c", cmd], text=True, encoding="utf-8", timeout=30
-    ).strip()
-    assert len(h2) == 64
-    assert h1 != h2
+    code = "\n".join(line for _, line in _dockerfile_code_lines())
+    assert 'ARG PRECIS_DEPS_EXTRAS="--group dev"' in code
+    assert "uv sync --frozen --no-install-project ${PRECIS_DEPS_EXTRAS}" in code
+    assert "COPY pyproject.toml uv.lock" in code
+    assert "AUTOCATPATH_REV" not in code
+    assert "type=secret" not in code
+    assert "bake-models" not in code
+    assert "--all-extras" not in code
 
 
-def test_dev_system_installs_gate_cli_tools_and_omits_them_from_runtime() -> None:
-    """Stage dev-system installs the apt CLI tools the release gate tests need
-    (tmux, openssh-client, openssh-server binary only, sudo/visudo, lsof)
-    while system-base and runtime stay minimal, and openssh-server leaves no
-    baked host keys or enabled service."""
+def test_gate_tools_stay_in_the_dev_image() -> None:
     stages = _dockerfile_stages()
-    dev_sys = "\n".join(stages["dev-system"])
-    for pkg in DEV_SYSTEM_PACKAGES:
-        assert re.search(
-            rf"(?<![A-Za-z0-9_.-]){re.escape(pkg)}(?![A-Za-z0-9_.-])", dev_sys
-        ), f"dev-system must install {pkg}"
-
-    # openssh-server cleanup MUST happen in the same RUN layer as apt-get install
-    # so postinst-generated host keys never land in an intermediate layer, no
-    # service is enabled/started, and /run/sshd exists for the loopback fixture.
-    sshd_runs = [
+    dev = "\n".join(stages["dev-system"])
+    runtime = "\n".join(
         inst
-        for inst in stages["dev-system"]
-        if inst.startswith("RUN ") and "openssh-server" in inst
-    ]
-    assert len(sshd_runs) == 1
-    sshd_run = sshd_runs[0]
-    assert "rm -f /etc/ssh/ssh_host_*" in sshd_run
-    assert "update-rc.d -f ssh remove" in sshd_run
-    assert "/etc/rc*.d/*ssh" in sshd_run
-    assert "/etc/systemd/system/sshd.service" in sshd_run
-    assert "install -d -m 0755 -o root -g root /run/sshd" in sshd_run
-    assert "test -x /usr/sbin/sshd" in sshd_run
-    assert 'for k in /etc/ssh/ssh_host_*; do [ ! -e "$k" ]' in sshd_run
-
-    # No stage starts sshd as a service or entrypoint.
-    full_text = DOCKERFILE.read_text(encoding="utf-8")
-    assert "service ssh start" not in full_text
-    assert "/etc/init.d/ssh start" not in full_text
-    assert not re.search(r"^(ENTRYPOINT|CMD)\b.*sshd", full_text, re.M)
-
-    non_dev_stages = [
-        "system-base",
-        "runtime",
-        "serve",
-        "worker",
-        "ingest",
-        "embedder",
-        "code-task",
-        "agent",
-    ]
-    non_dev = "\n".join(inst for name in non_dev_stages for inst in stages[name])
-    for pkg in DEV_SYSTEM_PACKAGES:
-        assert not re.search(
-            rf"(?<![A-Za-z0-9_.-]){re.escape(pkg)}(?![A-Za-z0-9_.-])",
-            non_dev,
-        ), f"non-dev stages must not install dev-only package {pkg}"
+        for name in ("system-base", "service", "host", "serve", "worker")
+        for inst in stages[name]
+    )
+    for tool in DEV_SYSTEM_PACKAGES:
+        assert tool in dev.split()
+        assert tool not in runtime.split()
+    assert "openssh-server" not in dev
+    for target in ("serve", "worker", "embedder"):
+        assert "USER precis" in stages[target]
+    assert "PRECIS_AUTO_MIGRATE=0" in "\n".join(stages["service"])
+    assert 'ENV PRECIS_WORKER_SERVICES=""' in stages["worker"]
 
 
 def test_dev_system_installs_pinned_git_above_floor_and_omits_bookworm_apt_git() -> (
@@ -283,7 +183,7 @@ def test_dev_system_installs_pinned_git_above_floor_and_omits_bookworm_apt_git()
                 f"dev-system must not install Debian bookworm apt git: {inst}"
             )
 
-    base_and_runtime = "\n".join(stages["system-base"] + stages["runtime"])
+    base_and_runtime = "\n".join(stages["system-base"] + stages["host"])
     assert "COPY --from=git-build" not in base_and_runtime
 
 
@@ -335,13 +235,11 @@ def test_dev_system_installs_pinned_ripgrep_above_floor_and_omits_bookworm_apt_r
 
     non_dev_stages = [
         "system-base",
-        "runtime",
+        "service",
+        "host",
         "serve",
         "worker",
-        "ingest",
         "embedder",
-        "code-task",
-        "agent",
     ]
     non_dev = "\n".join(inst for name in non_dev_stages for inst in stages[name])
     assert "BurntSushi/ripgrep" not in non_dev
@@ -427,8 +325,6 @@ def test_dev_image_inputs_hash_tracks_uv_lock_and_dockerfile(tmp_path: Path) -> 
 
 
 def test_dockerfile_runs_installed_versions_check_as_last_run_step() -> None:
-    """Both dev and code-task stages run the installed-versions check as their
-    final RUN instruction so a mismatched tool fails the image build."""
     stages = _dockerfile_stages()
 
     dev_runs = [i for i in stages["dev"] if i.startswith("RUN ")]
@@ -440,18 +336,6 @@ def test_dockerfile_runs_installed_versions_check_as_last_run_step() -> None:
     assert "--git-version=" in last_dev
     assert "rg --version" in last_dev
     assert "--rg-version=" in last_dev
-    assert "sshd" in last_dev
-    assert "-V 2>&1" in last_dev
-    assert "--sshd-version=" in last_dev
-    assert "/etc/ssh/ssh_host_*" in last_dev
-
-    ct_runs = [i for i in stages["code-task"] if i.startswith("RUN ")]
-    assert ct_runs
-    last_ct = ct_runs[-1]
-    assert "--mount=type=bind,source=uv.lock,target=/tmp/uv.lock" in last_ct
-    for tool in CODE_TASK_TOOLS:
-        assert f'"{tool}"' in last_ct
-    assert "importlib.metadata" in last_ct
 
 
 def _write_fake_site(site: Path, versions: dict[str, str]) -> None:
@@ -530,9 +414,7 @@ def test_check_dev_tool_versions_passes_and_fails_cleanly(tmp_path: Path) -> Non
     }
     env.pop("DEV_TOOL_GIT_VERSION", None)
     env.pop("DEV_TOOL_RG_VERSION", None)
-    env.pop("DEV_TOOL_SSHD_VERSION", None)
     sample_rg = "ripgrep 15.2.0 (rev deadbeef)\n\nfeatures:+pcre2\n"
-    sample_sshd = "OpenSSH_9.2p1 Debian-2+deb12u3, OpenSSL 3.0.15 3 Sep 2024"
 
     p_path = subprocess.run(
         [
@@ -540,7 +422,6 @@ def test_check_dev_tool_versions_passes_and_fails_cleanly(tmp_path: Path) -> Non
             str(CHECK_TOOL_VERSIONS),
             "--git-version=git version 2.47.3",
             f"--rg-version={sample_rg}",
-            f"--sshd-version={sample_sshd}",
             str(lock_file),
         ],
         env=env,
@@ -554,7 +435,6 @@ def test_check_dev_tool_versions_passes_and_fails_cleanly(tmp_path: Path) -> Non
     assert "shellcheck-py 0.11.0.1" in p_path.stdout
     assert "git 2.47.3" in p_path.stdout
     assert "rg 15.2.0" in p_path.stdout
-    assert "sshd OpenSSH_9.2p1" in p_path.stdout
 
     p_stdin = subprocess.run(
         [
@@ -562,7 +442,6 @@ def test_check_dev_tool_versions_passes_and_fails_cleanly(tmp_path: Path) -> Non
             str(CHECK_TOOL_VERSIONS),
             "--git-version=git version 2.47.3",
             f"--rg-version={sample_rg}",
-            f"--sshd-version={sample_sshd}",
             "-",
         ],
         env=env,
@@ -574,14 +453,12 @@ def test_check_dev_tool_versions_passes_and_fails_cleanly(tmp_path: Path) -> Non
     )
     assert p_stdin.returncode == 0, p_stdin.stderr
 
-    # Env var fallback works when --git-version, --rg-version, and --sshd-version are omitted.
     p_env = subprocess.run(
         [sys.executable, str(CHECK_TOOL_VERSIONS), "-"],
         env={
             **env,
             "DEV_TOOL_GIT_VERSION": "git version 2.47.3",
             "DEV_TOOL_RG_VERSION": sample_rg,
-            "DEV_TOOL_SSHD_VERSION": sample_sshd,
         },
         input=lock,
         capture_output=True,
@@ -592,7 +469,6 @@ def test_check_dev_tool_versions_passes_and_fails_cleanly(tmp_path: Path) -> Non
     assert p_env.returncode == 0, p_env.stderr
     assert "git 2.47.3" in p_env.stdout
     assert "rg 15.2.0" in p_env.stdout
-    assert "sshd OpenSSH_9.2p1" in p_env.stdout
 
     # CLI exits 1 on version mismatch (ruff and shellcheck-py).
     skewed_lock = lock.replace("0.17.3", "0.0.1").replace("0.11.0.1", "0.10.0.1")
@@ -602,7 +478,6 @@ def test_check_dev_tool_versions_passes_and_fails_cleanly(tmp_path: Path) -> Non
             str(CHECK_TOOL_VERSIONS),
             "--git-version=git version 2.47.3",
             f"--rg-version={sample_rg}",
-            f"--sshd-version={sample_sshd}",
             "-",
         ],
         env=env,
@@ -623,7 +498,6 @@ def test_check_dev_tool_versions_passes_and_fails_cleanly(tmp_path: Path) -> Non
             str(CHECK_TOOL_VERSIONS),
             "--git-version=git version 2.39.5",
             f"--rg-version={sample_rg}",
-            f"--sshd-version={sample_sshd}",
             "-",
         ],
         env=env,
@@ -643,7 +517,6 @@ def test_check_dev_tool_versions_passes_and_fails_cleanly(tmp_path: Path) -> Non
             str(CHECK_TOOL_VERSIONS),
             "--git-version=git version 2.47.3",
             "--rg-version=ripgrep 13.0.0\n-SIMD -AVX (compiled)\n",
-            f"--sshd-version={sample_sshd}",
             "-",
         ],
         env=env,
@@ -656,13 +529,11 @@ def test_check_dev_tool_versions_passes_and_fails_cleanly(tmp_path: Path) -> Non
     assert p_old_rg.returncode == 1
     assert "rg: installed 13.0.0 != pinned 15.2.0" in p_old_rg.stderr
 
-    # CLI exits 1 when git, rg, or sshd version is missing or unreadable (never skips check).
     p_missing_git = subprocess.run(
         [
             sys.executable,
             str(CHECK_TOOL_VERSIONS),
             f"--rg-version={sample_rg}",
-            f"--sshd-version={sample_sshd}",
             "-",
         ],
         env=env,
@@ -683,7 +554,6 @@ def test_check_dev_tool_versions_passes_and_fails_cleanly(tmp_path: Path) -> Non
             sys.executable,
             str(CHECK_TOOL_VERSIONS),
             "--git-version=git version 2.47.3",
-            f"--sshd-version={sample_sshd}",
             "-",
         ],
         env=env,
@@ -698,24 +568,6 @@ def test_check_dev_tool_versions_passes_and_fails_cleanly(tmp_path: Path) -> Non
         "rg: not installed or version unreadable (expected 15.2.0)"
         in p_missing_rg.stderr
     )
-
-    p_missing_sshd = subprocess.run(
-        [
-            sys.executable,
-            str(CHECK_TOOL_VERSIONS),
-            "--git-version=git version 2.47.3",
-            f"--rg-version={sample_rg}",
-            "-",
-        ],
-        env=env,
-        input=lock,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
-    assert p_missing_sshd.returncode == 1
-    assert "sshd: not installed or version unreadable" in p_missing_sshd.stderr
 
 
 def test_check_dev_tool_versions_git_floor_parsing_and_bounds() -> None:
@@ -766,43 +618,6 @@ def test_check_dev_tool_versions_git_floor_parsing_and_bounds() -> None:
     assert len(bad_empty) == 1
     assert "git: not installed or version unreadable (minimum 2.43.0)" in bad_empty[0]
     assert ver_empty is None
-
-
-def test_check_dev_tool_versions_sshd_parsing_and_validation() -> None:
-    """scripts/lib/check-dev-tool-versions.py parses standard sshd -V strings
-    and fails cleanly when sshd is missing or unreadable."""
-    mod = _load_check_versions()
-
-    assert (
-        mod.parse_sshd_version(
-            "OpenSSH_9.2p1 Debian-2+deb12u3, OpenSSL 3.0.15 3 Sep 2024\n"
-        )
-        == "OpenSSH_9.2p1"
-    )
-    assert (
-        mod.parse_sshd_version("OpenSSH_10.5p1, LibreSSL 3.3.6\n") == "OpenSSH_10.5p1"
-    )
-    assert mod.parse_sshd_version("OpenSSH_9.2") == "OpenSSH_9.2"
-    assert mod.parse_sshd_version("not sshd output") is None
-    assert mod.parse_sshd_version("") is None
-
-    ok, ver = mod.check_sshd_version(
-        "OpenSSH_9.2p1 Debian-2+deb12u3, OpenSSL 3.0.15 3 Sep 2024\n"
-    )
-    assert ok == []
-    assert ver == "OpenSSH_9.2p1"
-
-    bad_none, ver_none = mod.check_sshd_version(None)
-    assert bad_none == ["sshd: not installed or version unreadable"]
-    assert ver_none is None
-
-    bad_empty, ver_empty = mod.check_sshd_version("")
-    assert bad_empty == ["sshd: not installed or version unreadable"]
-    assert ver_empty is None
-
-    bad_garbage, ver_garbage = mod.check_sshd_version("sshd: command not found")
-    assert bad_garbage == ["sshd: not installed or version unreadable"]
-    assert ver_garbage is None
 
 
 def test_check_dev_tool_versions_rg_pin_parsing_and_validation() -> None:

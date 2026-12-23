@@ -95,3 +95,13 @@ def test_guessed_param_points_at_heading_selector(key: str, nested: bool) -> Non
     assert "BadInput" in out
     assert '"id": "precis-memory-help~<heading>"' in out
     assert '"id": "precis-memory-help/toc"' in out
+
+
+@pytest.mark.parametrize("address", ["wt-demo/demo/toc", "wt-demo/demo~2"])
+def test_heading_hint_replaces_an_existing_selector(address: str) -> None:
+    hub = Hub()
+    SkillHandler(hub=hub)._register_with(hub)
+    runtime = PrecisRuntime(config=PrecisConfig(), hub=hub)
+    out = runtime.dispatch("get", {"kind": "skill", "id": address, "offset": 1})
+    assert '"id": "wt-demo/demo~<heading>"' in out
+    assert '"id": "wt-demo/demo/toc"' in out

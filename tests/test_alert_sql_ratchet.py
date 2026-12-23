@@ -26,20 +26,12 @@ OWNERS = frozenset({"src/precis/alerts.py", "src/precis/handlers/alert.py"})
 
 #: Per-file count of alert-selecting SQL literals outside the owners.
 BASELINE: dict[str, int] = {
-    "src/precis/cli/schema_doc.py": 1,
-    "src/precis/handlers/job.py": 3,
     "src/precis/jobrows/live/planning.py": 1,
     "src/precis/jobrows/live/queue.py": 1,
-    "src/precis/quest/loop.py": 1,
     "src/precis/store/_cache_ops.py": 1,
     "src/precis/store/_mappers.py": 2,
     "src/precis/todorows/data.py": 3,
     "src/precis/todorows/queues.py": 2,
-    "src/precis/workers/doctor_report.py": 1,
-    # The alert_backlog_rot check (age and rule id of open alerts).
-    "src/precis/workers/health_digest.py": 1,
-    "src/precis_web/nav.py": 1,
-    "src/precis_web/routes/alerts.py": 1,
 }
 
 _ALERT_ROWS = re.compile(r"kind\s*=\s*'alert'|\balert_source\b", re.I)

@@ -1,31 +1,4 @@
-"""Ref-mention grammar + resolution — single source for two surfaces.
-
-A memory (or any note-like body) routinely names other refs inline:
-prefixed ``kind:id~chunk`` handles (``memory:6184``, ``paper:acheson26~12``),
-bare paper cite_keys (``futrell25``), bare Discord conv handles
-(``discord/<server>/<channel>/<thread>``), and universal handles —
-bracketed (``[me5]``, ``[label](me5)``, ``[[me5]]``) or written as a
-bare whole word (``me5``). Two features consume the same grammar:
-
-1. **Read-time (web).** ``precis_web.linkify`` turns the handles into
-   hover-preview anchors, and the refs detail page renders a
-   References panel + inline ``[N]`` footnotes.
-2. **Write-time (this module's reason to exist).** When a memory is
-   inserted/edited, we resolve the same handles and materialise real
-   ``links`` rows (``related-to``) so the memory becomes a node in the
-   graph — discoverable from the *target's* side, not just visually at
-   read time.
-
-One rule covers every surface (gr702966): a handle written bare in
-prose IS a mention — the reader autolinks it, the write path links it
-and warns when it names nothing live, and the retire guard counts it.
-
-The regexes and kind allowlist live here so both surfaces share one
-grammar; ``precis_web.linkify`` re-exports them under their old private
-names for back-compat. This module is deliberately dependency-light
-(stdlib + a duck-typed ``store``) so the core handlers can import it
-without dragging in the web stack.
-"""
+"""Extract handles from stored prose and resolve record and chunk IDs."""
 
 from __future__ import annotations
 
@@ -105,13 +78,6 @@ BARE_PAPER_PATTERN = re.compile(
     r"(?![\w-])"
 )
 
-#: A bare LCSC C-number in prose: ``C`` + 3–8 digits, uppercase only —
-#: the catalog's own casing; a lowercase ``c123`` stays prose. The
-#: ``:`` in the lookbehind keeps any ``kind:C…`` prefixed handle out of
-#: the *bare* class — ``part:C…`` is picked up by the prefixed pass in
-#: :func:`extract_part_lcscs`, so either spelling resolves exactly once.
-BARE_PART_PATTERN = re.compile(r"(?<![A-Za-z0-9:])C\d{3,8}(?![A-Za-z0-9])")
-
 #: Real kinds suppressed because they read as noise in prose.
 LOW_SIGNAL_KINDS: frozenset[str] = frozenset({"tag", "link"})
 
@@ -140,7 +106,6 @@ class _LinkifyKinds(Set[str]):
             isinstance(kind, str)
             and kind not in LOW_SIGNAL_KINDS
             and kind not in NO_REFERENCE_KINDS
-            and kind not in handle_registry.STATIC_SERVED
             and handle_registry.is_known_kind(kind)
         )
 
@@ -150,39 +115,6 @@ class _LinkifyKinds(Set[str]):
 
 
 LINKIFY_KINDS: Set[str] = _LinkifyKinds()
-
-#: Kinds whose refs are computational evidence that *sources* a claim
-#: the way a corpus paper does — a cited simulation structure
-#: (``[stNNN]``), calc/math worksheet, or computed reaction pathway.
-#: Consumers: the web provenance state (``routes/drafts.py``), the
-#: "Cited sources" rail (``routes/smartdraft.py``), the latex/docx
-#: export renders, and ``cite_integrity_ok``. Only kinds with a
-#: registered handle code can actually appear as a bracket cite today —
-#: ``structure`` always (code ``st``), ``pathway`` only when its plugin
-#: registers a code; ``calc``/``math`` have none yet and are listed here
-#: for forward parity with the web provenance class.
-COMPUTED_EVIDENCE_KINDS: frozenset[str] = frozenset(
-    {"structure", "calc", "math", "pathway"}
-)
-
-
-# ---------------------------------------------------------------------------
-# Draft inline-reference grammar — the bracket / sigil forms
-# layered on top of the bare ``kind:ref`` mentions above. They live here,
-# the grammar SSOT, so both consumers share one definition: the parser
-# (``precis.utils.draft_markup``) and the highlighter
-# (``precis_web.linkify``). The *superset* a draft chunk may carry is
-# these bracket forms ∪ the bare ``kind:ref`` mentions.
-#
-#   [[<kind:id>]]      authoring link (provenance; renders to nothing)
-#   [text](<target>)   display link — target is ¶handle / §paper~n /
-#                      kind:id / URL; the reader sees ``text``
-#   [¶<handle>]        bare cross-ref to a chunk in this draft — a
-#                      universal handle (¶dc5) or, still, the opaque
-#                      base-58 anchor (resolves through the kept
-#                      chunks.handle column, gr693825)
-#   [§<paper>~<n>]     bare citation to an external corpus chunk
-# ---------------------------------------------------------------------------
 
 #: ``[[address]]`` — authoring link, provenance only.
 AUTHORING_PATTERN = re.compile(r"\[\[(?P<auth>[^\[\]]+)\]\]")
@@ -221,31 +153,6 @@ def strip_page_anchor_links(text: str) -> str:
     return _PAGE_ANCHOR_LINK_RE.sub(_repl, text)
 
 
-#: A bare bracketed reference (no display text): ``[me6184]`` — the
-#: universal form (a handle is a ref to something), or the legacy sigil
-#: forms ``[¶h]`` / ``[§p~n]``. The handle alternative is ``<2-char
-#: code><digits>``; resolution gates it against the registry, so a
-#: non-handle like ``[ab12]`` simply doesn't resolve and stays literal.
-#:
-#: A finding handle may additionally carry an **authorial pin** (Taproot
-#: slice A2, ``precis resolve``'s ``[<pub_id>>…]`` / ``[<pub_id>+…]``
-#: overlay, now reaching the draft grammar): ``[fi42>pa5,pc9]`` (replace
-#: the derived originators) / ``[fi42+pa5]`` (supplement them). The pin
-#: is an ADDITIVE optional group — ``bare`` is captured identically
-#: whether or not a pin follows, so every existing consumer that reads
-#: ``m.group("bare")`` (the autolinker, the web linkifier) is unaffected
-#: and a pin never materialises a different/broken link target; only the
-#: draft exporters read ``m.group("pin")`` to override a hub's cite_keys.
-#: The ``[¶§][^\[\]]+`` alternative is greedy and consumes to the closing
-#: ``]``, so a pin group never applies to a ``¶``/``§`` sigil — correct,
-#: pins are finding-only.
-#:
-#: The optional ``sel`` group admits both selector grammars a ``~`` can
-#: carry on a handle: a table row/cell selector (``[pc10~r2k7]``) and the
-#: ``kind:id`` chunk selector on a record (``[pr592588~124]`` — slide 124
-#: of the deck). Consumers that only read ``bare`` still degrade to the
-#: record; the exporters and linkifier carry ``sel`` through so the
-#: selector renders and the link lands on the chunk (gr593143).
 BARE_BRACKET_REF_PATTERN = re.compile(
     r"\[(?P<bare>[¶§][^\[\]]+|[a-z]{2}\d+)"
     r"(?P<sel>~(?:"
@@ -266,15 +173,6 @@ def parse_pin_suffix(pin: str | None) -> tuple[str | None, list[str]]:
     return pin[0], [h for h in pin[1:].split(",") if h]
 
 
-#: A bare universal handle as a whole word in prose — ``<2-char code>
-#: <digits>`` (``gr553317``, ``dc5824472``, ``me5``). The read-side
-#: counterpart to the bracketed ``[me5]`` form (gripe 553317): authors
-#: write the handle either way and the web reader autolinks both. The
-#: leading guard keeps it out of longer words (``some5``), path/URL
-#: segments (``x/gr12``), ``kind:id`` ids (``x:gr12`` — the prefixed
-#: pattern owns that span anyway), addresses after a selector
-#: (``dc12~gr12`` — ``gr12`` is a valid ``~<sel>`` id) and hyphenated
-#: compounds; the trailing guard keeps a handle-prefix from gluing onto
 #: prose (``gr123-bilayer``, same convention as
 #: :data:`BARE_PAPER_PATTERN`). Resolution is DB-gated downstream, so the
 #: shape stays permissive — an unresolved token renders literal. The code
@@ -282,20 +180,6 @@ def parse_pin_suffix(pin: str | None) -> tuple[str | None, list[str]]:
 BARE_HANDLE_PATTERN = re.compile(
     r"(?<![\w./:~@-])"
     r"(?P<bhandle>[A-Za-z]{2}[0-9]+)"
-    r"(?![\w-])"
-)
-
-#: A bare *citable* handle in prose — a paper / patent / finding record or
-#: chunk code plus **≥4 digits** (``pa57151``, ``pc12345``). The digit floor
-#: keeps short tokens like ``pt111`` (a Pt surface) or ``co2`` literal; the
-#: exporters (``export/latex.py``, ``export/docx.py``) resolve these to real
-#: citations — an author who drops the ``[…]`` around a paper handle still
-#: gets a numbered mark instead of the raw ``pa<id>`` leaking into the PDF
-#: (gr606572). Resolution stays store-gated downstream: a token that doesn't
-#: resolve to a live record falls back to plain text.
-BARE_CITABLE_PATTERN = re.compile(
-    r"(?<![\w./:~@-])"
-    r"(?:pa|pc|pt|pk|fi)[0-9]{4,}"
     r"(?![\w-])"
 )
 
@@ -312,27 +196,6 @@ def bare_handle_tokens(body: str) -> list[str]:
     )
 
 
-#: Bracketed patent *public number* — country code + serial (+ optional
-#: kind code), e.g. ``[US9927397B1]``, ``[EP1234567A1]``, or the app form
-#: ``[US20210012345A1]``. Distinct from the universal handle form
-#: ``[pt34596]`` (2-char code + trailing digits): a public number carries
-#: trailing letters, so it never matches the handle alternation above and
-#: was silently dropped by the autolinker (gripe #48807). Case-insensitive
-#: because memories cite it lower-cased. **Emission is DB-gated** — see
-#: :func:`resolve_patent_pubnum`: a match becomes a link only when it
-#: resolves to a real ``ref_identifiers.id_kind='pub_id'`` patent, so
-#: prose like ``[US Patent 123]`` or an invented ``[US0000]`` stays literal.
-PATENT_PUBNUM_PATTERN = re.compile(r"\[(?P<pub>[A-Za-z]{2}\d{3,}[A-Za-z]?\d{0,2})\]")
-
-#: ``§<slug>~<n>`` citation sugar — equivalent to ``paper:<slug>~<n>``.
-DRAFT_CITE_PATTERN = re.compile(
-    r"§(?P<slug>[A-Za-z][A-Za-z0-9_-]*)"
-    r"(?P<chunk>~(?:p[0-9]+|[0-9]+(?:\.\.[0-9]+)?))?"
-)
-
-#: The three bracket shapes as one alternation (authoring first so it
-#: wins over the display form on ``[[…]]``). ``draft_markup`` parses
-#: against this; ``linkify`` folds it into its combined highlight pass.
 DRAFT_MARKUP_PATTERN = re.compile(
     AUTHORING_PATTERN.pattern
     + "|"
@@ -340,15 +203,6 @@ DRAFT_MARKUP_PATTERN = re.compile(
     + "|"
     + BARE_BRACKET_REF_PATTERN.pattern
 )
-
-
-# ---------------------------------------------------------------------------
-# Extraction
-# ---------------------------------------------------------------------------
-
-#: ``(kind, ident, chunk)`` — ``ident`` is the raw id/slug as written
-#: (``#`` stripped by callers when needed); ``chunk`` is the regex group
-#: including its leading ``~`` (or ``None``).
 Handle = tuple[str, str, "str | None"]
 
 
@@ -391,194 +245,9 @@ def extract_handles(body: str) -> list[Handle]:
     return out
 
 
-def extract_python_qualnames(body: str) -> list[str]:
-    """Every ``python:<dotted.qualname>`` mention in ``body`` —
-    deduplicated, appearance-ordered. Extraction only: whether a qualname
-    mints or resolves an anchor is the caller's call (gr702978)."""
-    if not body:
-        return []
-    seen: set[str] = set()
-    out: list[str] = []
-    for m in PYTHON_QUALNAME_PATTERN.finditer(body):
-        qn = m.group("qn")
-        if qn not in seen:
-            seen.add(qn)
-            out.append(qn)
-    return out
-
-
-def mint_python_mentions(store: Any, text: str, handler: Any) -> None:
-    """Mint the lazy python anchor ref for every qualname mention that
-    resolves in the live python index (gr702978).
-
-    The note/draft autolinker doors call this before
-    :func:`resolve_link_targets` — the resolver itself never mints, so
-    read-side callers (fisheye, backfill) stay pure. ``handler`` is the
-    booted python handler (``hub.handler_for('python')``); ``None`` (kind
-    disabled, or a hub without it) mints nothing — a python mention then
-    stays unlinked, the same graceful no-op as a disabled kind. An
-    unknown qualname never mints: the handler validates it against the
-    code index and returns ``None``. Per-mention failures are logged and
-    skipped — the sync's best-effort contract.
-    """
-    ensure = getattr(store, "ensure_python_ref", None)
-    if ensure is None or handler is None:
-        return
-    for qn in extract_python_qualnames(text):
-        try:
-            anchor = handler.symbol_anchor(qn)
-            if anchor is None:
-                continue
-            ensure(qn, alias=anchor[0], file=anchor[1])
-        except Exception:
-            log.debug("mentions: python anchor mint failed for %r", qn, exc_info=True)
-
-
-def _norm_part_ident(ident: str) -> str | None:
-    """A ``C<number>`` / ``c<number>`` token → its canonical ``C…`` form,
-    or ``None`` when the id isn't C + 3–8 digits."""
-    m = re.fullmatch(r"[Cc](\d{3,8})", ident.strip())
-    return "C" + m.group(1) if m is not None else None
-
-
-def extract_explicit_part_lcscs(body: str) -> list[str]:
-    """Only the prefixed ``part:C…`` spellings, deduplicated — the
-    explicit door whose mentions may also queue the BIG-tier
-    ``datasheet_facts`` read; a bare ``C<number>`` token links + pulls
-    only (the cost policy, gr520243).
-    """
-    if not body:
-        return []
-    seen: set[str] = set()
-    out: list[str] = []
-    for m in REF_PATTERN.finditer(body):
-        if m.group("kind") != "part":
-            continue
-        key = _norm_part_ident(m.group("id"))
-        if key is not None and key not in seen:
-            seen.add(key)
-            out.append(key)
-    return out
-
-
-def extract_part_lcscs(body: str) -> list[str]:
-    """Every LCSC C-number ``body`` names, deduplicated.
-
-    Two spellings share the part grammar: the prefixed ``part:C…``
-    handle (either ``c`` case — the writer explicitly named a part) and
-    the bare uppercase token ``C<number>``. Extraction only — whether a
-    C-number mints or resolves is downstream's call. Prefixed parts also
-    participate in the shared legacy mention grammar.
-    """
-    if not body:
-        return []
-    seen: set[str] = set()
-    out: list[str] = []
-
-    def _push(ident: str) -> None:
-        key = _norm_part_ident(ident)
-        if key is None:
-            return
-        if key not in seen:
-            seen.add(key)
-            out.append(key)
-
-    for m in REF_PATTERN.finditer(body):
-        if m.group("kind") == "part":
-            _push(m.group("id"))
-    for m in BARE_PART_PATTERN.finditer(body):
-        _push(m.group(0))
-    return out
-
-
-def chunk_to_pos(chunk: str | None) -> int | None:
-    """A ``~N`` chunk address → ``N`` (a single chunk ``pos``).
-
-    Ranges (``~1..5``) and PDF-page jumps (``~p2``) are NOT single
-    chunk endpoints, so they collapse to ``None`` (ref-level link).
-    """
-    if not chunk:
-        return None
-    body = chunk[1:] if chunk.startswith("~") else chunk
-    return int(body) if body.isdigit() else None
-
-
-# ---------------------------------------------------------------------------
-# Resolution — single-sourced lookup used by the web _expand_handle and
-# the write-time autolinker.
-# ---------------------------------------------------------------------------
-
-
-def _kind_match(ref: Any, kind: str | None) -> bool:
-    """The ``kind=`` gate for :func:`resolve_handle_ref`, honouring the
-    ``meta.converted_from_kind`` redirect: a ``paper:<id>`` mention naming
-    a ref since converted to ``datasheet`` still resolves (the same rule
-    ``Store.resolve_handle`` and :func:`resolve_handle_tokens` apply), so
-    prose written before the convert keeps its edge."""
-    if kind is None:
-        return ref is not None
-    if getattr(ref, "kind", None) == kind:
-        return True
-    meta = getattr(ref, "meta", None) or {}
-    return meta.get("converted_from_kind") == kind
-
-
-def resolve_handle_ref(
-    store: Store, ident: str, *, include_deleted: bool = True, kind: str | None = None
-) -> Any:
-    """Resolve a handle's ``ident`` to a ``Ref`` (or ``None``).
-
-    Numeric idents fetch by id; slugs go through ``ref_identifiers``
-    matching ``id_kind IN ('cite_key', 'pub_id', 'cite_key_alias')`` —
-    ``pub_id`` is how a ``finding`` is addressed (its 6-char base32 id),
-    so a ``finding:<pub_id>`` mention resolves, and ``cite_key_alias``
-    is the rekeyed paper's old-key redirect (gr521515). The same
-    two-step the web preview route uses. Callers providing a kind resolve
-    only within that kind — a ref stamped ``meta.converted_from_kind``
-    counts as its old kind (the convert redirect, gr515477).
-    """
-    ident = ident.lstrip("#")
-    try:
-        numeric: int | None = int(ident)
-    except ValueError:
-        numeric = None
-    if numeric is not None:
-        ref = store.fetch_refs_by_ids([numeric], include_deleted=include_deleted).get(
-            numeric
-        )
-        return ref if _kind_match(ref, kind) else None
-    # Slug → cite_key / pub_id row → ref_id. A live cite_key wins, then a
-    # live pub_id; a cite_key_alias redirect only fires when neither a
-    # real key nor a pub_id claims the value (gr521515: an alias never
-    # shadows a live identifier). Live refs outrank retired ones first —
-    # a dead ref's leftover row must not shadow a live alias's redirect.
-    try:
-        with store.pool.connection() as conn:
-            row = conn.execute(
-                "SELECT ri.ref_id FROM ref_identifiers ri "
-                "JOIN refs r ON r.ref_id = ri.ref_id "
-                "WHERE ri.id_kind IN ('cite_key', 'pub_id', 'cite_key_alias') "
-                "AND ri.id_value = %s AND (%s::text IS NULL OR r.kind = %s "
-                "OR r.meta->>'converted_from_kind' = %s) "
-                "ORDER BY (r.retired_at IS NULL) DESC, "
-                "(r.kind IS NOT DISTINCT FROM %s) DESC, "
-                "(ri.id_kind = 'cite_key') DESC, "
-                "(ri.id_kind = 'pub_id') DESC LIMIT 1",
-                (ident, kind, kind, kind, kind),
-            ).fetchone()
-    except Exception:
-        log.debug("mentions: cite_key lookup failed for %r", ident, exc_info=True)
-        return None
-    if row is None:
-        return None
-    rid = int(row[0])
-    ref = store.fetch_refs_by_ids([rid], include_deleted=include_deleted).get(rid)
-    return ref if _kind_match(ref, kind) else None
-
-
 @dataclass(frozen=True, slots=True)
 class LinkTarget:
-    """A resolved, live link endpoint for the write-time autolinker."""
+    """A stored record and its optional chunk position."""
 
     dst_ref_id: int
     dst_pos: int | None
@@ -720,57 +389,6 @@ def resolve_handle_tokens(
     return out
 
 
-def resolve_patent_pubnum(store: Store, token: str) -> LinkTarget | None:
-    """A patent public number (``US9927397B1``) → its patent ``LinkTarget``.
-
-    A patent is addressed by its **DOCDB slug** — the lowercased
-    publication number, stored as its ``ref_identifiers`` ``cite_key``
-    (e.g. ``us9927397b1``); patents carry **no** ``pub_id`` row (that
-    id_kind belongs to papers/findings), so an earlier ``pub_id`` lookup
-    matched nothing. We match the normalised token against the patent
-    ``cite_key`` instead, tolerating a **missing kind code** — a citation
-    usually writes the bare number (``US2943737``) while the stored slug
-    carries the grant/publication kind suffix (``us2943737a``). The regex
-    ``^<tok>([a-z][0-9]?)?$`` anchors so ``us2943737`` matches
-    ``us2943737a`` / ``us2943737b1`` but never a longer *number*
-    (``us29437371``). Emits a link only when a **live patent** matches;
-    ``None`` otherwise, so prose like ``[US0000]`` stays literal
-    (gripe #48807). When both an application (A) and a grant (B) publish
-    under the same number and the token omits the kind code, the match is
-    deterministic (lowest DOCDB slug) — cite with the kind code to pin one.
-    """
-    # The token comes from ``PATENT_PUBNUM_PATTERN`` (letters + digits
-    # only, no separators), so lowercasing is the whole normalisation and
-    # the value is regex-safe without escaping.
-    val = token.strip().lower()
-    if not val:
-        return None
-    try:
-        with store.pool.connection() as conn:
-            row = conn.execute(
-                "SELECT r.ref_id FROM refs r "
-                "JOIN ref_identifiers ri "
-                "  ON ri.ref_id = r.ref_id AND ri.id_kind = 'cite_key' "
-                "WHERE r.kind = 'patent' AND r.retired_at IS NULL "
-                "  AND lower(ri.id_value) ~ %s "
-                "ORDER BY lower(ri.id_value) LIMIT 1",
-                ("^" + val + "([a-z][0-9]?)?$",),
-            ).fetchone()
-    except Exception:
-        log.debug("mentions: patent cite_key lookup failed for %r", val, exc_info=True)
-        return None
-    if row is None:
-        return None
-    return LinkTarget(int(row[0]), None)
-
-
-def _patent_pubnum_tokens(body: str) -> list[str]:
-    """Every bracketed patent-public-number token in ``body`` (inner text,
-    without the brackets). Resolution is DB-gated downstream, so this only
-    has to be shape-permissive."""
-    return [m.group("pub") for m in PATENT_PUBNUM_PATTERN.finditer(body)]
-
-
 def _universal_handle_tokens(body: str) -> list[str]:
     """Every bracketed handle token in ``body`` — the bare ``[me5]`` form,
     a ``[label](me5)`` target, or an ``[[me5]]`` authoring address.
@@ -812,108 +430,3 @@ def _bare_prose_handle_tokens(body: str) -> list[str]:
         if span is None or offset < span[0]:
             tokens[handle_registry.normalize(match.group("bhandle"))] = None
     return list(tokens)
-
-
-#: A body that could name a profile (``pf<N>`` / ``profile:<N>``) — gates
-#: the one batched owner check so other bodies cost no extra query.
-_PROFILE_MENTION = re.compile(r"(?i)(?<![a-z0-9])(?:pf\d|profile:)")
-
-
-def resolve_link_targets(
-    # store stays Any: tests pass a hand-rolled fake narrower than Store
-    # (resolve_handle_target below needs Store.resolve_handle, which the
-    # fake doesn't carry)
-    store: Any,
-    body: str,
-    *,
-    exclude_ref_id: int | None = None,
-    include_retired: bool = False,
-) -> list[LinkTarget]:
-    """Resolve every handle in ``body`` to a live ``LinkTarget``.
-
-    Covers the legacy ``kind:ident`` mentions, the universal ``[handle]``
-    form (bare / display / authoring), and the same handle written as a
-    bare whole word in prose — the read side autolinks it (gr553317) and
-    the retire guard counts it as a live mention (gr702966), so the
-    write path materialises the edge too instead of leaving the mention
-    graph-invisible. Skips handles that don't resolve, point at a
-    soft-deleted ref, or point back at ``exclude_ref_id`` (the note we're
-    linking *from* — no self-loops). Deduplicated by
-    ``(dst_ref_id, dst_pos)`` so two mentions of the same chunk produce
-    one link. Use ``include_retired`` only for comparing existing mentions.
-    """
-    targets: dict[tuple[int, int | None], LinkTarget] = {}
-    for kind, ident, chunk in extract_handles(body):
-        ref = resolve_handle_ref(store, ident, kind=kind)
-        if ref is None or (
-            not include_retired and getattr(ref, "retired_at", None) is not None
-        ):
-            continue
-        if exclude_ref_id is not None and ref.id == exclude_ref_id:
-            continue
-        pos = chunk_to_pos(chunk)
-        targets.setdefault((ref.id, pos), LinkTarget(ref.id, pos))
-    for token in _universal_handle_tokens(body):
-        tgt = resolve_handle_target(store, token, include_retired=include_retired)
-        if tgt is None:
-            continue
-        if exclude_ref_id is not None and tgt.dst_ref_id == exclude_ref_id:
-            continue
-        targets.setdefault((tgt.dst_ref_id, tgt.dst_pos), tgt)
-    for token in _bare_prose_handle_tokens(body):
-        tgt = resolve_handle_target(store, token, include_retired=include_retired)
-        if tgt is None:
-            continue
-        if exclude_ref_id is not None and tgt.dst_ref_id == exclude_ref_id:
-            continue
-        targets.setdefault((tgt.dst_ref_id, tgt.dst_pos), tgt)
-    for token in _patent_pubnum_tokens(body):
-        tgt = resolve_patent_pubnum(store, token)
-        if tgt is None:
-            continue
-        if exclude_ref_id is not None and tgt.dst_ref_id == exclude_ref_id:
-            continue
-        targets.setdefault((tgt.dst_ref_id, tgt.dst_pos), tgt)
-    # C-numbers → the live part ref. Resolution never mints — a write
-    # path that wants the link mints the lazy ref first so this pass
-    # can see it; read-side callers (fisheye, backfill) stay pure. A
-    # store without the pcb mixin (the hand-rolled test fakes) skips
-    # the pass.
-    part_ref_id = getattr(store, "part_ref_id", None)
-    if part_ref_id is not None:
-        for lcsc in extract_part_lcscs(body):
-            try:
-                rid = part_ref_id(lcsc)
-            except Exception:
-                log.debug("mentions: part_ref_id failed for %r", lcsc, exc_info=True)
-                continue
-            if rid is None or (exclude_ref_id is not None and rid == exclude_ref_id):
-                continue
-            targets.setdefault((rid, None), LinkTarget(rid, None))
-    # Endpoint visibility gates share one batched fetch. A mention never
-    # auto-links another owner's profile (gr490266), and a scoped surface
-    # never materialises an edge to a conv outside its read scope
-    # (gr555998 round 3 — both write doors arrive here: the note
-    # autolinker and the draft link sync; the edge would otherwise name
-    # the conv in this surface's rings). A fake store without the batch
-    # read skips both gates.
-    fetch = getattr(store, "fetch_refs_by_ids", None)
-    if targets and fetch is not None:
-        from precis.handlers.conversation import conv_read_scope, conv_ref_out_of_scope
-
-        profile_gate = _PROFILE_MENTION.search(body) is not None
-        if profile_gate or conv_read_scope() is not None:
-            ids = sorted({t.dst_ref_id for t in targets.values()})
-            refs = fetch(ids, include_deleted=True) if include_retired else fetch(ids)
-            hidden: set[int] = set()
-            if profile_gate:
-                from precis import profiles
-
-                hidden = set(profiles.hidden_ids(store, refs.values()))
-            return [
-                t
-                for t in targets.values()
-                if t.dst_ref_id not in hidden
-                and not conv_ref_out_of_scope(refs.get(t.dst_ref_id))
-            ]
-    return list(targets.values())

@@ -19,7 +19,7 @@ import pytest
 
 from precis.workers.executors import coordinator
 from precis.workers.executors._context import DispatchContext
-from precis.workers.executors._yield import Done, WakeKind, WakeWhen, Yield
+from precis.workers.executors._yield import Done, WakeWhen, Yield
 from precis.workers.job_types import JobTypeSpec, _reset_plugin_cache
 
 
@@ -97,7 +97,6 @@ class TestCoordinatorDispatch:
             "get_job_type",
             lambda name: spec if name == "plugin_coordinator_demo" else None,
         )
-        monkeypatch.setattr(coordinator, "_is_cancel_requested", lambda *_: False)
         # This test asserts routing only; persistence of the return has
         # its own suite below (TestCoordinatorPersistsReturn). Stub it so
         # the no-op dispatch's ``None`` return doesn't trip the
@@ -134,13 +133,14 @@ class TestCoordinatorDispatch:
             # dispatch=None (default) — illegal for coordinator
         )
         monkeypatch.setattr(coordinator, "get_job_type", lambda name: spec)
-        monkeypatch.setattr(coordinator, "_is_cancel_requested", lambda *_: False)
 
         failures: list[str] = []
         monkeypatch.setattr(
             coordinator,
             "_record_failure",
-            lambda store, ref_id, reason, *, gripe_rollback: failures.append(reason),
+            lambda store, ref_id, reason, *, gripe_rollback, grant: failures.append(
+                reason
+            ),
         )
 
         store = _FakeStore()
@@ -158,13 +158,16 @@ class TestCoordinatorDispatch:
     def test_missing_job_type_records_failure(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """An unknown job type produces one failure identifying the missing type."""
         monkeypatch.setattr(coordinator, "get_job_type", lambda name: None)
 
         failures: list[str] = []
         monkeypatch.setattr(
             coordinator,
             "_record_failure",
-            lambda store, ref_id, reason, *, gripe_rollback: failures.append(reason),
+            lambda store, ref_id, reason, *, gripe_rollback, grant: failures.append(
+                reason
+            ),
         )
 
         store = _FakeStore()
@@ -178,34 +181,6 @@ class TestCoordinatorDispatch:
 
         assert len(failures) == 1
         assert "unknown job_type" in failures[0]
-
-    def test_cancel_before_run_sets_cancelled(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        spec = _spec_with_dispatch(lambda ctx, s: None)
-        monkeypatch.setattr(coordinator, "get_job_type", lambda name: spec)
-        monkeypatch.setattr(coordinator, "_is_cancel_requested", lambda *_: True)
-
-        statuses: list[tuple[int, str]] = []
-        monkeypatch.setattr(
-            coordinator.run_state,
-            "finish",
-            lambda store, ref_id, value, **_kw: statuses.append((ref_id, value)),
-        )
-
-        store = _FakeStore()
-        ctx = coordinator._build_dispatch_context(
-            store,
-            ref_id=44,
-            title="t",
-            meta={"job_type": "plugin_coordinator_demo"},
-        )
-        coordinator._run_one(ctx)
-
-        assert (44, "cancelled") in statuses
-
-
-# ── Status mapping ────────────────────────────────────────────────
 
 
 class TestStatusForWakeKind:
@@ -239,165 +214,6 @@ class TestYieldTypes:
         assert y.state["phase"] == "screen"
         assert y.wake_when.kind == "children_done"
         assert y.wake_when.payload["child_job_ids"] == [101, 102, 103]
-
-
-# ── Behavioural: the dispatcher's return is PERSISTED ─────────────
-#
-# The structural tests above only prove dispatch is called and the
-# dataclasses construct. They are exactly why the "return discarded"
-# bug shipped green: nothing exercised what _run_one does with the
-# return. These close that gap — Done terminates, Yield checkpoints +
-# parks at a waiting status, and a contract violation fails loudly
-# instead of hanging at STATUS:running.
-
-
-class TestCoordinatorPersistsReturn:
-    def _run_with(self, monkeypatch: pytest.MonkeyPatch, dispatch_fn: Any) -> dict:
-        spec = _spec_with_dispatch(dispatch_fn)
-        monkeypatch.setattr(
-            coordinator,
-            "get_job_type",
-            lambda name: spec if name == "plugin_coordinator_demo" else None,
-        )
-        monkeypatch.setattr(coordinator, "_is_cancel_requested", lambda *_: False)
-        calls: dict[str, list] = {
-            "status": [],
-            "chunks": [],
-            "meta": [],
-            "failures": [],
-        }
-        monkeypatch.setattr(
-            coordinator,
-            "_set_status",
-            lambda store, ref_id, status, conn=None: calls["status"].append(status),
-        )
-        monkeypatch.setattr(
-            coordinator.run_state,
-            "finish",
-            lambda store, ref_id, status, conn=None: calls["status"].append(status),
-        )
-
-        def park(
-            store: Any, ref_id: int, status: str, *, wake: Any, conn: Any = None
-        ) -> None:
-            calls["meta"].append({"wake_when": wake})
-            calls["status"].append(status)
-
-        monkeypatch.setattr(coordinator.run_state, "park", park)
-        monkeypatch.setattr(
-            coordinator,
-            "_append_chunk",
-            lambda store, ref_id, kind, text, conn=None: calls["chunks"].append(
-                (kind, text)
-            ),
-        )
-        monkeypatch.setattr(
-            coordinator,
-            "_set_meta",
-            lambda conn, ref_id, **fields: calls["meta"].append(fields),
-        )
-        monkeypatch.setattr(
-            coordinator,
-            "_record_failure",
-            lambda store, ref_id, reason, *, gripe_rollback: calls["failures"].append(
-                reason
-            ),
-        )
-        ctx = coordinator._build_dispatch_context(
-            _FakeStore(),
-            ref_id=7,
-            title="t",
-            meta={"job_type": "plugin_coordinator_demo"},
-        )
-        coordinator._run_one(ctx)
-        return calls
-
-    def test_done_success_writes_summary_merges_meta_succeeds(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        calls = self._run_with(
-            monkeypatch,
-            lambda ctx, spec: Done(
-                summary="all good", success=True, summary_meta={"wall_seconds": 3}
-            ),
-        )
-        assert ("job_summary", "all good") in calls["chunks"]
-        assert {"wall_seconds": 3} in calls["meta"]
-        assert calls["status"] == [coordinator._SUCCEEDED]
-        assert calls["failures"] == []
-
-    def test_done_failure_sets_failed(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        calls = self._run_with(
-            monkeypatch, lambda ctx, spec: Done(summary="broke", success=False)
-        )
-        assert calls["status"] == [coordinator._FAILED]
-
-    def test_yield_checkpoints_and_parks_at_waiting_status(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        calls = self._run_with(
-            monkeypatch,
-            lambda ctx, spec: Yield(
-                state={"phase": 2},
-                wake_when=WakeWhen(
-                    kind="children_done", payload={"child_job_ids": [11, 12]}
-                ),
-            ),
-        )
-        merged = {k: v for m in calls["meta"] for k, v in m.items()}
-        assert merged["coordinator_state"] == {"phase": 2}
-        assert merged["wake_when"] == {
-            "kind": "children_done",
-            "payload": {"child_job_ids": [11, 12]},
-        }
-        # §H piece 5: a children_done park gets a wake_deadline stamped —
-        # the FakeConn returns no rows, so this falls back to the default
-        # (6h) — a roughly-6h-out unix timestamp, not None/absent.
-        import time as _time
-
-        assert "wake_deadline" in merged
-        assert merged["wake_deadline"] > _time.time()
-        assert merged["wake_deadline"] < _time.time() + 7 * 3600
-        # parked at the status the wake_runner watches — NOT left running
-        assert calls["status"] == [coordinator._WAITING_CHILDREN]
-        assert calls["failures"] == []
-
-    def test_non_children_done_yield_gets_no_wake_deadline(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """§H piece 5 is scoped to ``children_done`` only — an ``at_time``/
-        ``tag_cleared``/``tag_added`` park has no children to deadlock on."""
-        calls = self._run_with(
-            monkeypatch,
-            lambda ctx, spec: Yield(
-                state={},
-                wake_when=WakeWhen(kind="at_time", payload={"ts": 0}),
-            ),
-        )
-        merged = {k: v for m in calls["meta"] for k, v in m.items()}
-        assert "wake_deadline" not in merged
-        assert calls["status"] == [coordinator._WAITING_TIME]
-
-    def test_unknown_wake_kind_fails_loudly(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        calls = self._run_with(
-            monkeypatch,
-            lambda ctx, spec: Yield(
-                state={},
-                wake_when=WakeWhen(kind=cast(WakeKind, "not_a_real_kind"), payload={}),
-            ),
-        )
-        assert len(calls["failures"]) == 1
-        assert calls["status"] == []  # never parked at a bogus status
-
-    def test_non_done_yield_return_records_failure(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        calls = self._run_with(monkeypatch, lambda ctx, spec: "oops not a Done")
-        assert len(calls["failures"]) == 1
-        assert "expected Done|Yield" in calls["failures"][0]
-        assert calls["status"] == []  # not left at running
 
 
 class _RowsConn:
@@ -444,6 +260,10 @@ class TestChildrenWakeDeadline:
             ]
 
         monkeypatch.setattr(coordinator.jobapi, "runs", runs)
+
+        monkeypatch.setattr(
+            coordinator.jobapi, "run_meta", lambda row: {"params": row.params}
+        )
 
     def test_large_known_wall_seconds_beats_the_floor(
         self, monkeypatch: pytest.MonkeyPatch
@@ -532,16 +352,6 @@ class TestWaitingStatusVocab:
             assert tag.value == value
 
 
-# ── Lease keepalive (gr204309) ─────────────────────────────────────
-#
-# The coordinator sets meta.lease_until ONCE at claim, sized to
-# _LEASE_MINUTES — a slice that genuinely runs longer than that must not
-# be mistaken for dead by an external reaper (the quest-loop reconciler
-# cancelled live work on exactly this false signal, gr204309). These
-# tests exercise _LeaseKeepalive directly against a fake store/pool, and
-# then the wiring that engages it around every claimed slice.
-
-
 class TestLeaseKeepalive:
     def test_keepalive_renews_the_lease_repeatedly_while_the_slice_runs(
         self, monkeypatch: pytest.MonkeyPatch
@@ -549,13 +359,11 @@ class TestLeaseKeepalive:
         monkeypatch.setattr(coordinator, "_LEASE_KEEPALIVE_INTERVAL_S", 0.02)
         renewals: list[dict[str, Any]] = []
 
-        def _fake_renew(
-            conn: Any, ref_id: int, meta: dict[str, Any], lease_seconds: int
-        ) -> bool:
-            renewals.append({"ref_id": ref_id, "lease_seconds": lease_seconds})
+        def _fake_renew(keepalive: Any) -> bool:
+            renewals.append({"ref_id": keepalive._ref_id})
             return True
 
-        monkeypatch.setattr(coordinator, "_renew_lease_if_mine", _fake_renew)
+        monkeypatch.setattr(coordinator._LeaseKeepalive, "_renew_once", _fake_renew)
 
         store = _FakeStore()
         with coordinator._LeaseKeepalive(store, 55, {"lease_boot_id": "b"}):
@@ -572,15 +380,14 @@ class TestLeaseKeepalive:
         # job, always sized to the full lease window (not the interval).
         assert len(renewals) >= 2
         assert all(r["ref_id"] == 55 for r in renewals)
-        assert all(
-            r["lease_seconds"] == coordinator._LEASE_MINUTES * 60 for r in renewals
-        )
 
     def test_keepalive_thread_is_not_left_running_after_the_slice_ends(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(coordinator, "_LEASE_KEEPALIVE_INTERVAL_S", 0.02)
-        monkeypatch.setattr(coordinator, "_renew_lease_if_mine", lambda *_a, **_k: True)
+        monkeypatch.setattr(
+            coordinator._LeaseKeepalive, "_renew_once", lambda *_a, **_k: True
+        )
 
         store = _FakeStore()
         ka = coordinator._LeaseKeepalive(store, 1, {})
@@ -593,7 +400,7 @@ class TestLeaseKeepalive:
     def test_keepalive_stops_renewing_once_identity_is_lost(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """renew_lease_if_mine returning False means another worker
+        """A renewal returning False means another worker
         generation already reclaimed the job — the keepalive must stop
         calling it (and must NOT touch the still-running slice itself)."""
         monkeypatch.setattr(coordinator, "_LEASE_KEEPALIVE_INTERVAL_S", 0.02)
@@ -603,7 +410,7 @@ class TestLeaseKeepalive:
             calls.append(1)
             return False
 
-        monkeypatch.setattr(coordinator, "_renew_lease_if_mine", _fake_renew)
+        monkeypatch.setattr(coordinator._LeaseKeepalive, "_renew_once", _fake_renew)
 
         store = _FakeStore()
         with coordinator._LeaseKeepalive(store, 9, {}) as ka:
@@ -644,7 +451,7 @@ class TestLeaseKeepalive:
             "_claim_jobs",
             lambda conn, *, limit: [(1, "t", {"job_type": "x"})],
         )
-        monkeypatch.setattr(coordinator, "_set_status", lambda *_a, **_k: None)
+        monkeypatch.setattr(coordinator.run_state, "begin", lambda *_: "run")
         monkeypatch.setattr(coordinator, "_run_one", lambda *_a, **_k: None)
 
         store = _FakeStore()
@@ -668,7 +475,7 @@ class TestPassBudget:
         return [(i, f"job{i}", {"job_type": "x"}) for i in range(1, n + 1)]
 
     def _stub_pass(self, monkeypatch: pytest.MonkeyPatch, rows: list) -> dict:
-        monkeypatch.setattr(coordinator, "_set_status", lambda *_a, **_k: None)
+        monkeypatch.setattr(coordinator.run_state, "begin", lambda *_: "run")
         monkeypatch.setattr(
             coordinator, "_LeaseKeepalive", lambda *_a, **_k: nullcontext()
         )

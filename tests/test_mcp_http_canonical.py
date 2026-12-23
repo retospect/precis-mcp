@@ -918,3 +918,111 @@ def test_mcp_http_install_check_mode_never_refuses(
     r = _install(env)
     assert r.returncode == 0
     assert "refusing" not in r.stderr and "DIFFERS" in r.stdout
+
+
+@pytest.fixture
+def pinned_jobs(env: dict[str, str], tmp_path: Path) -> Path:
+    if not shutil.which("git"):
+        pytest.skip("needs git worktree")
+    repo, source = tmp_path / "main", tmp_path / "session"
+    _git("init", "-q", str(repo))
+    _git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "base",
+        cwd=repo,
+    )
+    _git("worktree", "add", "--detach", str(source), "HEAD", cwd=repo)
+    assert (source / ".git").is_file()
+    env["PRECIS_MCP_REPO"] = str(repo)
+    del env["PRECIS_MCP_IMAGE"]
+    state = Path(env["PRECIS_MCP_HTTP_STATE"])
+    (state / "secrets").mkdir(parents=True)
+    for name in ("PRECIS_DATABASE_URL", "PRECIS_MCP_TOKEN"):
+        (state / "secrets" / name).write_text("provisioned", encoding="utf-8")
+    sha = _git("rev-parse", "HEAD", cwd=repo)
+    profile = state / "cluster-jobs"
+    profile.write_text(f"{source}\n{sha}\nsha256:{'a' * 64}\n", encoding="utf-8")
+    docker = tmp_path / "docker"
+    docker.write_text(
+        """#!/bin/bash
+echo "$@" >> "$PRECIS_MCP_HTTP_STATE/docker.log"
+case "$1" in
+    inspect)
+        if [ "$2" = "$PRECIS_MCP_HTTP_NAME" ]; then exit 1; fi
+        if [[ "$3" = *Running* ]]; then echo true; fi ;;
+    exec)
+        if [[ "$*" = *wget* ]]; then echo 'HTTP/1.1 401 Unauthorized'; fi
+        if [[ "$*" = *build_runtime* ]]; then exit 1; fi ;;
+esac
+exit 0
+""",
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+    env["PATH"] = str(tmp_path) + os.pathsep + env["PATH"]
+    env["PRECIS_MCP_HTTP_READY_TIMEOUT"] = "3"
+    return profile
+
+
+@pytest.mark.parametrize(
+    "fault", ["image", "revision", "dirty", "missing", "override", "extra", "secret"]
+)
+def test_profile_refuses_fallback_before_docker(
+    env: dict[str, str], pinned_jobs: Path, fault: str
+) -> None:
+    src, sha, image = pinned_jobs.read_text(encoding="utf-8").splitlines()
+    if fault == "dirty":
+        (Path(src) / "new.py").touch()
+    elif fault == "missing":
+        pinned_jobs.rename(pinned_jobs.with_suffix(".required"))
+    elif fault == "override":
+        env["PRECIS_MCP_IMAGE"] = "alternate"
+    elif fault == "secret":
+        (pinned_jobs.parent / "secrets" / "PRECIS_DATABASE_URL").unlink()
+    else:
+        if fault == "revision":
+            sha = "0" * 40
+        elif fault == "image":
+            image = "mutable:tag"
+        else:
+            image += "\nextra"
+        pinned_jobs.write_text(f"{src}\n{sha}\n{image}\n", encoding="utf-8")
+    result = _ensure(env, "--recreate")
+    assert result.returncode == 3 and "cluster-jobs" in result.stderr, result.stderr
+    assert not (pinned_jobs.parent / "docker.log").exists()
+
+
+def test_profile_requires_job_probe_before_switch(
+    env: dict[str, str], pinned_jobs: Path
+) -> None:
+    state = pinned_jobs.parent
+    source, sha, image = pinned_jobs.read_text(encoding="utf-8").splitlines()
+    check = _ensure(env, "--check-jobs")
+    assert check.returncode == 0 and sha in check.stdout, check.stderr
+    assert not (state / "cluster-jobs.required").exists()
+    result = _ensure(env, "--recreate")
+    assert result.returncode == 1 and "stays live" in result.stderr, result.stderr
+    log = (state / "docker.log").read_text(encoding="utf-8")
+    for arg in (
+        f"{source}:/src:ro",
+        image,
+        "PRECIS_JOB_LLM_ONLY=1",
+        "PRECIS_JOB_RUN=1",
+        "PRECIS_AUTO_MIGRATE=0",
+        "PRECIS_CORE_KINDS=memory,gripe,todo",
+        "build_runtime",
+    ):
+        assert arg in log
+    assert "caddy reload" not in log and "provisioned" not in log
+    assert (state / "cluster-jobs.required").exists()
+    assert not (state / ".prod-fetched").exists()
+    assert not (state / "secrets.new").exists()
+    assert (state / "secrets" / "PRECIS_DATABASE_URL").read_text(
+        encoding="utf-8"
+    ) == "provisioned"

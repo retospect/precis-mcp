@@ -265,22 +265,7 @@ def _resolve_skill_heading(display: str, text: str, selector: str) -> tuple[int,
 _SKILL_PATH_VIEWS: frozenset[str] = frozenset({"toc"})
 
 
-# Skill catalogue grouped by purpose. Order matters — the categories
-# render top-to-bottom in this order so the "start here" buckets are
-# what an agent sees first. Slugs not listed below land in the
-# "Other" trailing bucket so we never silently drop a new skill from
-# the index. Updated 2026-05-30 per maintainer's top-layer sketch:
-# Orientation → Core verbs → Content types → Research & validation →
-# Workflow tools.
-#
-# Notes
-# -----
-# * ``toc`` is a synth alias of ``precis-toc`` and is omitted here
-#   (folded into ``precis-toc``'s row with an "(alias: toc)" suffix
-#   so the index doesn't list it twice).
-# * Skills documenting unwired kinds still get filtered into the
-#   "Hidden" section via ``_availability_gap``; the category they
-#   belong to only matters for the active listing.
+# Curate the installed host. Optional providers join through their own guides.
 _SKILL_CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "Orientation",
@@ -289,11 +274,9 @@ _SKILL_CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "precis-help",
             "precis-toc",
             "precis-toc-help",
+            "precis-addressing-help",
             "precis-fisheye-help",
-            "precis-status",
-            "precis-status-help",
-            "precis-startup-skills-help",
-            "precis-session-context-help",
+            "precis-handle-help",
             "precis-kinds-disabled-help",
         ),
     ),
@@ -301,75 +284,56 @@ _SKILL_CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
         "Core verbs",
         (
             "precis-get-help",
+            "precis-search-help",
             "precis-put-help",
             "precis-edit-help",
-            "precis-search-help",
             "precis-delete-help",
-            "precis-tag-help",
-            "precis-tags",
             "precis-link-help",
             "precis-relations",
+            "precis-tag-help",
+            "precis-tags",
         ),
     ),
     (
-        "Content types",
+        "Memory",
         (
-            "precis-files-help",
-            "precis-markdown-help",
-            "precis-plaintext-help",
-            "precis-tex-help",
-            "precis-python-help",
-            "precis-md-help",
-            "precis-paper-help",
-            "precis-paper-tag-axes",
-            "precis-patent-help",
-            "precis-patent-search-help",
-            "precis-patent-power",
-            "precis-web-help",
-            "precis-youtube-help",
-            "precis-conv-help",
-        ),
-    ),
-    (
-        "Research & validation",
-        (
-            "precis-cite-paper-help",
-            "precis-citation-help",
-            "precis-check-source-help",
-            "precis-finding-help",
-            "precis-provenance-help",
-            "precis-preflight",
-            "precis-doi-resolution",
-            "precis-orcid-help",
-            "precis-author-discovery-help",
-            "precis-math-help",
-            "precis-perplexity-help",
-            "precis-oracle-help",
+            "precis-memory-help",
+            "precis-make-memory",
+            "precis-argument-help",
+            "precis-key-memory-help",
+            "precis-good-search-help",
+            "precis-spec-help",
+            "remember",
+            "resume-note",
         ),
     ),
     (
         "Workflow tools",
         (
-            "precis-memory-help",
             "precis-todo-help",
-            "precis-anki-help",
-            "precis-cache",
-            "precis-random-help",
+            "precis-todo-tree-help",
             "precis-gripe-help",
-            "precis-llm-help",
-            "precis-toon",
+            "precis-fix-gripe-help",
+            "precis-factory-submit-help",
+            "precis-spec-consume-help",
+        ),
+    ),
+    (
+        "Jobs and services",
+        (
+            "precis-job-help",
+            "precis-job-find-help",
+            "precis-job-types-help",
+            "precis-job-observe-help",
+            "precis-job-ops-help",
+            "precis-alert-help",
+            "precis-status-help",
         ),
     ),
 )
 
 
-#: Second layer of the catalogue, derived from each skill's ``tags:``
-#: frontmatter for everything :data:`_SKILL_CATEGORIES` doesn't name
-#: (gr334773: the hand-curated list covered ~50 of 169 skills and the
-#: rest sat in one undifferentiated "Other" bucket). First matching tag
-#: in this order wins; a group named like a curated category appends to
-#: it, the others render after the curated ones in this order. Only a
-#: skill with no recognised tag lands in "Other".
+# Remaining guides join their category by tag.
 _TAG_GROUPS: tuple[tuple[str, str], ...] = (
     ("design", "Design & engineering"),
     ("drafting", "Drafting & figures"),
@@ -381,43 +345,9 @@ _TAG_GROUPS: tuple[tuple[str, str], ...] = (
     ("workflow", "Workflow tools"),
 )
 
-
-# Inline aliases shown next to the canonical slug — keeps the index
-# from listing two rows for the same skill. Served aliases
-# (:data:`_SKILL_SLUG_ALIASES`) plus the synth ``toc``; new aliases
-# land here.
-_SKILL_ALIASES_INLINE: dict[str, tuple[str, ...]] = {
-    "precis-toc": ("toc",),
-    "precis-part-select-help": ("precis-part-help",),
-    "precis-differentiation-help": ("differentiation",),
-    "flow-stages": ("flow",),
-}
-
-
-#: Served-slug aliases — an id with no file of its own that resolves to
-#: one (alias → canonical, gr524267). ``part`` is the known exception
-#: to the ``precis-<kind>-help`` convention every other kind follows:
-#: its skill is task-named (``precis-part-select-help``), so the
-#: guessed ``precis-part-help`` was a silent NotFound. Renaming the
-#: file would break every shipped reference; the alias keeps both
-#: spellings working, selectors (``~N``, ``/toc``) included — unlike
-#: the gr338442 one-hop below, which only rescues bare kind/verb words
-#: on the whole-skill path. A real file with the alias's name always
-#: wins (delete the map entry the day one ships).
-_SKILL_SLUG_ALIASES: dict[str, str] = {
-    "precis-part-help": "precis-part-select-help",
-    # gr657064: the repo-dev ``differentiation`` skill was a stub that
-    # deferred to ``precis-differentiation-help``; the migration folds
-    # it into the product skill and this alias keeps the short name
-    # agents already ask for.
-    "differentiation": "precis-differentiation-help",
-    # gr657064: ``flow`` shipped as ``flow-stages`` — a single-word file
-    # slug can't pin its own query (it ranked below precis-se-flow-help
-    # and dead-ended the neighbour door) — the alias keeps the local
-    # name working.
-    "flow": "flow-stages",
-}
-
+# The short form of the generated table of contents is shown inline.
+_SKILL_ALIASES_INLINE: dict[str, tuple[str, ...]] = {"precis-toc": ("toc",)}
+_SKILL_SLUG_ALIASES: dict[str, str] = {}
 
 #: td657071: the pre-migration ``_REPO_DEV_SKILLS`` constant is gone —
 #: the steering set is derived at call time from the served
@@ -1741,7 +1671,6 @@ class SkillHandler(Handler):
             corpus = self._worktree_corpus(head)
         try:
             body = render_eye(
-                self._anchor_store(),
                 f"{_SKILL_HANDLE_PREFIX}{s}",
                 extent,
                 q=q,
@@ -1800,6 +1729,26 @@ class SkillHandler(Handler):
         from precis.handlers._eye import is_eye_view
 
         if q is not None and not is_eye_view(view):
+            ignored: dict[str, Any] = {
+                "tag": tag,
+                "tags": tags,
+                "kinds": kinds,
+                "family": family,
+                "category": category,
+                "by": by,
+                "have": have,
+                "max_bytes": max_bytes,
+            }
+            if full:
+                ignored["full"] = full
+            if id is None:
+                ignored["context"] = context
+            unused = sorted(key for key, value in ignored.items() if value is not None)
+            if unused:
+                raise BadInput(
+                    f"skill/get with q does not accept {unused!r}",
+                    next="drop those arguments or use skill search",
+                )
             return self.find_in_ref(id=id, view=view, q=q, context=context)
         # Round-2 picky 2026-05-30: ``get(kind='skill', q='reading a
         # paper')`` previously dropped ``q=`` and returned the grouped
@@ -5635,20 +5584,6 @@ def _collect_runtime_info() -> list[tuple[str, str]]:
         ("uptime_seconds", str(uptime)),
     ]
     try:
-        from precis.md_index.vectors import warmup_state
-
-        if (warmup := warmup_state()) is not None:
-            rows.append(("md_vector_warmup", warmup))
-    except Exception:  # pragma: no cover — a status row must not raise
-        pass
-    try:
-        from precis.handlers._python_semantic import warmup_state as _py_warmup
-
-        if (py_warmup := _py_warmup()) is not None:
-            rows.append(("python_vector_warmup", py_warmup))
-    except Exception:  # pragma: no cover — a status row must not raise
-        pass
-    try:
         from precis import calllat
 
         rows.extend(calllat.status_rows())
@@ -6077,89 +6012,11 @@ _INTROSPECTION_POINTERS: tuple[str, ...] = (
 #: (the exact ``importlib.import_module`` argument) and the install
 #: hint copy-pasteable.
 _OPTIONAL_DEP_PROBES: tuple[tuple[str, str, str, str], ...] = (
-    # NOTE: most probed deps are CORE since the extras promotions
-    # (2026-08-12 pure-code tools, 2026-08-16 light network clients) —
-    # a miss means a broken venv, so their hint is a reinstall, not a
-    # named extra. Only ``sentence_transformers`` still lives in a real
-    # extra ([embed], ADR 0021). Never hint an extra that no longer
-    # exists in pyproject.
     (
         "sentence_transformers",
         "sentence-transformers",
         "local bge-m3 embedder (probed only when that backend is live)",
         "pip install 'precis-mcp[embed]'",
-    ),
-    (
-        "fitz",
-        "pymupdf",
-        "paper ingest (pdf_sidecar DOI/metadata extraction)",
-        "pip install 'precis-mcp[paper]'",
-    ),
-    (
-        "sympy",
-        "sympy",
-        "calc/eval",
-        "pip install --force-reinstall 'precis-mcp'",
-    ),
-    (
-        "wolframalpha",
-        "wolframalpha",
-        "math",
-        "pip install --force-reinstall 'precis-mcp'",
-    ),
-    (
-        "youtube_transcript_api",
-        "youtube-transcript-api",
-        "youtube",
-        "pip install --force-reinstall 'precis-mcp'",
-    ),
-    (
-        "httpx",
-        "httpx",
-        "web / perplexity (websearch / perplexity-reasoning / perplexity-research)",
-        "pip install --force-reinstall 'precis-mcp'",
-    ),
-    (
-        "trafilatura",
-        "trafilatura",
-        "web (page → markdown extraction)",
-        "pip install --force-reinstall 'precis-mcp'",
-    ),
-    (
-        "docx",
-        "python-docx",
-        "docx file kind",
-        "pip install --force-reinstall 'precis-mcp'",
-    ),
-    (
-        "lxml",
-        "lxml",
-        "tex / patent / docx XML parsing",
-        "pip install --force-reinstall 'precis-mcp'",
-    ),
-    (
-        "epo_ops",
-        "python-epo-ops-client",
-        "patent (EPO OPS biblio + claims)",
-        "pip install --force-reinstall 'precis-mcp'",
-    ),
-    (
-        "matplotlib",
-        "matplotlib",
-        "plot kind (declarative renderer)",
-        "pip install --force-reinstall 'precis-mcp'",
-    ),
-    (
-        "semanticscholar",
-        "semanticscholar",
-        "paper acquire / stub enrich (Semantic Scholar lookups)",
-        "pip install --force-reinstall 'precis-mcp'",
-    ),
-    (
-        "habanero",
-        "habanero",
-        "provenance / paper citation resolution (Crossref client)",
-        "pip install --force-reinstall 'precis-mcp'",
     ),
 )
 
@@ -6704,7 +6561,7 @@ def _write_only_stub(slug: str, *, corpus: dict[str, str] | None = None) -> str:
     lines.append(
         "(write recipes omitted: this connection is read-only. "
         f'"{slug}" is a write-only skill; to report a problem: '
-        'create {"path": "gripe/put", "text": "..."})'
+        'create {"path": "todo/put", "tags": ["gripe"], "text": "..."})'
     )
     return "\n".join(lines)
 
@@ -7187,16 +7044,9 @@ def _availability_gap_parts(
 
     if hub is not None:
         for kind in _kinds_referenced_by_skill(slug, fm):
-            # Only fire the banner if ``kind`` is a name the registry
-            # *recognises* (currently active, or known-but-disabled in
-            # ``loadabilities``). Slug-derived strings that don't map
-            # to any kind — like ``precis-files-help`` whose stem
-            # ``files`` is an umbrella concept for markdown/plaintext/
-            # tex/python rather than a real kind — would otherwise
-            # produce a misleading "kind='files' not wired" banner
-            # pointing at a NotFound an agent can't recover from
-            # (round-2 picky R2-3, 2026-05-30).
-            if not _kind_is_known(hub, kind):
+            # A declared dependency is authoritative. Names inferred from a
+            # guide title may just describe a topic, such as a family of tools.
+            if not _kind_is_known(hub, kind, declared=fm.kinds is not None):
                 continue
             if not _hub_has_kind(hub, kind):
                 why = _loadability_reason(hub, kind)
@@ -7221,22 +7071,15 @@ def _loadability_reason(hub: Any, kind: str) -> str | None:
         return None
 
 
-def _kind_is_known(hub: Any, kind: str) -> bool:
-    """True if ``kind`` is a name the registry recognises in any state.
-
-    A name is "known" if it's currently loaded (in ``hub.kinds``) or
-    appears in the loadability map (registered-but-disabled). Names
-    that fall in neither bucket — umbrella concepts like ``files``,
-    typos, third-party plugin slugs — are unknown to the gate and
-    must not trigger a kind-not-wired banner.
-    """
+def _kind_is_known(hub: Any, kind: str, *, declared: bool) -> bool:
+    """Check declared plugin dependencies once the boot inventory is available."""
     if _hub_has_kind(hub, kind):
         return True
     try:
         loadabilities = hub.loadabilities
     except (AttributeError, KeyError):
         return False
-    return kind in loadabilities
+    return bool(loadabilities) and (declared or kind in loadabilities)
 
 
 def _is_verb_help_slug(slug: str) -> bool:

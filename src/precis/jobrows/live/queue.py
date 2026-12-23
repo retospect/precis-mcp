@@ -626,48 +626,6 @@ def orphaned_detached_jobs(
     ).fetchall()
 
 
-def reclaim_settled_job_holds(
-    conn: Connection | Cursor,
-    *,
-    terminal_statuses: Sequence[str],
-    grace_seconds: float,
-    child_holder_pattern: str,
-    holder_job_id_sql: str,
-) -> tuple[Any, ...] | None:
-    """Return deleted hold count, refunded slot count. Reads meta keys: none."""
-    _JOB_CHILD_HOLDER_RE = child_holder_pattern
-    _HOLD_JOB_ID = holder_job_id_sql
-    return conn.execute(
-        "WITH doomed AS ("
-        "  DELETE FROM resource_slot_holds h "
-        "  WHERE h.holder LIKE 'job:%%' "
-        "    AND h.holder !~ '" + _JOB_CHILD_HOLDER_RE + "' "
-        "    AND NOT EXISTS ("
-        "      SELECT 1 FROM refs r "
-        f"      WHERE r.ref_id = {_HOLD_JOB_ID} "
-        "        AND r.kind = 'job' AND r.retired_at IS NULL "
-        "        AND NOT EXISTS ("
-        "          SELECT 1 FROM ref_tags rt JOIN tags t USING (tag_id) "
-        "          WHERE rt.ref_id = r.ref_id "
-        "            AND t.namespace = 'STATUS' AND t.value = ANY(%s)"
-        "            AND rt.created_at < now() - make_interval(secs => %s)"
-        "        )"
-        "    ) "
-        "  RETURNING h.host, h.resource, h.units"
-        "), grouped AS ("
-        "  SELECT host, resource, SUM(units) AS units_sum FROM doomed "
-        "  GROUP BY host, resource"
-        "), refunded AS ("
-        "  UPDATE resource_slots s SET free = LEAST(s.capacity, s.free + g.units_sum) "
-        "  FROM grouped g "
-        "  WHERE s.host = g.host AND s.resource = g.resource "
-        "  RETURNING s.host"
-        ") "
-        "SELECT (SELECT COUNT(*) FROM doomed), (SELECT COUNT(*) FROM refunded)",
-        (terminal_statuses, grace_seconds),
-    ).fetchone()
-
-
 def parked_lanes(
     conn: Connection | Cursor,
     *,

@@ -13,7 +13,10 @@ from __future__ import annotations
 import pytest
 
 from precis.errors import BadInput, NotFound
-from precis.store import Store
+from precis.store import ChunkInsert, Store
+from precis.store.revision_context import revision_context
+from precis.testing.content import seed_archived_definition
+from precis.utils.relations import validate_relation
 
 
 def _mk_ref(store: Store, kind: str, title: str) -> int:
@@ -36,6 +39,41 @@ def _spec_chain(store: Store) -> tuple[int, int, int]:
     return p, h, d
 
 
+@pytest.mark.parametrize("endpoint", ["source", "target"])
+def test_stored_definition_on_either_end_prevents_evidence_links(
+    store: Store, endpoint: str
+) -> None:
+    source = _mk_paper(store, "fixturelaw")
+    target = _mk_ref(store, "memory", "Stored definition")
+    with store.pool.connection() as conn:
+        seed_archived_definition(conn, source if endpoint == "source" else target)
+    with pytest.raises(BadInput, match="definition-only"):
+        store.add_link(src_ref_id=source, dst_ref_id=target, relation="corroborates")
+    assert store.dependants(source).rows == ()
+
+
+def test_archived_review_stamps_and_machine_structural_writes_stay_closed(
+    store: Store,
+) -> None:
+    source = _mk_ref(store, "memory", "First")
+    target = _mk_ref(store, "memory", "Second")
+    with pytest.raises(BadInput, match="machine-edge-relink-stamp"):
+        store.add_link(
+            src_ref_id=source,
+            dst_ref_id=target,
+            relation="related-to",
+            meta={"garden_relink": {"receipt": 1}},
+        )
+    with revision_context(actor="agent", model="fixture", trust_origin="generated"):
+        with pytest.raises(BadInput, match="machine-edge-structural"):
+            store.add_link(
+                src_ref_id=source,
+                dst_ref_id=target,
+                relation=validate_relation("part-of", store=store),
+            )
+    assert store.dependants(target).rows == ()
+
+
 class TestDirection:
     def test_figure_in_reports_embedding_draft(self, store: Store) -> None:
         # figure is slug-addressed (migration 0057), unlike the numeric
@@ -46,19 +84,12 @@ class TestDirection:
         draft = store.insert_ref(
             kind="draft", slug="embeddingdraft", title="Draft with canvas"
         ).id
-        anchor = store.drafts.add_chunks(
-            ref_id=draft, chunk_kind="figure", text="Caption", split=False
-        )[0]
-        with store.pool.connection() as conn:
-            row = conn.execute(
-                "SELECT ord FROM chunks WHERE chunk_id = %s", (anchor.chunk_id,)
-            ).fetchone()
-        assert row is not None
+        store.chunks.insert_chunks(draft, [ChunkInsert(ord=0, text="Caption")])
         store.add_link(
             src_ref_id=canvas,
             dst_ref_id=draft,
-            dst_pos=int(row[0]),
-            relation="figure-in",
+            dst_pos=0,
+            relation=validate_relation("figure-in", store=store),
         )
         page = store.dependants(canvas, depth=1)
         assert [(row.ref_id, row.relation) for row in page.rows] == [
@@ -66,7 +97,12 @@ class TestDirection:
         ]
         assert store.dependants(draft).rows == ()
 
-        store.drafts.link_figure_canvas(anchor.chunk_id, canvas)
+        store.add_link(
+            src_ref_id=draft,
+            src_pos=0,
+            dst_ref_id=canvas,
+            relation=validate_relation("has-figure", store=store),
+        )
         assert [row.ref_id for row in store.dependants(canvas).rows] == [draft]
         assert store.dependants(draft).rows == ()
 
@@ -167,7 +203,11 @@ class TestInverseSpellingDirections:
         figure = store.insert_ref(
             kind="draft", slug="depicting2026fig", title="the depicting figure"
         ).id
-        store.add_link(src_ref_id=thing, dst_ref_id=figure, relation="depicted-in")
+        store.add_link(
+            src_ref_id=thing,
+            dst_ref_id=figure,
+            relation=validate_relation("depicted-in", store=store),
+        )
         assert [r.ref_id for r in store.dependants(thing).rows] == [figure]
         assert store.dependants(figure).rows == ()
 

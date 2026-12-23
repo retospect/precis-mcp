@@ -29,78 +29,11 @@ _HANDLERS = Path(__file__).resolve().parent.parent / "src" / "precis" / "handler
 #: Sites left hand-rolled on purpose — ``(file, enclosing def/class
 #: name)`` → why. ``<module>`` matches a file-level statement.
 _ALLOWLIST: dict[tuple[str, str], str] = {
-    (
-        "_paper_tables.py",
-        "_render_table",
-    ): "reprints the paper's stored markdown grid — the '|' cells are content, plus a per-row 'ragged' marker with no cell column",
-    (
-        "cad.py",
-        "_connectivity_note",
-    ): "one-line warning prose listing disconnected body groups, not record rows",
-    (
-        "todo.py",
-        "_check_plan_meta",
-    ): "' | ' inside an error next= enumeration of accepted shapes — not output rows",
-    (
-        "_mode_help.py",
-        "require_mode",
-    ): "' | ' inside an error options enumeration — not output rows",
-    (
-        "_measure_render.py",
-        "result_line",
-    ): "single-line measure row shared with quest/tick prompt lists — needs the multi-caller row-shape refactor (M)",
-    (
-        "quest.py",
-        "_render_measures",
-    ): "8-field measure row — needs a column design call before it tables (M)",
-    (
-        "draft.py",
-        "_render_outline",
-    ): "depth-indented outline rows ('\\t' size suffix inside the handle cell) — tree+size hybrid, needs row-shape design (M)",
-    (
-        "draft.py",
-        "_row",
-    ): "level-map row builder, same '\\t' size-suffix shape as the outline (M)",
-    (
-        "draft.py",
-        "_window_rows",
-    ): "level-map window rows, same shape (M)",
-    (
-        "_finding_edit.py",
-        "edit",
-    ): "' | ' inside an error-prose mode enumeration — not output rows",
-    (
-        "_gripe_fix.py",
-        "validate_patch",
-    ): "' | ' inside an error-prose session-format enumeration — not output rows",
-    (
-        "_memory_retire.py",
-        "scan_mentions",
-    ): "' | ' is the tsquery OR operator, not output rows",
-    (
-        "cad.py",
-        "_render_mold",
-    ): "' | ' inside an error-prose layout enumeration — not output rows",
-    (
-        "_numeric_ref.py",
-        "_count_group_label",
-    ): "the 'v1 | v2' facet-label join — machine-parsed count contract shared by the 'label: n' rows and the 'other:' tail names (agents + tests read it)",
-    (
-        "finding.py",
-        "_finding_count_view",
-    ): "same 'label: n' count contract, finding's copy",
-    (
-        "paper.py",
-        "_count_view",
-    ): "same 'label: n' count contract, paper's copy",
-    (
-        "_python_params.py",
-        "render_param",
-    ): "single-param hint/default/drift line — k:v pairs on one card, not a row table",
-    (
-        "_numeric_ref.py",
-        "_id_lines",
-    ): "view='list' handle+summary+chips line with a '\\t' size suffix — pending conversion to the list table (M)",
+    ("_numeric_ref.py", "_count_group_label"): "the 'v1 | v2' facet-label join — "
+    "machine-parsed count contract "
+    "shared by the 'label: n' rows and "
+    "the 'other:' tail names (agents + "
+    "tests read it)",
 }
 
 

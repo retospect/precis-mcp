@@ -26,6 +26,7 @@ from precis import slice_reader_scope
 from precis.mcp_identity import CapabilityIdentity
 from precis.oauth.store import OAuthIdentity
 from precis.runtime import PrecisRuntime
+from precis.store import Store
 from precis.tools import core as tools_core
 from precis.tools import mcp_slim
 from precis.tools.mcp_slim import Folded, fold_call, make_slim_verb
@@ -1184,10 +1185,25 @@ def _full_names(verb: str) -> list[str]:
 
 
 @pytest.fixture
-def booted(
-    monkeypatch: pytest.MonkeyPatch, runtime_with_store: PrecisRuntime
-) -> PrecisRuntime:
-    """The real handlers: undo the stub of ``_handler_top_level``."""
+def booted(monkeypatch: pytest.MonkeyPatch, store: Store) -> PrecisRuntime:
+    """Compare every supported handler with the real folding rules."""
+    from precis.config import PrecisConfig
+    from precis.dispatch import boot
+
+    monkeypatch.setenv("PRECIS_JOB_RUN", "1")
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory,todo,alert,seal")
+    runtime_with_store = PrecisRuntime(config=PrecisConfig(), hub=boot(store=store))
+    assert set(runtime_with_store.hub.handlers) == {
+        "handle",
+        "job",
+        "profile",
+        "schema",
+        "skill",
+        "memory",
+        "todo",
+        "seal",
+        "alert",
+    }
     monkeypatch.setattr(mcp_slim, "_handler_top_level", _REAL_HANDLER_TOP_LEVEL)
     monkeypatch.setattr(tools_core, "_runtime", runtime_with_store)
     return runtime_with_store
@@ -1200,7 +1216,7 @@ def test_fold_routing_equals_slim_for_every_handler_and_core_name(
     """For every registered kind, verb and full-signature name,
     ``slim(args={key: v})`` and ``fold_call(flat={key: v})`` give one call
     (or one refusal)."""
-    checked = 0
+    checked = set()
     for kind, handler in sorted(booted.hub.handlers.items()):
         for verb in ("put", "edit", "search"):
             if getattr(handler, verb, None) is None:
@@ -1224,8 +1240,13 @@ def test_fold_routing_equals_slim_for_every_handler_and_core_name(
                 # the legacy reading (key as a top-level extra) folds the same
                 legacy = fold_call(verb, kind, {key: "v"}, legal_flat=False)
                 assert legacy.call == got.call or legacy.refusal is not None
-                checked += 1
-    assert checked > 1000
+                checked.add((kind, verb, key))
+    for verb in ("put", "edit", "search"):
+        assert _full_names(verb)
+        for key in _full_names(verb):
+            assert ("memory", verb, key) in checked
+            assert ("todo", verb, key) in checked
+    assert ("job", "search", "q") in checked
 
 
 def _accepted(verb: str, kind: str) -> frozenset[str] | None:
@@ -1240,7 +1261,7 @@ def test_fold_routing_for_get_and_delete_follows_the_rule(
         "get": {"id", "view", "q", "extent"},
         "delete": {"id", "mode", "reason", "dry_run"},
     }
-    checked = 0
+    checked = set()
     for kind, handler in sorted(booted.hub.handlers.items()):
         for verb in ("get", "delete"):
             if getattr(handler, verb, None) is None:
@@ -1252,8 +1273,12 @@ def test_fold_routing_for_get_and_delete_follows_the_rule(
                 want: dict[str, Any] = {"kind": kind}
                 want.update({key: "v"} if top else {"args": {key: "v"}})
                 assert got == want, (kind, verb, key)
-                checked += 1
-    assert checked > 100
+                checked.add((kind, verb, key))
+    for verb in ("get", "delete"):
+        for key in core_names[verb]:
+            assert ("memory", verb, key) in checked
+            assert ("todo", verb, key) in checked
+    assert ("job", "get", "id") in checked
 
 
 #: Pinned pairs of T2 section 1.5 (an args key that is also a core-signature

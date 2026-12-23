@@ -301,6 +301,7 @@ def _leaf_terms(leaf: _Leaf) -> set[str]:
     """Matchable terms of a leaf: slug plus normalised name and aliases —
     the same surface ``taxon_find_by_term`` resolves."""
     from precis.reading.concepts import normalize_name
+
     from precis.utils.text import slugify
 
     terms = {str(leaf.meta.get("slug") or slugify(leaf.title))}
@@ -313,6 +314,7 @@ def _leaf_terms(leaf: _Leaf) -> set[str]:
 def _member_candidates(title: str, pool: dict[int, _Leaf]) -> list[_Leaf]:
     """Live leaves a member title resolves to (slug, name or alias)."""
     from precis.reading.concepts import normalize_name
+
     from precis.utils.text import slugify
 
     slug, norm = slugify(title), normalize_name(title)

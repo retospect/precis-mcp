@@ -208,7 +208,7 @@ def test_section_eye_fisheye_renders_graduated_span(
 ) -> None:
     _tree_corpus(monkeypatch)
     # ~0 is the ``# T`` head chunk; ~2 is the Beta section.
-    out = render_eye(None, "sk:a~2", "fisheye")
+    out = render_eye("sk:a~2", "fisheye")
     assert out.startswith("sk:a~2 [skill] Beta")
     # verbatim center
     assert "▸ a~2 [section]\n## Beta\nbeta body text." in out
@@ -220,13 +220,13 @@ def test_section_eye_fisheye_renders_graduated_span(
 
 def test_section_eye_content_rungs(monkeypatch: pytest.MonkeyPatch) -> None:
     _tree_corpus(monkeypatch)
-    kwd = render_eye(None, "sk:a~2", "kwd")
+    kwd = render_eye("sk:a~2", "kwd")
     assert kwd.startswith("· sk:a~2")
     assert "\n" not in kwd
-    summary = render_eye(None, "sk:a~2", "summary")
+    summary = render_eye("sk:a~2", "summary")
     assert "▸ a~2 [section]" in summary
     assert "beta body text." in summary
-    verbatim = render_eye(None, "sk:a~2", "verbatim")
+    verbatim = render_eye("sk:a~2", "verbatim")
     assert "beta body text." in verbatim
     assert "alpha body text." not in verbatim  # the section alone
 
@@ -234,14 +234,14 @@ def test_section_eye_content_rungs(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_section_eye_out_of_range_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     _tree_corpus(monkeypatch)
     with pytest.raises(ValueError, match="no section ~9"):
-        render_eye(None, "sk:a~9", "fisheye")
+        render_eye("sk:a~9", "fisheye")
 
 
 def test_section_eye_1hop_appends_the_wikilink_ring(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _tree_corpus(monkeypatch)
-    out = render_eye(None, "sk:a~2", "fisheye+1hop")
+    out = render_eye("sk:a~2", "fisheye+1hop")
     assert "▸ a~2 [section]" in out
     assert "— linked (1 hop) —" in out
     assert "see-also-by: sk:b" in out
@@ -253,7 +253,7 @@ def test_whole_skill_eye_fisheye_is_the_section_map(
     """Never a page: the whole-skill fisheye eye is one ~N row per
     section; the body shows only at the verbatim rung."""
     _install_corpus(monkeypatch, {"a": _big_md()})
-    out = render_eye(None, "sk:a", "fisheye")
+    out = render_eye("sk:a", "fisheye")
     assert out.startswith("sk:a [skill]")
     assert "sections (drill:" in out
     assert "a~0" in out
@@ -261,7 +261,7 @@ def test_whole_skill_eye_fisheye_is_the_section_map(
     assert _DEEP_2 not in out
     # The map row carries the heading, and the questions with it.
     assert "Resetting the ledger" in out
-    verbatim = render_eye(None, "sk:a", "verbatim")
+    verbatim = render_eye("sk:a", "verbatim")
     assert _DEEP_0 in verbatim
     # ``extent='verbatim'`` is the complete read (gr568808) — the whole
     # body, never a capped head pointing at the deprecated full=true.
@@ -277,7 +277,7 @@ def test_whole_skill_eye_summary_rung_is_the_synopsis(
         monkeypatch,
         {"a": _md(front="flavor: reference\nsummary: the one-line gist", body="# T\n")},
     )
-    out = render_eye(None, "sk:a", "summary")
+    out = render_eye("sk:a", "summary")
     assert "the one-line gist" in out
 
 
@@ -337,22 +337,22 @@ def test_skill_eye_read_scope_stubs_write_only_skill(
     drill past it either."""
     _scoped_corpus(monkeypatch)
     for rung in ("summary", "verbatim", "fisheye", "fisheye+1hop"):
-        out = render_eye(None, "sk:w-put", rung)
+        out = render_eye("sk:w-put", rung)
         assert "write recipes omitted" in out, rung
         assert 'create {"path": "x/put"' not in out, rung
-    out = render_eye(None, "sk:w-put~1", "verbatim")
+    out = render_eye("sk:w-put~1", "verbatim")
     assert "write recipes omitted" in out
     assert 'create {"path": "x/put"' not in out
     # The bookmark rung stays a bookmark — the stub itself only ever
     # shows title + summary, so the one line leaks nothing.
-    assert render_eye(None, "sk:w-put", "kwd").startswith("· sk:w-put [skill]")
+    assert render_eye("sk:w-put", "kwd").startswith("· sk:w-put [skill]")
 
 
 def test_skill_eye_write_scope_serves_write_only_body(
     monkeypatch: pytest.MonkeyPatch, write_scope: None
 ) -> None:
     _scoped_corpus(monkeypatch)
-    out = render_eye(None, "sk:w-put", "verbatim")
+    out = render_eye("sk:w-put", "verbatim")
     assert 'create {"path": "x/put"' in out
     assert "write recipes omitted" not in out
 
@@ -365,18 +365,18 @@ def test_skill_eye_read_scope_drops_fenced_section_body(
     pointer in place of the recipe — on the verbatim body, the section
     map and the section eye itself."""
     _scoped_corpus(monkeypatch)
-    body = render_eye(None, "sk:mixed", "verbatim")
+    body = render_eye("sk:mixed", "verbatim")
     assert "how to read a ref safely" in body
     assert "write recipe omitted" in body
     assert 'create {"path": "x/put"' not in body
     # ~2 is the fenced section: heading and address survive, the body
     # is the pointer.
-    section = render_eye(None, "sk:mixed~2", "verbatim")
+    section = render_eye("sk:mixed~2", "verbatim")
     assert "Secret write part" in section
     assert "write recipe omitted" in section
     assert 'create {"path": "x/put"' not in section
     # The map keeps the row (address stability) without quoting it.
-    fmap = render_eye(None, "sk:mixed", "fisheye")
+    fmap = render_eye("sk:mixed", "fisheye")
     assert "Secret write part" in fmap
     assert 'create {"path": "x/put"' not in fmap
 
@@ -385,21 +385,20 @@ def test_skill_eye_write_scope_strips_markers(
     monkeypatch: pytest.MonkeyPatch, write_scope: None
 ) -> None:
     _scoped_corpus(monkeypatch)
-    body = render_eye(None, "sk:mixed~2", "verbatim")
+    body = render_eye("sk:mixed~2", "verbatim")
     assert 'create {"path": "x/put"' in body
     assert "{write}" not in body
     assert "write recipe omitted" not in body
 
 
-def test_skill_eye_resolves_served_aliases(skill: SkillHandler) -> None:
-    """``extent=`` takes the ids ``get`` takes: a registered served
-    alias (gr524267) resolves on the eye — the packaged corpus is the
-    real one here, no fixture needed."""
-    out = skill.eye(id="precis-part-help", extent="verbatim").body
-    assert out.startswith("sk:precis-part-help [skill]")
-    # The alias's canonical target minted the section map handles.
-    fmap = skill.eye(id="precis-part-help", extent="fisheye").body
-    assert "precis-part-select-help~0" in fmap
+def test_skill_eye_resolves_served_aliases(skill: SkillHandler, monkeypatch) -> None:
+    from precis.handlers.skill import _SKILL_SLUG_ALIASES
+
+    monkeypatch.setitem(_SKILL_SLUG_ALIASES, "probe-guide", "precis-link-help")
+    out = skill.eye(id="probe-guide", extent="verbatim").body
+    assert out.startswith("sk:probe-guide [skill]")
+    fmap = skill.eye(id="probe-guide", extent="fisheye").body
+    assert "precis-link-help~0" in fmap
 
 
 def test_skill_eye_slash_without_corpus_stays_unresolvable(
@@ -410,4 +409,4 @@ def test_skill_eye_slash_without_corpus_stays_unresolvable(
     silent repoint at the packaged corpus."""
     _tree_corpus(monkeypatch)
     with pytest.raises(ValueError, match="no live skill"):
-        render_eye(None, "sk:wt-alpha/a", "fisheye")
+        render_eye("sk:wt-alpha/a", "fisheye")

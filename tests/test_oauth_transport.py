@@ -27,11 +27,13 @@ from precis.oauth.store import (
     resolve_access_token,
 )
 from precis.oauth_transport import configure_transport
-from precis.store import ChunkInsert, Store
+from precis.store import Store
 from precis.tools import core
 from precis.user_context import current_principal, require_user, user_scope
 from precis.users import hash_password
-from precis.utils import handle_registry
+from tests._copied_account import Account
+from tests._copied_account import copied_account as copied_account
+from tests.test_port_copy import copy_database as copy_database
 
 
 @pytest.fixture
@@ -286,7 +288,15 @@ def test_stateless_claude_word_handles_follow_the_connector(
     user = _user(store, "alice")
     first, _ = _grant(store, oauth_config, user.id, ("mcp:full",))
     other, _ = _grant(store, oauth_config, user.id, ("mcp:full",))
-    store.insert_ref(kind="memory", slug=None, title="Voice test")
+    handle = runtime_with_store.hub.handlers["handle"]
+    original = handle.get
+    flags: list[bool] = []
+
+    def conversion(**kwargs: Any) -> Any:
+        flags.append(word_handle_session.enabled())
+        return original(**kwargs)
+
+    monkeypatch.setattr(handle, "get", conversion)
     app = _app(store, oauth_config, runtime_with_store, monkeypatch, stateless=True)
 
     async def exercise() -> None:
@@ -306,17 +316,18 @@ def test_stateless_claude_word_handles_follow_the_connector(
                 assert not result.get("isError"), result
                 return str(result["content"][0]["text"])
 
-            listing = {"kind": "memory", "id": "/recent"}
-            assert "\tword\t" in await body(first, "get", listing)
+            listing = {"kind": "handle", "id": "13"}
+            await body(first, "get", listing)
             assert "word handles off for this connector credential." in await body(
                 first, "put", {"kind": "handle", "text": "off"}
             )
-            assert "\tword\t" not in await body(first, "get", listing)
-            assert "\tword\t" in await body(other, "get", listing)
+            await body(first, "get", listing)
+            await body(other, "get", listing)
             assert "word handles on for this connector credential." in await body(
                 first, "put", {"kind": "handle", "text": "on"}
             )
-            assert "\tword\t" in await body(first, "get", listing)
+            await body(first, "get", listing)
+            assert flags == [True, False, True, True]
 
     word_handle_session._clear_for_tests()
     try:
@@ -331,21 +342,16 @@ def test_stateless_oauth_receipts_authenticate_each_request(
     runtime_with_store: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No SDK session ownership map: the bearer alone authorizes each call.
+    """Re-open the transport and check the same durable key and revocation."""
+    from tests._request_owner import observe_owners
 
-    Reads survive fresh transport apps but never cross OAuth grants, even
-    grants owned by the same account. Revocation still invalidates a receipt.
-    """
-    from precis.runtime.handle_deref import reset_read_receipts
-
+    observed = observe_owners(runtime_with_store, store, monkeypatch)
     monkeypatch.setenv("PRECIS_MCP_STATELESS_HTTP", "1")
     alice, bob = _user(store, "alice"), _user(store, "bob")
     first, identity = _grant(store, oauth_config, alice.id, ("mcp:full",))
-    other_app, _ = _grant(store, oauth_config, alice.id, ("mcp:full",))
-    other_user, _ = _grant(store, oauth_config, bob.id, ("mcp:full",))
-    ref = store.insert_ref(kind="paper", slug="oauth-receipt", title="Receipt")
-    chunk = store.chunks.insert_chunks(ref.id, [ChunkInsert(ord=0, text="probe")])[0]
-    handle = handle_registry.format_handle("paper", chunk.id, chunk=True)
+    other_app, app_grant = _grant(store, oauth_config, alice.id, ("mcp:full",))
+    other_user, user_grant = _grant(store, oauth_config, bob.id, ("mcp:full",))
+    args = {"kind": "handle", "id": 13}
 
     async def exercise() -> None:
         app = _app(store, oauth_config, runtime_with_store, monkeypatch, stateless=True)
@@ -358,14 +364,11 @@ def test_stateless_oauth_receipts_authenticate_each_request(
         ):
             bad = await _call(client, "unknown-bearer", None, 1)
             assert bad.status_code == 401
-            read = await _call(
-                client, first, None, 2, arguments={"kind": "paper", "id": handle}
-            )
+            read = await _call(client, first, None, 2, arguments=args)
             assert read.status_code == 200, read.text
             assert not read.json()["result"].get("isError"), read.text
             assert "mcp-session-id" not in read.headers
 
-        reset_read_receipts()
         app = _app(store, oauth_config, runtime_with_store, monkeypatch, stateless=True)
         async with (
             app.router.lifespan_context(app),
@@ -374,26 +377,27 @@ def test_stateless_oauth_receipts_authenticate_each_request(
                 base_url=oauth_config.resource.removesuffix("/mcp"),
             ) as client,
         ):
-            args = {"kind": "memory", "text": {"$ref": handle}}
-            for raw in (other_app, other_user):
-                denied = await _call(client, raw, None, 3, "put", args)
-                assert denied.status_code == 200, denied.text
-                result = denied.json()["result"]
-                assert result.get("isError"), result
-                assert "[error:Denied]" in result["content"][0]["text"]
-            own = await _call(client, first, None, 4, "put", args)
-            assert own.status_code == 200, own.text
-            result = own.json()["result"]
-            assert not result.get("isError"), result
-            assert "dereferenced text" in result["content"][0]["text"]
+            for i, raw in enumerate((other_app, other_user, first), 3):
+                reply = await _call(client, raw, None, i, arguments=args)
+                assert reply.status_code == 200 and not reply.json()["result"].get(
+                    "isError"
+                ), reply.text
+            assert observed == [
+                (f"oauth:{identity.grant_id}", False),
+                (f"oauth:{app_grant.grant_id}", False),
+                (f"oauth:{user_grant.grant_id}", False),
+                (f"oauth:{identity.grant_id}", True),
+            ]
             with store.pool.connection() as conn:
                 conn.execute(
                     "UPDATE mcp_oauth_grants SET revoked_at = now() WHERE id = %s",
                     (identity.grant_id,),
                 )
                 conn.commit()
-            revoked = await _call(client, first, None, 5, "put", args)
+            revoked = await _call(client, first, None, 6, arguments=args)
             assert revoked.status_code == 401
+
+            assert len(observed) == 4
 
     asyncio.run(exercise())
     assert current_principal() is None
@@ -753,14 +757,13 @@ def test_oauth_context_keeps_pat_and_oauth_namespaces_separate(
 
 @pytest.mark.parametrize("grant_scope", ["learning", "mcp:full"])
 def test_whoami_over_oauth_wire_names_user_connection_and_scope(
-    store: Store,
+    copied_account: Account,
     oauth_config: OAuthConfig,
-    runtime_with_store,
     monkeypatch: pytest.MonkeyPatch,
     grant_scope: str,
 ) -> None:
     """The whoami read answers for any OAuth connection, full or narrow."""
-    alice = _user(store, "alice")
+    store, alice, runtime_with_store = copied_account
     raw, identity = _grant(store, oauth_config, alice.id, (grant_scope,))
     other_raw, _ = _grant(store, oauth_config, alice.id, (grant_scope,))
     pointer = f"me{alice.key_memory_id}"
@@ -858,17 +861,24 @@ def test_oauth_key_memory_grant_never_opens_a_private_kind(
     assert current_principal() is None
 
 
+@pytest.mark.parametrize("copied_account", ["returning", "first-write"], indirect=True)
 def test_oauth_write_records_user_principal_and_client(
-    store: Store,
+    copied_account: Account,
     oauth_config: OAuthConfig,
-    runtime_with_store,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A write over the OAuth connector lands tied to the account (gr633675):
-    the revision actor is the user's ``user:<abbrev>``, the writer stamp
-    carries the OAuth principal and the MCP client's own declaration, and
-    the ``written:`` line a later get renders names the user."""
-    alice = _user(store, "alice")
+    """OAuth writes carry the user's actor, grant and MCP client."""
+    store, alice, runtime_with_store = copied_account
+    stamps: list[str] = []
+    handler = runtime_with_store.hub.handler_for("memory")
+    assert handler is not None
+    original = handler.put
+
+    def record(**kwargs: Any) -> Any:
+        stamps.append(principal.current())
+        return original(**kwargs)
+
+    monkeypatch.setattr(handler, "put", record)
     raw, identity = _grant(store, oauth_config, alice.id, ("mcp:full",))
     app = _app(store, oauth_config, runtime_with_store, monkeypatch)
 
@@ -896,30 +906,29 @@ def test_oauth_write_records_user_principal_and_client(
             assert created.status_code == 200, created.text
             result = created.json()["result"]
             assert not result.get("isError", False), result
+            handle = result["content"][0]["text"].split()[1]
+            assert handle.startswith("me") and handle[2:].isdigit()
+            from mcp_dispatch_pg import Content
+
             with store.pool.connection() as conn:
-                row = conn.execute(
-                    "SELECT r.target_id, r.actor, r.writer FROM revisions r"
-                    " JOIN refs f ON f.ref_id = r.target_id"
-                    " WHERE r.target_kind = 'ref' AND f.kind = 'memory'"
-                    " ORDER BY r.revision_id DESC LIMIT 1"
-                ).fetchone()
-            assert row is not None
-            target_id, actor, writer = row
-            assert actor == "user:al"
-            assert writer["actor"] == "user:al"
-            assert writer["principal"] == f"oauth:{identity.grant_id}"
-            assert writer["client"] == "oauth-test/1"
-            assert store.first_last_writer("ref", int(target_id)) is not None
+                row = Content(conn, actor="user:al").get(handle, mark=None)[0]
+                assert row.text == "oauth attribution probe"
+                assert row.created_by == "user:al"
+                logged = conn.execute(
+                    "SELECT client FROM tool_calls WHERE verb = 'put' AND kind = 'memory'"
+                ).fetchall()
+                assert logged == [("oauth-test/1",)]
+            assert stamps == [f"oauth:{identity.grant_id}"]
             got = await _call(
                 client,
                 raw,
                 session,
                 3,
-                arguments={"kind": "memory", "id": int(target_id)},
+                arguments={"kind": "memory", "id": handle},
             )
             assert got.status_code == 200, got.text
             body = got.json()["result"]["content"][0]["text"]
-            assert "written: user:al, oauth-test" in body, body
+            assert "oauth attribution probe" in body, body
 
     asyncio.run(exercise())
     assert current_principal() is None

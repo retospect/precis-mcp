@@ -38,7 +38,6 @@ def worker_setup(monkeypatch: pytest.MonkeyPatch) -> None:
     def forbidden(*args: Any, **kwargs: Any) -> Any:
         pytest.fail("yield checks must compare keys without a legacy read or a pick")
 
-    monkeypatch.setattr(common.jobrow_live, "lane_waiter", forbidden)
     monkeypatch.setattr(Ranking, "next", forbidden)
 
 

@@ -105,8 +105,6 @@ def row_to_task(row: dict[str, Any], doc_card: str) -> dict[str, Any]:
 
 def sample_rows(conn: Any, *, n: int, seed: str) -> list[dict[str, Any]]:
     """Stratified sample: ~25% incumbent-tag chunks (as many as exist), rest prose."""
-    from psycopg.rows import dict_row
-
     from precis.workers.llm_summarize import (
         MAX_CHUNK_CHARS,
         MIN_CHUNK_CHARS,
@@ -114,6 +112,7 @@ def sample_rows(conn: Any, *, n: int, seed: str) -> list[dict[str, Any]]:
         SUMMARIZER_NAME,
         _is_numeric_dump,
     )
+    from psycopg.rows import dict_row
 
     base = {
         "summarizer": SUMMARIZER_NAME,
@@ -144,9 +143,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", default=DEFAULT_OUT)
     args = ap.parse_args(argv)
 
+    from precis.workers.llm_summarize import fetch_doc_card
+
     from precis.cli._common import resolve_dsn
     from precis.store.store import Store
-    from precis.workers.llm_summarize import fetch_doc_card
 
     store = Store.connect(resolve_dsn(args.database_url))
     try:

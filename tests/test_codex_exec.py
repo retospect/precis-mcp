@@ -435,7 +435,7 @@ def test_route_codex_quota_pauses_and_falls_through(
 
             return SimpleNamespace(text="local answered", total_tokens=3)
 
-    monkeypatch.setattr("precis.workers.llm_summarize.LlmClient", _FakeClient)
+    monkeypatch.setattr("precis.utils.llm.local_client.LlmClient", _FakeClient)
 
     out = route(LlmRequest(tier=Tier.BIG, prompt="x", tools_needed=False))
     assert out.error is None

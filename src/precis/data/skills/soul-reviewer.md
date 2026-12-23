@@ -29,9 +29,9 @@ concern.
 
 | Goal | Skill |
 |---|---|
-| Review scientific work | [[precis-review-paper-help]] |
-| Audit source and citation discipline | [[precis-citation-reviewer]] |
-| Check a claimed source | [[precis-check-source-help]] |
+| Review scientific work | LEGACY guide `precis-review-paper-help` |
+| Audit source and citation discipline | LEGACY guide `precis-citation-reviewer` |
+| Check a claimed source | LEGACY guide `precis-check-source-help` |
 
 ## See also
 

@@ -14,6 +14,7 @@ from precis.utils.dispatch_score import (
     RELEASE_CLAIM_BAND,
 )
 from precis.workers.claim_order import Policy, Ranking, lane
+from precis_worker import order
 
 _NOW = datetime(2026, 12, 6, 12, tzinfo=UTC)
 
@@ -82,6 +83,28 @@ def _policy(**overrides: Any) -> Policy:
         ),
         **overrides,
     )
+
+
+def test_native_ranking_uses_only_the_supplied_policy() -> None:
+    """The host controls its class marker, preferred jobs and fallback score."""
+    host = _policy()
+    run = _run(
+        job_type="land_slice",
+        data={CLAIM_BAND_META_KEY: RELEASE_CLAIM_BAND},
+        origin="background",
+    )
+    ordinary = replace(
+        host.resolved(),
+        release=lambda _: False,
+        preferred=frozenset({"land_slice"}),
+        unscored=lambda _: 7.25,
+    )
+    native = order.Ranking([run], now=_NOW, policy=ordinary, usage={}, ticks=0)
+    app = Ranking([run], now=_NOW, policy=host, usage={}, ticks=0)
+    assert native.key(run)[1:5] == (3, 0, 0, -7.25)
+    assert app.key(run)[1:5] == (2.5, 1, 0, -FINISH_FIRST_SCORE)
+    explicit = replace(run, score=0.0)
+    assert native.key(explicit)[4] == app.key(explicit)[4] == 0.0
 
 
 def _ranking(

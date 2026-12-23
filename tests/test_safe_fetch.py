@@ -454,24 +454,6 @@ def test_dns_stall_raises_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
         release.set()
 
 
-def test_datasheet_download_classifies_dns_stall_as_transient(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
-    from precis.workers.job_types import datasheet_pull as dp
-
-    release = threading.Event()
-    monkeypatch.setattr(
-        socket, "getaddrinfo", lambda *_a, **_k: release.wait(30) and []
-    )
-    monkeypatch.setattr(dp, "_FETCH_TIMEOUT_S", 0.3)
-    try:
-        with pytest.raises(dp._Failed) as ei:
-            dp._download("http://stall.test/x.pdf", tmp_path / "x.pdf")
-    finally:
-        release.set()
-    assert ei.value.reason == "fetch_timeout"
-
-
 def test_dns_normal_resolve_still_passes_bounded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

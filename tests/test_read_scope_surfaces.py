@@ -122,10 +122,12 @@ def test_verb_skill_stub_on_real_corpus(skill: SkillHandler, read_scope: None) -
     body = skill.get(id="precis-put-help").body
     assert "summary:" in body
     assert "write recipes omitted" in body
-    assert 'create {"path": "gripe/put", "text": "..."}' in body
+    assert 'create {"path": "todo/put", "tags": ["gripe"], "text": "..."}' in body
     # The stub carries no recipe lines — the only put( left is the
     # gripe carve-out inside the pointer.
-    rest = body.replace('create {"path": "gripe/put", "text": "..."}', "")
+    rest = body.replace(
+        'create {"path": "todo/put", "tags": ["gripe"], "text": "..."}', ""
+    )
     assert "put(" not in rest
 
 
@@ -135,7 +137,7 @@ def test_verb_skill_write_scope_serves_the_real_body(
     # ``full=true``: a default read of a >6 kB skill serves the section
     # index (gr568475), and the asserted lines live in the body.
     body = skill.get(id="precis-put-help", full=True).body
-    assert "mint new refs" in body
+    assert "Create a record or add a comment" in body
     assert "write recipes omitted" not in body
 
 
@@ -324,42 +326,34 @@ def test_fence_semantic_hits_dedups_hidden_by_slug(
     assert hidden == {"w-put"}
 
 
-# ── land-review fixes ────────────────────────────────────────────────
+# Keep the explanatory sections and hide just the marked recipe.
 
 
-def test_taproot_mint_keeps_rubric_and_drops_only_recipe_sections(
+def test_alert_keeps_read_sections_and_hides_write_recipe(
     skill: SkillHandler, read_scope: None
 ) -> None:
-    """Land review 1: precis-taproot-mint-help is NOT whole-skill write
-    — the claim rubric/notation policy stays readable; only the two
-    mint recipe sections drop to the pointer. ``full=true`` reads the
-    scope-rendered body — a default read of this size serves the
-    section index (gr568475), where the pointer line and the ``##``
-    marker the assertions name are not index rows."""
-    body = skill.get(id="precis-taproot-mint-help", full=True).body
-    assert "Claim admissibility" in body
-    assert "Notation canon" in body
-    assert "## Mint a claim hub" in body  # the slot's heading stays
+    body = skill.get(id="precis-alert-help", full=True).body
+    assert "How do I interpret old alerts?" in body
+    assert "## How do I acknowledge an alert?" in body
     assert "write recipe omitted" in body
-    assert "directed_mint" not in body  # the recipe bodies are gone
-    assert "precis taproot mint --spec" not in body
+    assert "ack:6h" not in body
+    assert "alert/tag" not in body
 
 
-def test_taproot_mint_write_scope_serves_full_body(skill: SkillHandler) -> None:
-    body = skill.get(id="precis-taproot-mint-help", full=True).body
-    assert "directed_mint" in body
-    assert "precis taproot mint --spec" in body
-    assert "Claim admissibility" in body
-    assert "{write}" not in body  # markers strip on serve
+def test_alert_write_scope_serves_full_body(skill: SkillHandler) -> None:
+    body = skill.get(id="precis-alert-help", full=True).body
+    assert "ack:6h" in body
+    assert "alert/tag" in body
+    assert "How do I interpret old alerts?" in body
+    assert "{write}" not in body
 
 
-def test_taproot_mint_write_render_is_byte_identical() -> None:
-    """The marked file's write render equals the pre-marking blob —
-    only the ``{write}`` suffixes differ, and they strip."""
+def test_alert_write_render_is_byte_identical() -> None:
+    """The write view strips only the section markers."""
     from precis.handlers.skill import _load_skills_map
     from precis.utils.skill_scope import render as scope_render
 
-    text = _load_skills_map()["precis-taproot-mint-help"]
+    text = _load_skills_map()["precis-alert-help"]
     write, _ = scope_render(text, "write")
     unmarked = text.replace(" {write}\n", "\n")
     assert write == unmarked

@@ -45,7 +45,10 @@ def read_scope(monkeypatch: pytest.MonkeyPatch) -> None:
 ROWS = [
     ('get {"path": "memory/get", "id": "me1"}', "read the memory"),
     ('create {"path": "memory/put", "text": "x"}', "jot a note"),
-    ('create {"path": "gripe/put", "text": "misled"}', "report a problem"),
+    (
+        'create {"path": "todo/put", "tags": ["gripe"], "text": "misled"}',
+        "report a problem",
+    ),
     (
         'create {"path": "memory/edit", "id": "me1", "find": "a", "replace": "b"}',
         "fix it",
@@ -57,7 +60,9 @@ def test_next_section_drops_write_rows_in_read_scope(read_scope: None) -> None:
     body = render_next_section(ROWS)
     assert "Next:" in body
     assert 'get {"path": "memory/get"' in body
-    assert 'create {"path": "gripe/put", "text": "misled"}' in body  # the carve-out
+    assert (
+        'create {"path": "todo/put", "tags": ["gripe"], "text": "misled"}' in body
+    )  # the carve-out
     assert 'create {"path": "memory/put"' not in body
     assert 'create {"path": "memory/edit"' not in body
 
@@ -89,7 +94,7 @@ def test_hint_bus_drops_write_recipe_hints(read_scope: None) -> None:
         )
         bus.emit(
             Hint(
-                text='report it: create {"path": "gripe/put", "text": "misled"}',
+                text='report it: create {"path": "todo/put", "tags": ["gripe"], "text": "misled"}',
                 topic="b",
             )
         )
@@ -97,7 +102,9 @@ def test_hint_bus_drops_write_recipe_hints(read_scope: None) -> None:
         hints = bus.collect()
     texts = [h.text for h in hints]
     assert not any('create {"path": "memory/put"' in t for t in texts)
-    assert any('create {"path": "gripe/put"' in t for t in texts)  # the carve-out
+    assert any(
+        'create {"path": "todo/put", "tags": ["gripe"]' in t for t in texts
+    )  # the carve-out
     assert any('get {"path": "memory/get"' in t for t in texts)
 
 
@@ -129,7 +136,9 @@ def test_render_error_all_write_next_prints_the_pointer(read_scope: None) -> Non
     assert 'create {"path": "memory/put"' not in body
     assert 'create {"path": "memory/edit"' not in body
     assert "next: (write recipe omitted: this connection is read-only" in body
-    assert 'create {"path": "gripe/put", "text": "..."}' in body  # the door stays open
+    assert (
+        'create {"path": "todo/put", "tags": ["gripe"], "text": "..."}' in body
+    )  # the door stays open
     assert body.count("next:") == 1
 
 
@@ -155,10 +164,14 @@ def test_render_error_string_next_write_also_pointers(read_scope: None) -> None:
 
 def test_render_error_gripe_create_next_survives(read_scope: None) -> None:
     err = BadInput(
-        "nope", next='create {"path": "gripe/put", "text": "what went wrong"}'
+        "nope",
+        next='create {"path": "todo/put", "tags": ["gripe"], "text": "what went wrong"}',
     )
     body = _render(err)
-    assert 'next: create {"path": "gripe/put", "text": "what went wrong"}' in body
+    assert (
+        'next: create {"path": "todo/put", "tags": ["gripe"], "text": "what went wrong"}'
+        in body
+    )
 
 
 def test_render_error_write_scope_is_unchanged() -> None:
@@ -194,7 +207,7 @@ def test_hintcheck_passes_a_clean_read_scope_trailer(read_scope: None) -> None:
     body = (
         "rows\n\nNext:\n"
         'get {"path": "memory/get", "id": "me1"}\tread it\n'
-        'create {"path": "gripe/put", "text": "<what>"}\treport a problem\n'
+        'create {"path": "todo/put", "tags": ["gripe"], "text": "<what>"}\treport a problem\n'
     )
     hints = assert_hints_round_trip(body, lambda v, k: "ok")
     assert len(hints) == 2

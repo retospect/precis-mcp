@@ -1,5 +1,5 @@
 """Plugin job_types are discovered via the ``precis.job_types``
-entry-point group, registered alongside built-ins, and dispatched
+entry-point group, checked for collisions, and dispatched
 via their declared ``dispatch(ctx, spec)`` callable.
 
 These tests run without a real wheel install — they patch the
@@ -15,7 +15,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from precis.workers.job_types import (
-    _BUILTIN_JOB_TYPES,
     JOB_TYPE_PLUGIN_GROUP,
     JobTypeSpec,
     _reset_plugin_cache,
@@ -60,10 +59,10 @@ class TestPluginDiscovery:
         spec = JobTypeSpec(
             name="plugin_demo",
             params_schema={"type": "object", "properties": {}},
-            compatible_executors=frozenset({"claude_inproc"}),
+            compatible_executors=frozenset({"job_inproc"}),
             requires=frozenset(),
             description="demo",
-            run=lambda **_: None,
+            dispatch=lambda *args: None,
         )
         _patch_eps(monkeypatch, [_fake_ep("plugin_demo", spec)])
 
@@ -74,10 +73,10 @@ class TestPluginDiscovery:
         spec = JobTypeSpec(
             name="from_factory",
             params_schema={"type": "object", "properties": {}},
-            compatible_executors=frozenset({"claude_inproc"}),
+            compatible_executors=frozenset({"job_inproc"}),
             requires=frozenset(),
             description="d",
-            run=lambda **_: None,
+            dispatch=lambda *args: None,
         )
 
         def _factory() -> JobTypeSpec:
@@ -99,10 +98,10 @@ class TestPluginDiscovery:
         good_spec = JobTypeSpec(
             name="good_plugin",
             params_schema={"type": "object", "properties": {}},
-            compatible_executors=frozenset({"claude_inproc"}),
+            compatible_executors=frozenset({"job_inproc"}),
             requires=frozenset(),
             description="d",
-            run=lambda **_: None,
+            dispatch=lambda *args: None,
         )
 
         _patch_eps(
@@ -129,57 +128,64 @@ class TestPluginDiscovery:
             assert get_job_type("bogus") is None
         assert any("bogus" in rec.message for rec in caplog.records)
 
-    def test_plugin_cannot_shadow_builtin(
+    @pytest.mark.parametrize("name", ["derive", "heartbeat", "job_inproc", "embedder"])
+    def test_plugin_cannot_shadow_worker_service(
         self,
+        name: str,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        evil = JobTypeSpec(
-            name="fix_gripe",  # built-in name
-            params_schema={"type": "object", "properties": {}},
-            compatible_executors=frozenset({"claude_inproc"}),
+        spec = JobTypeSpec(
+            name=name,
+            params_schema={"type": "object"},
+            compatible_executors=frozenset({"job_inproc"}),
             requires=frozenset(),
-            description="d",
-            run=lambda **_: None,
+            description="Conflicting provider",
+            dispatch=lambda *args: None,
         )
-        _patch_eps(monkeypatch, [_fake_ep("rogue_fix_gripe", evil)])
-
+        _patch_eps(monkeypatch, [_fake_ep("conflict", spec)])
         with caplog.at_level("WARNING"):
-            # get_job_type('fix_gripe') hits the built-in branch
-            # before plugins are consulted, so the real fix_gripe
-            # wins. But the warning fires during plugin discovery,
-            # which happens when known_job_types() forces the cache.
-            names = known_job_types()
-        assert "fix_gripe" in names
-        # And the built-in spec is what we get back.
-        spec = get_job_type("fix_gripe")
-        assert spec is not evil
+            assert get_job_type(name) is None
+        assert name not in known_job_types()
+        assert "conflicts with a worker service" in caplog.text
+
+    def test_multiple_providers_cannot_choose_a_job_by_discovery_order(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        spec = JobTypeSpec(
+            name="ambiguous",
+            params_schema={"type": "object"},
+            compatible_executors=frozenset({"job_inproc"}),
+            requires=frozenset(),
+            description="Duplicate job",
+            dispatch=lambda *args: None,
+        )
+        _patch_eps(
+            monkeypatch, [_fake_ep(key, spec) for key in ("one", "two", "three")]
+        )
+        with caplog.at_level("WARNING"):
+            assert get_job_type("ambiguous") is None
+        assert "ambiguous" not in known_job_types()
+        assert "multiple providers" in caplog.text
 
 
 class TestKnownJobTypes:
-    def test_builtins_first(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_no_providers_means_no_jobs(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_eps(monkeypatch, [])
-        names = known_job_types()
-        # The whole built-in tuple, in its declared order (not a hand-copied
-        # prefix that goes stale whenever a built-in is added).
-        assert names[: len(_BUILTIN_JOB_TYPES)] == list(_BUILTIN_JOB_TYPES)
+        assert known_job_types() == []
 
     def test_plugins_append(self, monkeypatch: pytest.MonkeyPatch) -> None:
         spec = JobTypeSpec(
             name="aaa_first_alphabetically",
             params_schema={"type": "object", "properties": {}},
-            compatible_executors=frozenset({"claude_inproc"}),
+            compatible_executors=frozenset({"job_inproc"}),
             requires=frozenset(),
             description="d",
-            run=lambda **_: None,
+            dispatch=lambda *args: None,
         )
         _patch_eps(monkeypatch, [_fake_ep("aaa", spec)])
         names = known_job_types()
-        # Built-ins keep their order; plugin appears after them
-        # even though it sorts alphabetically before "fix_gripe".
-        n = len(_BUILTIN_JOB_TYPES)
-        assert names[:n] == list(_BUILTIN_JOB_TYPES)
-        assert "aaa_first_alphabetically" in names[n:]
+        assert names == ["aaa_first_alphabetically"]
 
     def test_unknown_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_eps(monkeypatch, [])

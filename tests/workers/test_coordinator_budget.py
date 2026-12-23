@@ -2,52 +2,64 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from contextlib import nullcontext
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from precis.store import Store, Tag
-from precis.workers.executors import coordinator
+from precis import jobrun
+from precis.store import Store
+from precis.testing import jobrun as fixtures
+from precis.workers import job_types
+from precis.workers.executors import _context, coordinator
 from precis.workers.executors._context import DispatchContext
 from precis.workers.executors._yield import Done, WakeWhen, Yield
 from precis.workers.job_types import JobTypeSpec
 from precis.workers.wake_runner import run_wake_pass
+from tests.test_job_swap_2 import worker_setup  # noqa: F401
+
+job_store_connection = fixtures.job_store_connection
+job_run_enabled = fixtures.job_run_enabled
+pytestmark = pytest.mark.usefixtures("job_run_enabled", "worker_setup")
 
 
 def _job(store: Store, *, steps: int = 1) -> int:
-    ref = store.insert_ref(
-        kind="job",
-        slug=None,
-        title="budget test",
-        meta={
-            "executor": "coordinator",
-            "job_type": "coordinator_budget_test",
-            "params": {"steps": steps},
-        },
-    )
-    store.add_tag(ref.id, Tag.closed("STATUS", "queued"), set_by="system")
-    return ref.id
+    with store.tx() as conn:
+        return jobrun.put(
+            conn,
+            "coordinator_budget_test",
+            "coordinator",
+            "worker",
+            params={"steps": steps},
+        )[0]
 
 
 def _snapshot(store: Store, ids: list[int]) -> dict[int, tuple[str, dict[str, Any]]]:
     with store.pool.connection() as conn:
-        rows = conn.execute(
-            "SELECT r.ref_id, t.value, r.meta FROM refs r "
-            "JOIN ref_tags rt USING (ref_id) JOIN tags t USING (tag_id) "
-            "WHERE r.ref_id = ANY(%s) AND t.namespace = 'STATUS'",
-            (ids,),
-        ).fetchall()
-    return {rid: (status, dict(meta)) for rid, status, meta in rows}
+        rows = jobrun.runs(conn, jobrun.Where(ids=ids))
+        snapshot = {}
+        for run in rows:
+            if run.state == "queued":
+                assert run.claimed_by is None and run.reserved is None
+                if run.claim_generation == 0:
+                    assert run.started_at is None
+            if run.state == "waiting_time":
+                assert "deadline" not in run.wake
+            if run.state != "running":
+                assert run.lease_until is None
+            snapshot[run.id] = (run.state, run.data or {})
+        return snapshot
 
 
 @pytest.fixture
 def pass_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     now = [0.0]
     monkeypatch.setenv("PRECIS_COORDINATOR_PASS_BUDGET_S", "5")
-    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    clock = SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(coordinator, "time", clock)
+    monkeypatch.setattr(_context, "time", clock)
     monkeypatch.setattr(coordinator, "_LeaseKeepalive", lambda *a: nullcontext())
     return now
 
@@ -65,7 +77,7 @@ def _dispatch_stub(
         run=lambda **kw: None,
         dispatch=dispatch,
     )
-    monkeypatch.setattr(coordinator, "get_job_type", lambda name: spec)
+    monkeypatch.setitem(job_types._REGISTRY, spec.name, spec)
 
 
 def test_budget_stops_after_crossing_slice_without_claiming_waiters(
@@ -85,9 +97,6 @@ def test_budget_stops_after_crossing_slice_without_claiming_waiters(
             if rid not in ran and rid != ctx.ref_id:
                 status, meta = snapshot[rid]
                 assert status == "queued"
-                assert "lease_until" not in meta
-                assert "started_at" not in meta
-                assert "lease_host" not in meta
         ran.append(ctx.ref_id)
         deadlines.append(ctx.pass_deadline)
         pass_clock[0] += 2
@@ -102,9 +111,6 @@ def test_budget_stops_after_crossing_slice_without_claiming_waiters(
     assert pass_clock[0] == 6.0
     snapshot = _snapshot(store, ids)
     assert [snapshot[rid][0] for rid in ids] == ["succeeded"] * 3 + ["queued"] * 3
-    for rid in ids[3:]:
-        assert "lease_until" not in snapshot[rid][1]
-        assert "started_at" not in snapshot[rid][1]
 
     out = coordinator.run_coordinator_pass(store, limit=6)
 
@@ -149,10 +155,7 @@ def test_budget_checkpoint_resumes_after_wake_without_repeating_units(
     snapshot = _snapshot(store, ids)
     assert snapshot[long_job][0] == "waiting_time"
     assert snapshot[long_job][1]["coordinator_state"] == {"idx": 3}
-    assert "lease_until" not in snapshot[long_job][1]
     assert snapshot[next_job][0] == "queued"
-    assert "started_at" not in snapshot[next_job][1]
-    assert "lease_until" not in snapshot[next_job][1]
 
     assert run_wake_pass(store)["ok"] == 1
     assert _snapshot(store, ids)[long_job][0] == "queued"
@@ -164,9 +167,10 @@ def test_budget_checkpoint_resumes_after_wake_without_repeating_units(
     snapshot = _snapshot(store, ids)
     assert all(s == "succeeded" for s, _ in snapshot.values())
     assert snapshot[long_job][1]["finished"] == 5
-    events = store.chunks.list_chunks_for_ref(long_job)
+    with store.pool.connection() as conn:
+        events = jobrun.history(conn, [long_job], names=["job.event"])
     assert [
-        c.text
+        c.payload["text"]
         for c in events
-        if c.chunk_kind == "job_event" and c.text.startswith("finished unit ")
+        if c.payload["text"].startswith("finished unit ")
     ] == [f"finished unit {idx}" for idx in range(5)]

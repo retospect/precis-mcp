@@ -24,7 +24,7 @@ from precis.mcpd.translate import (
     translate,
     translate_text,
 )
-from precis.skill_audit import retired_core_calls, retired_core_member
+from tests._retired_calls import retired_core_calls, retired_core_member
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "tests/data/old_call_form_baseline.json"
@@ -407,7 +407,7 @@ def test_no_retired_spelling_on_a_served_core_kind() -> None:
 def test_a_new_extent_example_on_a_core_kind_fails(tmp_path: Path) -> None:
     docs = {
         "AGENTS.md": 'get {"path": "memory/get", "id": "me1", "extent": "fisheye+2hop"}',
-        "docs/runbook.md": 'get {"path": "gripe/get", "id": 4, "extent": "summary"}',
+        "docs/runbook.md": 'get {"path": "todo/get", "id": 4, "extent": "summary"}',
         "src/precis/data/skills/x.md": (
             # paper is not served from core: its spelling stays until it moves.
             'get {"path": "paper/get", "id": "pa1", "extent": "fisheye"}\n'

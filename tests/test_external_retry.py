@@ -8,7 +8,6 @@ from http.client import IncompleteRead
 import httpx
 import pytest
 import requests
-from semanticscholar import SemanticScholarException as s2x
 
 from precis.liveness import request_drain
 from precis.utils import http
@@ -48,8 +47,6 @@ def _run(exc: Exception, *, attempts: int = 4) -> tuple[int, list[float]]:
         _status_error(401),
         _status_error(403),
         _status_error(404),
-        s2x.BadQueryParametersException("bad"),
-        s2x.ObjectNotFoundException("nf"),
         PermissionError("HTTP status 403 Forbidden."),
         TypeError("programming error"),
         ValueError("nope"),
@@ -67,8 +64,8 @@ def test_permanent_errors_not_retried(exc: Exception) -> None:
         _status_error(429),
         _status_error(503),
         ConnectionRefusedError("HTTP status 429 Too Many Requests."),
-        s2x.InternalServerErrorException("500"),
-        s2x.GatewayTimeoutException("504"),
+        _status_error(500),
+        _status_error(504),
         httpx.ConnectTimeout("t"),
         httpx.ReadTimeout("t"),
         httpx.ConnectError("reset"),

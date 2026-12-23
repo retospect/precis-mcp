@@ -67,8 +67,9 @@ def backfill_table_ids(
     ``errors`` and skipped — it will refuse honestly on its next write,
     which is better than forcing a malformed grid through. Returns
     ``{scanned, changed, errors}``."""
-    from precis.utils import handle_registry
     from precis.utils.table_data import normalize_table
+
+    from precis.utils import handle_registry
 
     scanned = changed = errors = 0
     after = 0

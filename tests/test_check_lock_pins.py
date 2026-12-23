@@ -182,7 +182,7 @@ def test_scripts_test_runs_the_guard_before_pytest():
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX script")
 def test_real_lock_parses():
-    assert "autocatpath" in mod.locked_pins(
+    assert "mcp-dispatch-pg" in mod.locked_pins(
         (REPO / "uv.lock").read_text(encoding="utf-8")
     )
 

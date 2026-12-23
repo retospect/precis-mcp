@@ -115,7 +115,7 @@ import logging
 import math
 import os
 import time
-from collections.abc import Callable, Collection, MutableMapping
+from collections.abc import Callable, Collection, Mapping, MutableMapping
 from typing import Any
 
 from psycopg import Connection
@@ -255,7 +255,8 @@ def effective_model(meta: dict[str, Any]) -> str | None:
     modules import the executors package, so a module-level import here
     would cycle (same discipline as ``executors/_common``).
     """
-    model = (meta.get("params") or {}).get("model")
+    params = meta.get("params")
+    model = params.get("model") if isinstance(params, Mapping) else None
     if model:
         return str(model)
     job_type = meta.get("job_type")
@@ -489,6 +490,26 @@ def _pick_gpu_card(
     return pick, None
 
 
+def observed_limits(
+    conn: Connection,
+    host: str,
+    cache: MutableMapping[tuple[Any, ...], Any],
+) -> dict[str, int]:
+    """Upper bounds before a take, even if every pending hold is returned.
+
+    The locked check still accounts for other reservations and card occupancy.
+    Apply the same preference for stamped per-card data over a scalar reading.
+    """
+    live, cards, _beat, reserve = _live_free_mb(conn, host, cache)
+    limits = dict(live)
+    if cards and reserve is not None:
+        limits[VRAM_MB] = max(0, max(cards) - reserve)
+    ceiling = _host_hard_capacity(conn, host, VRAM_CARD_MB, cache)
+    if ceiling is not None:
+        limits[VRAM_MB] = min(limits.get(VRAM_MB, ceiling), ceiling)
+    return limits
+
+
 def admission_block(
     conn: Connection,
     *,
@@ -583,6 +604,7 @@ def admission_units(
     cache: MutableMapping[tuple[Any, ...], Any],
     predicted_rss: Callable[[str, str | None, str | None, int], float | None]
     | None = None,
+    full_demand: bool = False,
 ) -> dict[str, int]:
     """Extra ``resource_slots`` units this claim must reserve, beyond
     its counted tokens — ``{}`` when admission is dark for the job.
@@ -608,7 +630,9 @@ def admission_units(
 
     ``predicted_rss(job_type, size_name, size_value, min_samples)``
     replaces the read of the measured p95 for a caller that keeps its
-    runs elsewhere; ``None`` reads it from the job rows as before.
+    runs elsewhere. In full-demand mode all sized jobs use their measured
+    RSS, and the full estimate must fit. Only the original row-based
+    queue caps estimates at capacity.
     """
     # Detached slices reserve their fixed launch footprint in admission.spawn.
     # A learned claim reservation would charge their memory twice.
@@ -627,17 +651,18 @@ def admission_units(
             and VRAM_MB in advertised_here
             and VRAM_CARD_MB in advertised_here
         ):
-            units[VRAM_MB] = _clamp_to_capacity(
-                conn,
-                res_host,
-                VRAM_MB,
-                int(footprint) + vram_margin_mb(),
-                cache,
+            need = int(footprint) + vram_margin_mb()
+            units[VRAM_MB] = (
+                need
+                if full_demand
+                else _clamp_to_capacity(conn, res_host, VRAM_MB, need, cache)
             )
     if MEM_MB not in advertised_here:
         return units
     mem_mb = math.ceil(job_estimate_mb(meta) or 0)
-    if executor == SCIENCE_EXECUTOR:
+    if executor == SCIENCE_EXECUTOR or (
+        full_demand and ("size" in meta or isinstance(meta.get("footprint_req"), dict))
+    ):
         size = meta.get("size")
         size_name = str(size.get("name")) if isinstance(size, dict) else None
         size_value = str(size.get("value")) if isinstance(size, dict) else None
@@ -654,7 +679,11 @@ def admission_units(
         if rss_p95 is not None:
             mem_mb = max(mem_mb, math.ceil(rss_p95 * rss_margin_factor()))
     if mem_mb:
-        units[MEM_MB] = _clamp_to_capacity(conn, res_host, MEM_MB, mem_mb, cache)
+        units[MEM_MB] = (
+            mem_mb
+            if full_demand
+            else _clamp_to_capacity(conn, res_host, MEM_MB, mem_mb, cache)
+        )
     return units
 
 

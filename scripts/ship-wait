@@ -51,13 +51,12 @@ import types
 from pathlib import Path
 from typing import Any
 
-CI_GATE = Path(__file__).resolve().parents[1] / "src/precis/plans/ci_gate.py"
+CI_GATE = Path(__file__).resolve().parent / "lib/ci_gate.py"
 
 
 def _load_ci_gate() -> Any:
-    """Compile the stdlib-only gate rule from its source bytes: a package
-    import would run precis/__init__ under the host's no-project interpreter,
-    and an import loader would execute a planted __pycache__ .pyc instead of
+    """Compile the stdlib-only gate rule from its source bytes: an import
+    loader could execute a planted __pycache__ .pyc instead of
     the pinned source. No loader, no cache read or write."""
     code = compile(CI_GATE.read_bytes(), str(CI_GATE), "exec", dont_inherit=True)
     mod = types.ModuleType("_ship_wait_ci_gate")

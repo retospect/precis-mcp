@@ -210,6 +210,9 @@ def test_gate_fails_open_on_a_store_without_pool(
     """A fake store with no ``.pool`` (quota snapshot only) cannot read
     the ledger: the pool gate admits quietly rather than failing the call
     or warning on every gate."""
+    # A previous caller may have raised a quota alert against a different
+    # store. This snapshot starts without a window to clear.
+    breaker._reset_alert_state()
     fake: Any = SimpleNamespace(read_claude_quota=lambda scope="unified": None)
     with caplog.at_level("DEBUG", logger="precis.budget.breaker"):
         assert breaker.gate_tier(Tier.BIG, transport="claude_p", store=fake) is None
@@ -515,13 +518,14 @@ class TestAddPoolUsage:
     def test_add_pool_usage_refuses_unknown_key_and_nonpositive(
         self, store: Any, caplog: pytest.LogCaptureFixture
     ) -> None:
+        """Reject unknown pools and nonpositive or unrepresentable deltas."""
         now = datetime(2026, 11, 6, 12, 0, tzinfo=UTC)
         with caplog.at_level("WARNING", logger="precis.utils.llm.accounts"):
             assert not add_pool_usage(store, "llm:missing:weekly", 1, now=now)
             assert not add_pool_usage(
                 store, "host:pool-usage-unknown.example", 1, now=now
             )
-            for bad in (0, -3, math.nan, math.inf):
+            for bad in (0, -3, math.nan, math.inf, 10**400):
                 assert not add_pool_usage(store, "llm:devin:acu", bad, now=now)
         assert "unknown pool key" in caplog.text
         # Nothing landed: the acu row keeps its seeded NULLs, and no

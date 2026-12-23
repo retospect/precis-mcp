@@ -12,6 +12,7 @@ shared-server thread) cannot silently drop it.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -70,3 +71,34 @@ def test_spawned_serve_env_denies_write_and_attributes_to_parent_run(
     assert recorded[0].agentlog_id == 4242
     assert recorded[0].outcome == "error"
     assert recorded[0].verb == "put"
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_archived_transport_is_refused_before_execution(
+    monkeypatch: pytest.MonkeyPatch, required: bool
+) -> None:
+    monkeypatch.setenv("PRECIS_AGENT_CONTAINER", "0" if required else "1")
+    monkeypatch.setenv("PRECIS_CLAUDE_BIN", "/nonexistent/claude")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("the local client must not run a container request")
+
+    monkeypatch.setattr(ca, "run_claude", unexpected)
+    monkeypatch.setattr(ca, "run_claude_gated", unexpected)
+    with pytest.raises(ca.ContainerRequiredError):
+        ca.call_claude_agent(
+            "Fixture", model="opus", require_container=required, env_base={}, bare=True
+        )
+
+
+def test_streaming_refuses_an_explicit_container_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PRECIS_AGENT_CONTAINER", "yes")
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("the local stream must not run a container request")
+
+    monkeypatch.setattr(ca, "run_claude_async", unexpected)
+    with pytest.raises(ca.ContainerRequiredError):
+        asyncio.run(ca.call_claude_agent_async("Fixture", model="opus"))

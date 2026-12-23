@@ -189,15 +189,34 @@ def _start_service(
     return thread
 
 
+def _config_path(name: str) -> Path:
+    path = _CONFIG_DIR / f"worker-{name}.json"
+    return path if path.is_file() else Path.home() / ".config" / "precis" / path.name
+
+
+def check_embedder_config() -> None:
+    """Require a readable local definition for an explicitly selected embedder."""
+    try:
+        spec = _embedder_service(_config_path("embedder"))
+        if not (
+            isinstance(spec.argv, list)
+            and spec.argv
+            and all(isinstance(arg, str) for arg in spec.argv)
+            and isinstance(spec.env, dict)
+            and all(isinstance(v, str) for v in spec.env.values())
+        ):
+            raise ValueError("invalid embedder command")
+    except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ValueError("embedder requires a valid worker-embedder.json") from exc
+
+
 def start_local_services(
     store: Store, host: str, stop: threading.Event
 ) -> list[threading.Thread]:
     """Start configured services in the system worker; one owner per service."""
     threads = []
     for name, factory in _SERVICE_FACTORIES:
-        path = _CONFIG_DIR / f"worker-{name}.json"
-        if not path.is_file():
-            path = Path.home() / ".config" / "precis" / path.name
+        path = _config_path(name)
         if path.is_file():
             threads.append(_start_service(store, host, stop, name, path, factory))
     return threads

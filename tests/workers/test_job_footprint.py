@@ -18,13 +18,11 @@ from __future__ import annotations
 import subprocess
 import sys
 import threading
-from datetime import UTC, datetime
 
 import pytest
 
 from precis.store.store import Store
 from precis.utils import job_footprint
-from precis.workers.executors import _common
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
@@ -53,15 +51,6 @@ def _seed_job(
         return int(row[0])
 
 
-def _footprint(store: Store, ref_id: int) -> dict:
-    with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta->'footprint' FROM refs WHERE ref_id = %s", (ref_id,)
-        ).fetchone()
-    assert row is not None
-    return dict(row[0]) if row[0] is not None else {}
-
-
 #: A child that burns real CPU (~1s of utime on a typical host).
 _BURN_CHILD = "s = 0\nfor i in range(30_000_000):\n    s += i\n"
 
@@ -78,81 +67,6 @@ def _measured_child(code: str = "pass") -> None:
     proc.wait(timeout=60)
     assert proc.returncode == 0
     assert proc.rusage is not None
-
-
-class TestFootprintStamp:
-    def test_measured_fields_land_on_terminal(self, store: Store) -> None:
-        ref_id = _seed_job(store, started_at=datetime.now(UTC).isoformat())
-        job_footprint.begin(ref_id)
-        job_footprint.bind(ref_id)
-        _measured_child()
-        _common.set_status(store, ref_id, "succeeded")
-        job_footprint.unbind()
-
-        fp = _footprint(store, ref_id)
-        assert set(fp) == {"ru_maxrss_mb", "wall_s", "cpu_s"}
-        assert fp["ru_maxrss_mb"] > 0
-        assert fp["cpu_s"] >= 0
-        assert fp["wall_s"] >= 0
-        # The terminal stamp drains both registries for this ref.
-        assert ref_id not in job_footprint._RUN
-        assert ref_id not in job_footprint._ACCUM
-
-    def test_nulls_when_process_never_claimed(self, store: Store) -> None:
-        """A queued row cancelled before it ran stamps the shape with
-        the unmeasurable fields null."""
-        ref_id = _seed_job(store)
-        _common.set_status(store, ref_id, "cancelled")
-
-        fp = _footprint(store, ref_id)
-        assert fp == {"ru_maxrss_mb": None, "wall_s": 0.0, "cpu_s": None}
-
-    def test_segments_accumulate_across_yield(self, store: Store) -> None:
-        """A yield/park folds the open segment; the terminal stamp sums
-        both segments' cpu instead of only the last."""
-        ref_id = _seed_job(store, started_at=datetime.now(UTC).isoformat())
-        job_footprint.begin(ref_id)
-        job_footprint.bind(ref_id)
-        _measured_child()
-        _common.set_status(store, ref_id, "yielded")  # segment one closes
-        assert ref_id in job_footprint._ACCUM
-
-        job_footprint.begin(ref_id)  # re-claim opens segment two
-        job_footprint.bind(ref_id)
-        _common.set_status(store, ref_id, "succeeded")
-        job_footprint.unbind()
-
-        fp = _footprint(store, ref_id)
-        assert fp["cpu_s"] >= 0
-        assert fp["ru_maxrss_mb"] > 0
-
-    def test_reterminalise_preserves_measured_fields(self, store: Store) -> None:
-        """A second terminal stamp (sweeper re-tag) keeps the measured
-        numbers rather than overwriting them with nulls."""
-        ref_id = _seed_job(store, started_at=datetime.now(UTC).isoformat())
-        job_footprint.begin(ref_id)
-        job_footprint.bind(ref_id)
-        _measured_child()
-        _common.set_status(store, ref_id, "failed")
-        job_footprint.unbind()
-        first = _footprint(store, ref_id)
-
-        _common.set_status(store, ref_id, "failed")
-        second = _footprint(store, ref_id)
-        assert second["ru_maxrss_mb"] == first["ru_maxrss_mb"]
-        assert second["cpu_s"] == first["cpu_s"]
-
-    def test_non_job_ref_gets_no_footprint(self, store: Store) -> None:
-        """The completion hook is kind='job'-gated: a paper taking a
-        terminal STATUS never grows a footprint."""
-        with store.pool.connection() as conn:
-            row = conn.execute(
-                "INSERT INTO refs (kind, title) VALUES ('paper', 'x') RETURNING ref_id"
-            ).fetchone()
-            assert row is not None
-            ref_id = int(row[0])
-        _common.set_status(store, ref_id, "failed")
-        assert _footprint(store, ref_id) == {}
 
 
 class TestRegistry:

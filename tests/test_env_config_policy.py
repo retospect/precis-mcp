@@ -39,16 +39,7 @@ _TIER1_VARS: frozenset[str] = frozenset(
 # CLI entrypoints. Matched as path prefixes relative to ``_SRC``.
 _BOOTSTRAP_PREFIXES: tuple[str, ...] = ("cli/",)
 
-# Frozen pre-policy offenders: (relative path under src/precis, var).
-# These read PRECIS_ROOT raw and do bespoke path resolution; they're
-# cleanup targets, not licence for new raw reads.
-_GRANDFATHERED: frozenset[tuple[str, str]] = frozenset(
-    {
-        ("utils/compile_guard.py", "PRECIS_ROOT"),
-        ("todo/views.py", "PRECIS_ROOT"),
-        ("workers/job_types/draft_export.py", "PRECIS_ROOT"),
-    }
-)
+_GRANDFATHERED: frozenset[tuple[str, str]] = frozenset()
 
 
 def _raw_read_re(var: str) -> re.Pattern[str]:

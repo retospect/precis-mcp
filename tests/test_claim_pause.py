@@ -22,7 +22,6 @@ from precis.store._todo_sql import (
 from precis.store.types import Tag
 from precis.todo import TERMINAL_TODO_STATUSES
 from precis.workers.claim_pause import paused_parents, paused_records
-from precis.workers.executors._common import claim_executor_jobs
 
 
 def _tag(store: Store, number: int, value: str, namespace: str = "OPEN") -> None:
@@ -184,37 +183,6 @@ def test_a_retired_record_has_no_pause_rows(store: Store) -> None:
     with store.pool.connection() as conn:
         store.retire_ref(run.id, conn=conn)
         assert paused_records(conn, [run]) == set()
-
-
-@pytest.mark.parametrize("own,parent", [(True, False), (False, True), (True, True)])
-def test_pause_decisions_agree_with_the_jobs_todays_claim_refuses(
-    store: Store, own: bool, parent: bool
-) -> None:
-    blocked = _run(store, _parent(store, "halt"))
-    finished = _parent(store, "halt")
-    _tag(store, finished, "done", "STATUS")
-    finished_run = _run(store, finished)
-    wait = "waiting-for:example"
-    serving = _run(store, _parent(store, wait), serves=wait)
-    own_tag = _run(store)
-    _tag(store, own_tag.id, "halt")
-    clear = _run(store)
-    runs = [blocked, finished_run, serving, own_tag, clear]
-    expected = ({own_tag.id} if own else set()) | ({blocked.id} if parent else set())
-    with store.pool.connection() as conn:
-        paused = (paused_records(conn, runs) if own else set()) | (
-            paused_parents(conn, runs) if parent else set()
-        )
-        assert paused == expected
-        claimed = claim_executor_jobs(
-            conn,
-            executor="claude_docker",
-            limit=len(runs),
-            exclude_paused=own,
-            parent_not_paused=parent,
-            reserve_host_id="maple",
-        )
-        assert {run.id for run in runs} - {row[0] for row in claimed} == paused
 
 
 class _CountingConnection:

@@ -21,15 +21,11 @@ from precis.content.kinds.memory import MemoryHandler
 from precis.default_tags import parse
 from precis.dispatch import Hub, _try, boot
 from precis.errors import BadInput
-from precis.handlers.memory import MemoryHandler as OldMemoryHandler
-from precis.handlers.paper import PaperHandler
-from precis.handlers.todo import TodoHandler
 from precis.protocol import Handler, KindSpec, Response
 from precis.runtime import PrecisRuntime
-from precis.store import ChunkInsert, Store, Tag
+from precis.store import Store
 from precis.store.revision_context import revision_context
 from precis.testing.content import ACTOR, attention_reads, seed_presentation
-from precis.utils import search_trace
 from precis.utils.search_merge import merge_and_render
 
 
@@ -47,7 +43,7 @@ def runtime(
     )
     monkeypatch.setattr(api, "_configured_embedder", lambda connection: None)
     hub = Hub(store=store)
-    assert isinstance(_try(OldMemoryHandler, hub=hub), MemoryHandler)
+    assert isinstance(_try(MemoryHandler, hub=hub), MemoryHandler)
     rt = PrecisRuntime(
         config=PrecisConfig(),
         hub=hub,
@@ -57,8 +53,6 @@ def runtime(
     forbidden = Mock(side_effect=AssertionError("legacy ref path used"))
     for name in ("resolve_handle", "get_ref", "fetch_refs_by_ids", "kind_for_slug"):
         monkeypatch.setattr(store, name, forbidden)
-    for name in ("_bump_ref_read", "_stamp_recalled", "_append_trust_line"):
-        monkeypatch.setattr(rt, name, forbidden)
     with revision_context(actor=ACTOR):
         yield rt
     forbidden.assert_not_called()
@@ -71,117 +65,6 @@ def call(runtime: PrecisRuntime, verb: str, **arguments: Any) -> str:
     body, failed = runtime.dispatch_with_status(verb, {"kind": "memory", **arguments})
     assert not failed, body
     return body
-
-
-def allow_old_records(
-    runtime: PrecisRuntime, monkeypatch: pytest.MonkeyPatch, core_ids: set[int]
-) -> None:
-    """Permit legacy siblings, while forbidding their lookups of core results."""
-    core_handles = {f"me{ident}" for ident in core_ids}
-
-    def contains_core(value: Any) -> bool:
-        if isinstance(value, dict):
-            return any(contains_core(v) for v in value.values())
-        if isinstance(value, (list, tuple, set)):
-            return any(contains_core(v) for v in value)
-        return (
-            value in core_ids | core_handles if isinstance(value, int | str) else False
-        )
-
-    def guarded(owner: Any, name: str) -> Any:
-        original = getattr(type(owner), name).__get__(owner)
-
-        def invoke(*args: Any, **kwargs: Any) -> Any:
-            assert not contains_core(args) and not contains_core(kwargs), name
-            assert kwargs.get("kind") != "memory", name
-            return original(*args, **kwargs)
-
-        return invoke
-
-    for name in (
-        "resolve_handle",
-        "get_ref",
-        "fetch_refs_by_ids",
-        "kind_for_slug",
-        "tags_for",
-        "link_rel_summary_for_refs",
-    ):
-        monkeypatch.setattr(runtime.store, name, guarded(runtime.store, name))
-    for name in ("_bump_ref_read", "_stamp_recalled", "_append_trust_line"):
-        monkeypatch.setattr(runtime, name, guarded(runtime, name))
-
-
-@pytest.mark.db
-def test_cross_kind_search_merges_core_and_old_hits(
-    runtime: PrecisRuntime,
-    content: Content,
-    content_db: psycopg.Connection[Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    first = content.put(
-        "memory",
-        title="Saffron memory",
-        text="saffron knowledge",
-        tags=["topic:runtime"],
-    )
-    second = content.put(
-        "memory",
-        title="Saffron neighbour",
-        text="saffron notes",
-        tags=["topic:runtime"],
-    )
-    content.link(first.id, "cites", second.id)
-    seed_presentation(
-        content_db, first, summary="Saffron summary", keywords=["saffron"]
-    )
-    paper = runtime.live_store.insert_ref(
-        kind="paper", slug="saffron-paper", title="Saffron paper", conn=content_db
-    )
-    runtime.live_store.chunks.insert_chunks(
-        paper.id, [ChunkInsert(ord=0, text="saffron knowledge")], conn=content_db
-    )
-    runtime.live_store.add_tag(paper.id, Tag.parse("topic:runtime"), conn=content_db)
-    allow_old_records(runtime, monkeypatch, {first.id, second.id})
-    assert _try(PaperHandler, hub=runtime.hub) is not None
-    monkeypatch.setenv("PRECIS_SEARCH_TRACES", "1")
-    traced_handles: set[str] = set()
-
-    def trace_results(
-        _store: Store, _args: dict[str, Any], trace: search_trace.SearchTrace
-    ) -> None:
-        candidates, _total = trace.snapshot()
-        traced_handles.update(candidate["handle"] for candidate in candidates)
-
-    monkeypatch.setattr("precis.runtime.dispatch.write_search_trace", trace_results)
-
-    # The fixture lends one uncommitted connection, so run real handler legs
-    # serially; production's worker scheduling is covered by the fan-out tests.
-    def fan_out(
-        kinds: list[str], arguments: dict[str, Any], *_args: Any, **_kw: Any
-    ) -> dict[str, Any]:
-        return {
-            kind: runtime.hub.sibling(kind).search_hits(**arguments) for kind in kinds
-        }
-
-    monkeypatch.setattr(runtime, "_cross_kind_fan_out", fan_out)
-    for kind in (None, "paper,memory", ["paper", "memory"]):
-        body, failed = runtime.dispatch_with_status(
-            "search",
-            {
-                "kind": kind,
-                "q": "saffron",
-                "mode": "lexical",
-                "tags": ["topic:runtime"],
-            },
-        )
-        assert not failed, body
-        assert first.handle in body and "Saffron paper" in body
-        assert "Saffron summary" in body and "cites" in body
-        assert first.handle in traced_handles
-    pin = runtime._handle_query_hit(first.handle)
-    assert pin is not None and pin.pinned and pin.ref_id == first.id
-    body, failed = runtime.dispatch_with_status("search", {"tags": ["topic:runtime"]})
-    assert not failed and first.handle in body and "Saffron paper" in body
 
 
 @pytest.mark.db
@@ -220,56 +103,6 @@ def test_bare_numbers_route_each_core_verb_without_legacy_reads(
 
 
 @pytest.mark.db
-def test_mixed_get_keeps_caller_order_through_the_existing_splitter(
-    runtime: PrecisRuntime,
-    content: Content,
-    content_db: psycopg.Connection[Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    first = content.put("memory", title="First core", text="First body")
-    last = content.put("memory", title="Last core", text="Last body")
-    paper = runtime.live_store.insert_ref(
-        kind="paper", slug="mixed-paper", title="Middle paper", conn=content_db
-    )
-    runtime.live_store.chunks.insert_chunks(
-        paper.id, [ChunkInsert(ord=0, text="Middle body")], conn=content_db
-    )
-    allow_old_records(runtime, monkeypatch, {first.id, last.id})
-    assert _try(PaperHandler, hub=runtime.hub) is not None
-    body, failed = runtime.dispatch_with_status(
-        "get", {"id": [last.handle, f"pa{paper.id}", first.handle], "view": "full"}
-    )
-    assert not failed, body
-    assert (
-        body.index("Last body") < body.index("Middle body") < body.index("First body")
-    )
-
-
-@pytest.mark.db
-def test_cross_layout_links_name_the_unmoved_kind_and_write_neither_layout(
-    runtime: PrecisRuntime,
-    content: Content,
-    content_db: psycopg.Connection[Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    row = content.put("memory", text="Core memory")
-    todo = runtime.live_store.insert_ref(
-        kind="todo", slug=None, title="Old todo", conn=content_db
-    )
-    allow_old_records(runtime, monkeypatch, {row.id})
-    assert _try(TodoHandler, hub=runtime.hub) is not None
-    old_links = runtime.live_store.links_for(todo.id)
-    for arguments in (
-        {"id": row.handle, "relation": "cites", "target": f"td{todo.id}"},
-        {"kind": "todo", "id": str(todo.id), "rel": "cites", "target": row.handle},
-    ):
-        body, failed = runtime.dispatch_with_status("link", arguments)
-        assert failed and "todo" in body and "has not moved" in body, body
-    assert content.links(row.id) == []
-    assert runtime.live_store.links_for(todo.id) == old_links
-
-
-@pytest.mark.db
 def test_core_counts_and_inventory_never_report_old_memory_rows(
     runtime: PrecisRuntime, content: Content, content_db: psycopg.Connection[Any]
 ) -> None:
@@ -279,16 +112,8 @@ def test_core_counts_and_inventory_never_report_old_memory_rows(
         kind="memory", slug=None, title="Stale old memory", conn=content_db
     )
     assert call(runtime, "search", count=True) == "2"
-    assert runtime._dispatch_generic_count("memory", {"view": "count"}).body == "2"
-    inventories = (
-        runtime._meta_view("memory", {}),
-        runtime._tags_view("memory", {}, {}),
-        runtime._flow_view("memory", {}, {}),
-    )
-    assert all(
-        "memory omitted" in response.body and "Content" in response.body
-        for response in inventories
-    )
+    assert "Stale old memory" not in call(runtime, "search", q="Stale", mode="words")
+    assert "First" in call(runtime, "search", q="First", mode="words")
 
 
 def test_empty_switch_cross_kind_search_never_calls_content(
@@ -327,7 +152,7 @@ def test_empty_switch_cross_kind_search_never_calls_content(
     body, failed = rt.dispatch_with_status(
         "search", {"q": "saffron", "mode": "lexical"}
     )
-    assert not failed, body
+    assert failed and "not on the new layout" in body
     forbidden.assert_not_called()
 
 
@@ -345,17 +170,14 @@ def test_bare_core_probe_is_one_unmarked_read_before_the_handler(
     monkeypatch.setattr(handler, "_request", lambda: nullcontext(content))
     operation = Mock(return_value=Response(body="Core result"))
     monkeypatch.setattr(handler, verb, operation)
-    forbidden = Mock(side_effect=AssertionError("legacy routing used"))
-    monkeypatch.setattr(rt, "_dispatch_inner_core", forbidden)
     body, failed = rt.dispatch_with_status(verb, {"id": 4711})
     assert not failed and body == "Core result"
     content.get.assert_called_once_with(4711, view="keywords", follow=False, mark=None)
     operation.assert_called_once_with(id=4711)
-    forbidden.assert_not_called()
 
 
 @pytest.mark.parametrize("found", [[], [SimpleNamespace(type="tag")]])
-def test_bare_probe_falls_back_when_core_does_not_own_the_type(
+def test_bare_probe_refuses_an_unowned_type_without_legacy_reads(
     monkeypatch: pytest.MonkeyPatch, found: list[Any]
 ) -> None:
     monkeypatch.setenv("PRECIS_CORE_KINDS", "memory")
@@ -366,10 +188,11 @@ def test_bare_probe_falls_back_when_core_does_not_own_the_type(
     content = Mock(spec=Content)
     content.get.return_value = found
     monkeypatch.setattr(handler, "_request", lambda: nullcontext(content))
-    fallback = Mock(return_value=("Legacy result", False))
-    monkeypatch.setattr(rt, "_dispatch_status", fallback)
-    assert rt.dispatch_with_status("get", {"id": 4711}) == ("Legacy result", False)
-    assert fallback.call_args.args[1] == {"id": 4711}
+    dispatch = Mock(side_effect=AssertionError("unresolved record was dispatched"))
+    monkeypatch.setattr(rt, "_dispatch_status", dispatch)
+    body, failed = rt.dispatch_with_status("get", {"id": 4711})
+    assert failed and "not on the new layout" in body
+    dispatch.assert_not_called()
     content.get.assert_called_once_with(4711, view="keywords", follow=False, mark=None)
 
 
@@ -408,11 +231,9 @@ def test_generic_tool_bare_id_miss_probes_content_only_once(
     content = Mock(spec=Content)
     content.get.return_value = []
     monkeypatch.setattr(handler, "_request", lambda: nullcontext(content))
-    monkeypatch.setattr(
-        rt, "_dispatch_status", Mock(return_value=("Legacy result", False))
-    )
     monkeypatch.setattr(core, "_get_runtime", lambda: rt)
-    assert core.get(id=4711) == "Legacy result"
+    result = core.get(id=4711)
+    assert "not on the new layout" in str(result)
     content.get.assert_called_once_with(4711, view="keywords", follow=False, mark=None)
 
 
@@ -545,14 +366,13 @@ def test_get_handles_lists_slugs_and_views_use_content(
         assert expected in call(runtime, "get", id=row.handle, view=view)
     meta = json.loads(call(runtime, "get", id=row.handle, view="meta"))[0]
     assert meta["hash"] == row.hash.hex() and "text" not in meta
-    # view=fisheye calls eye without injecting legacy extent/q/ring arguments.
+    # The explicit fisheye uses the same get door as the default read.
     handler = cast(MemoryHandler, runtime.hub.sibling("memory"))
-    eye = handler.eye
-    spy = Mock(wraps=eye)
-    monkeypatch.setattr(handler, "eye", spy)
+    spy = Mock(wraps=handler.get)
+    monkeypatch.setattr(handler, "get", spy)
     fisheye = call(runtime, "get", id=row.handle, view="fisheye", depth=1, limit=5)
-    assert "Exact complete body" in fisheye and "Neighbor synopsis" in fisheye
-    spy.assert_called_once_with(id=row.handle, depth=1, limit=5)
+    assert "Exact complete body" in fisheye and "Neighbor body" in fisheye
+    spy.assert_called_once_with(id=row.handle, view="fisheye", depth=1, limit=5)
     body, failed = runtime.dispatch_with_status("get", {"id": row.handle})
     assert not failed and "Exact complete body" in body
     body, failed = runtime.dispatch_with_status(
@@ -678,14 +498,12 @@ def test_an_absent_handle_is_not_found_without_old_refs(runtime: PrecisRuntime) 
 
 
 @pytest.mark.db
-def test_empty_switch_constructs_the_old_handler(
+def test_empty_switch_cannot_load_an_old_handler(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PRECIS_CORE_KINDS", "")
-    hub = Hub(store=store)
-    assert isinstance(_try(OldMemoryHandler, hub=hub), OldMemoryHandler)
-    assert isinstance(hub.handler_for("memory"), OldMemoryHandler)
-    assert isinstance(Hub(store=store).sibling("memory"), OldMemoryHandler)
+    with pytest.raises(KeyError):
+        Hub(store=store).sibling("memory")
 
 
 @pytest.mark.db
@@ -757,7 +575,7 @@ def test_request_identities_are_resolved_again_for_each_call(
 ) -> None:
     from precis.acting_user import actor_for
     from precis.profiles import viewing_as
-    from precis.runtime.dispatch import _write_context, request_actor
+    from precis.runtime.dispatch import request_actor
 
     monkeypatch.setenv("PRECIS_CORE_KINDS", "memory")
     store = Mock(spec=Store)
@@ -767,8 +585,7 @@ def test_request_identities_are_resolved_again_for_each_call(
     handler = hub.sibling("memory")
     with revision_context(actor=actor_for("first")):
         assert handler._actor() == actor_for("first")
-        with _write_context("put", "memory", None):
-            assert request_actor() == actor_for("first")
+        assert request_actor() == actor_for("first")
     with revision_context(actor=actor_for("second")):
         assert handler._actor() == actor_for("second")
     with viewing_as("reader-login"):
@@ -816,9 +633,6 @@ def test_core_dispatch_preserves_native_search_arguments_without_legacy_hooks(
     search = Mock(return_value=Response(body="Native result"))
     monkeypatch.setattr(handler, "search", search)
     runtime = PrecisRuntime(config=PrecisConfig(), hub=hub)
-    forbidden = Mock(side_effect=AssertionError("legacy path used"))
-    for name in ("_resolve_under", "_dispatch_source_search", "_invoke_handler"):
-        monkeypatch.setattr(runtime, name, forbidden)
     body, failed = runtime.dispatch_with_status(
         "search",
         {
@@ -833,7 +647,6 @@ def test_core_dispatch_preserves_native_search_arguments_without_legacy_hooks(
     search.assert_called_once_with(
         q="saffron", mode="both", limit=2, offset=3, under="me12", since="2026-01-01"
     )
-    forbidden.assert_not_called()
 
 
 def test_core_dispatch_leaves_unknown_null_arguments_for_the_handler(

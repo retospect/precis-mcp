@@ -70,7 +70,10 @@ deletes by row, so whichever lands second finds nothing and refunds
 nothing. A :func:`spawn` with a pooled store but no ``job_id`` warns
 once per caller: its holds stay the worker's.
 
-**Refused vs unheld.** :func:`spawn`/:func:`hold` raise
+**Structured claims.** A detached structured launch always proves its
+existing debit and never falls back to running unheld.
+
+**Independent launches.** :func:`spawn`/:func:`hold` raise
 :class:`Refused` only when the host publishes capacity rows but cannot
 fit the footprint right now. A process with no usable store (CLI, the
 allowlisted dep_check child) or a host that publishes no rows for the
@@ -127,6 +130,7 @@ from typing import Any
 from psycopg import Connection
 
 from precis.store import _resource_slots_ops as _ops
+from precis_jobrun.slots import TTL_MARGIN_S
 
 log = logging.getLogger(__name__)
 
@@ -151,9 +155,6 @@ _HOST_DIMENSIONS = (CPU_MILLI, MEM_MB, GPU, VRAM_MB)
 #: local-serving default (``local_serving._HOLD_TTL_S``): an hour bounds a
 #: crashed holder's leak without reclaiming under a live long call.
 DEFAULT_TTL_S = 3600.0
-
-#: Slack over a predicted ``wall_s`` before the sweep may reclaim the hold.
-TTL_MARGIN_S = 60.0
 
 #: Holder prefix of a job's spawn holds (gr762788, :func:`job_holder`).
 JOB_HOLDER_PREFIX = "job:"
@@ -319,9 +320,9 @@ def release(conn: Connection, admission: Admission) -> int:
 
 
 class Refused(Exception):
-    """The host publishes capacity rows but cannot fit the footprint right
-    now. Transient by design: the caller retries later, attempt-free — a
-    capacity refusal is the host's, not the task's (review td702053)."""
+    """The host cannot fit the footprint or the claim cannot authorize launch.
+    Retry transient capacity refusals without charging the task an attempt
+    (review td702053). A lost grant requires a new dispatch."""
 
 
 def local_host() -> str:
@@ -340,6 +341,12 @@ def local_host() -> str:
 _SPAWN_SCRIPT = (
     'echo $$ > "$RS_PID"; "$@" < "$RS_IN" > "$RS_LOG" 2>&1; echo $? > "$RS_EXIT"'
 )
+
+# Catch TERM in the tracked supervisor while its foreground command runs.
+# The child inherits the default disposition for a caught signal. Ignoring
+# TERM instead would also immunize the child. Keep the leader identifiable
+# until exit or the worker's later, verified escalation to the whole group.
+_TRACKED_SPAWN_SCRIPT = "trap : TERM; " + _SPAWN_SCRIPT
 
 #: Ceiling on the babysit's renewal cadence (half the default TTL): a
 #: long-running launch re-checks the child at least this often.
@@ -569,28 +576,19 @@ def tend_job_holds(
 
 
 def reclaim_settled_job_holds(store: Any) -> int:
-    """Refund every ``job:`` hold naming no child pgid whose job is gone,
-    or has been terminal longer than the orphan reaper's grace
-    (``_common.ORPHAN_REAP_GRACE_S``): the release of a terminal job's
-    footprint whose child was never named, and the backstop for terminal
-    transitions no poll saw (the sweeper, a direct STATUS tag). A hold
-    naming a pgid is not this fleet-wide pass's to judge (td764135): the
-    child may outlive the grace, so only its host's
-    :func:`reap_gone_job_child_holds` or the TTL refunds it. The
-    heartbeat's pass; one statement. Returns holds deleted, 0
-    for a store without a pool. Raises on a store fault (the heartbeat
-    logs and moves on)."""
-    from precis import jobapi
-    from precis.workers.executors._common import ORPHAN_REAP_GRACE_S, TERMINAL
+    """Refund bare holds only when the native queue can judge their runs.
 
-    if getattr(store, "pool", None) is None:
+    Jobs absent or terminal beyond the orphan grace can release a bare hold.
+    A named child can outlive that grace. Its own host or the TTL must
+    release the hold after the process group exits.
+    """
+    from precis import jobapi
+    from precis.workers.executors._common import ORPHAN_REAP_GRACE_S
+
+    if not jobapi.on_run() or getattr(store, "pool", None) is None:
         return 0
     with store.pool.connection() as conn:
         with conn.transaction():
-            if not jobapi.on_run():
-                return _ops.reclaim_settled_job_holds(
-                    conn, list(TERMINAL), ORPHAN_REAP_GRACE_S
-                )
             # job.run: a bare hold names its run's id.
             held = _ops.bare_job_slot_holds(conn)
             settled = _settled_runs(conn, {job for _, job in held}, ORPHAN_REAP_GRACE_S)
@@ -602,12 +600,12 @@ def reclaim_settled_job_holds(store: Any) -> int:
 def _settled_runs(conn: Any, ids: set[int], grace_s: float) -> set[int]:
     """The ``ids`` whose ``job.run`` row is gone or finished more than
     ``grace_s`` seconds ago: the same rule the old sweep reads off refs."""
-    from precis import jobapi
+    from precis import jobrun
     from precis.jobrun import TERMINAL, Where
 
     if not ids:
         return set()
-    runs = {r.id: r for r in jobapi.runs(conn, Where(ids=sorted(ids)))}
+    runs = {r.id: r for r in jobrun.runs(conn, Where(ids=sorted(ids)))}
     cutoff = datetime.now(UTC) - timedelta(seconds=grace_s)
     settled = set()
     for id in ids:
@@ -714,6 +712,84 @@ def _babysit(store: Any, proc: Any, adm: Admission, ttl_s: float) -> None:
         _release_quietly(store, adm)
 
 
+def _claimed_limit(footprint: Footprint) -> Callable[[], None]:
+    """Resolve the guard before committing a launch and require success at fork."""
+    from precis.utils.container_limits import mem_limit_preexec
+
+    mb = footprint.mem_mb
+    if type(mb) is not int or not 0 < mb <= 2**31 - 1:
+        raise Refused("A claimed child needs a positive memory footprint")
+    limit = mem_limit_preexec(mem_mb=mb, strict=True)
+    if limit is None:
+        raise Refused("This worker cannot enforce the claimed child memory limit")
+
+    def apply() -> None:
+        # Popen ignores the return value. Raise before exec so a failed
+        # limit is reported to the parent as a proven start failure.
+        if not limit():
+            raise RuntimeError("The kernel refused the child memory limit")
+
+    return apply
+
+
+def _record_failed_start(
+    store: Any, job_id: int, dispatch_meta: Mapping[str, Any]
+) -> None:
+    """Record that Popen created no child. A failure to record keeps the charge."""
+    from precis.workers import claim_launch
+
+    try:
+        claim_launch.failed_start(store, job_id, dispatch_meta)
+    except Exception:
+        # The launch remains charged if the outcome cannot be recorded.
+        log.warning(
+            "admission: cannot record failed start of %d", job_id, exc_info=True
+        )
+
+
+def _start_reaper(proc: Any) -> None:
+    """Reap a claimed child on a daemon thread that owns no reservation."""
+    # Keep the child reapable without giving this thread ownership of
+    # the worker's reservation. The process group survives a restart.
+    try:
+        threading.Thread(
+            target=proc.wait,
+            name=f"admission-wait-{int(proc.pid)}",
+            daemon=True,
+        ).start()
+    except RuntimeError:
+        # There is already a child. Return its handle for recovery.
+        log.warning(
+            "admission: wait thread unavailable for pid %s", proc.pid, exc_info=True
+        )
+
+
+def _start_babysit(
+    store: Any, proc: Any, adm: Admission, footprint: Footprint, job_id: int | None
+) -> None:
+    """Name a job's child on its holds and start the babysit that renews and
+    releases them. A failed start stops the child and releases its holds."""
+    ttl = footprint.hold_ttl_s()
+    if job_id:
+        adm = _name_child(store, adm, job_holder(job_id, int(proc.pid), ttl))
+    try:
+        threading.Thread(
+            target=_babysit,
+            args=(store, proc, adm, ttl),
+            name=f"admission-babysit-{int(proc.pid)}",
+            daemon=True,
+        ).start()
+    except Exception:
+        # The caller receives no pid if setup raises. Stop this child's
+        # dedicated group before returning its unmonitored holds.
+        try:
+            os.killpg(int(proc.pid), signal.SIGKILL)
+        except OSError:
+            pass
+        _release_quietly(store, adm)
+        raise
+
+
 def spawn(
     store: Any,
     host: str,
@@ -731,10 +807,16 @@ def spawn(
     preexec_fn: Callable[[], object] | None = None,
     popen: Callable[..., Any] | None = None,
     job_id: int | None = None,
+    dispatch_meta: Mapping[str, Any] | None = None,
 ) -> int:
     """The one admitted detached launcher (gr657245).
 
-    Admit ``footprint`` for ``holder`` on ``host``, then Popen ``argv``
+    A native structured job supplies its captured ``dispatch_meta`` and
+    ``job_id``. Consume its committed submit intent once, using the existing
+    reservation. Neither child exit nor a Popen error refunds that debit.
+    The poller renews it and job settlement alone returns it.
+
+    For independent launches, admit ``footprint`` for ``holder`` on ``host``, then Popen ``argv``
     detached in its own session: stdin from ``stdin`` (``None`` →
     ``/dev/null``), stdout+stderr to ``log_path``, the wrapping shell
     writing the exit code to ``exit_file`` so a restarted worker still
@@ -760,12 +842,17 @@ def spawn(
     site, naming it. Returns the process group pid. ``popen`` is the
     test seam for the fake child.
     """
+    from precis.workers import claim_launch
+
     popen = subprocess.Popen if popen is None else popen
+    if dispatch_meta is not None:
+        if preexec_fn is not None:
+            raise Refused("A claimed launch owns its memory guard")
+        preexec_fn = _claimed_limit(footprint)
     if job_id:
         holder = job_holder(job_id)
     elif getattr(store, "pool", None) is not None:
         _warn_jobless_spawn(holder)
-    adm = _try_admit(store, host, footprint, holder, detached=True)
     full_env = {
         **(dict(env) if env is not None else {}),
         "RS_IN": str(stdin) if stdin is not None else os.devnull,
@@ -773,13 +860,15 @@ def spawn(
         "RS_EXIT": str(exit_file),
         "RS_PID": str(pid_file) if pid_file is not None else os.devnull,
     }
+    claimed = claim_launch.begin(store, host, footprint, job_id, dispatch_meta)
+    adm = None if claimed else _try_admit(store, host, footprint, holder, detached=True)
     # Fixed script; argv rides as positional args, never interpolated.
     try:
         proc = popen(
             [
                 "/bin/sh",
                 "-c",
-                _SPAWN_SCRIPT,
+                _TRACKED_SPAWN_SCRIPT if claimed else _SPAWN_SCRIPT,
                 str(pid_file) if pid_file else "admitted",
                 *argv,
             ],
@@ -793,32 +882,15 @@ def spawn(
             preexec_fn=preexec_fn,
         )
     except Exception:
+        if claimed and job_id is not None and dispatch_meta is not None:
+            _record_failed_start(store, job_id, dispatch_meta)
         if adm is not None:
             _release_quietly(store, adm)
         raise
+    if claimed:
+        _start_reaper(proc)
     if adm is not None:
-        ttl = footprint.hold_ttl_s()
-        if job_id:
-            adm = _name_child(store, adm, job_holder(job_id, int(proc.pid), ttl))
-        try:
-            threading.Thread(
-                target=_babysit,
-                args=(store, proc, adm, ttl),
-                name=f"admission-babysit-{int(proc.pid)}",
-                daemon=True,
-            ).start()
-        except Exception:
-            # The child runs but nobody will ever know its pid (the caller
-            # sees only the raise) and no babysitter renews or releases its
-            # holds: stop its process group (``start_new_session``: the group
-            # is the child's own) and release the holds before the error
-            # propagates, like a Popen failure does.
-            try:
-                os.killpg(int(proc.pid), signal.SIGKILL)
-            except OSError:
-                pass
-            _release_quietly(store, adm)
-            raise
+        _start_babysit(store, proc, adm, footprint, job_id)
     return int(proc.pid)
 
 

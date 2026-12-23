@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any
 
 from precis.derive.summary_prompt import (
-    _BRIEF_OVERRUN_PREFIX,
     GIST_REPAIR_ATTEMPTS,
+    GistRejectedError,
     _Claimed,
     _reject_reason,
     _repair_message,
@@ -45,7 +44,7 @@ def _complete_gated(
 
 
 def _result_model(client: Any, result: Any) -> str | None:
-    """The model name a completion result carries, for logs and health.
+    """The model name a completion result carries, for rejection logs.
 
     Preference order: the router's ``LlmResult.model`` (the booked model
     of the rung that actually ran), the wire-observed ``response_model``
@@ -63,7 +62,7 @@ def _result_model(client: Any, result: Any) -> str | None:
         if isinstance(m, str) and m:
             return m
     if hasattr(client, "_config"):
-        from precis.workers.llm_summarize import LlmClient
+        from precis.utils.llm.local_client import LlmClient
 
         if isinstance(client, LlmClient):
             return client._config.model
@@ -71,98 +70,37 @@ def _result_model(client: Any, result: Any) -> str | None:
     return m if isinstance(m, str) and m else None
 
 
-@dataclass
-class _Gen:
-    """One rung's gated generation sequence (first candidate + repair
-    turns): the passing candidate, or the terminal rejection with its
-    first + last trip reasons. ``drained`` marks a mid-sequence SIGTERM
-    stop — the lease stays for the reaper. ``model`` is the name the
-    FIRST result reported (``_result_model``) — the rung
-    ``first_reason``'s verdict belongs to, so ``_RungHealth`` attributes
-    the overrun to the model that produced it. ``last_model`` is the
-    name the terminal-rejection result reported — a router can serve a
-    different model on a repair turn mid-sequence, and the refusal log
-    must name the model that actually failed, not the first."""
-
-    summary: str | None = None
-    total_tokens: int | None = None
-    first_reason: str | None = None
-    reason: str | None = None
-    drained: bool = False
-    model: str | None = None
-    last_model: str | None = None
+class SummaryInterrupted(Exception):
+    """The worker stopped while a rejected summary was awaiting repair."""
 
 
-def _gen(
+def generate(
     client: Any,
     messages: list[dict[str, str]],
     *,
     claim: _Claimed,
     gate: Callable[[Any], bool | str],
-    may_escalate: bool = False,
-) -> _Gen:
-    """One rung's generation sequence: the first candidate plus up to
-    :data:`GIST_REPAIR_ATTEMPTS` repair turns, each dispatched under
-    ``gate`` so its attempt's row records the verdict. Returns the
-    passing candidate, ``drained``, or the terminal rejection reason.
-
-    ``may_escalate`` says the caller has a bigger rung wired: a first
-    candidate rejected as :data:`_BRIEF_OVERRUN_PREFIX` then skips the
-    repair turns and returns the rejection — the rung cannot compress
-    to the gist budget, so re-prompting it re-bills the same failure
-    (output contract) and the caller escalates instead. ``False`` keeps the
-    repair loop exactly as before."""
-    result = _complete_gated(client, messages, gate=gate)
-    model = _result_model(client, result)
-    # The model that produced the candidate under review — refreshed per
-    # repair turn so each warning names its own attempt's model, while
-    # ``model`` stays the first result's for ``_RungHealth`` attribution
-    # (a router can switch rungs mid-sequence).
-    attempt_model = model
-    summary = parse_summary(result.text)
-    reason = _reject_reason(summary, claim.text, cited_ids=claim.cited_ids)
-    if reason is None:
-        return _Gen(summary=summary, total_tokens=result.total_tokens, model=model)
-    first_reason = reason
-    log.warning(
-        "llm_summarize: chunk_id=%s candidate rejected (%s) model=%s: %r",
-        claim.chunk_id,
-        reason,
-        attempt_model or "unreported",
-        summary[:80],
-    )
-    if may_escalate and reason.startswith(_BRIEF_OVERRUN_PREFIX):
-        return _Gen(reason=reason, first_reason=first_reason, model=model)
-    convo = list(messages)
-    for _repair in range(GIST_REPAIR_ATTEMPTS):
-        if _repair:
-            log.warning(
-                "llm_summarize: chunk_id=%s candidate rejected (%s) model=%s: %r",
-                claim.chunk_id,
-                reason,
-                attempt_model or "unreported",
-                summary[:80],
-            )
-        if drain_requested():
-            return _Gen(drained=True, first_reason=first_reason, model=model)
-        convo += [
-            {"role": "assistant", "content": result.text},
-            _repair_message(reason),
-        ]
-        result = _complete_gated(client, convo, gate=gate)
-        attempt_model = _result_model(client, result)
+    stopped: Callable[[], bool] | None = None,
+) -> str:
+    """Apply the same contract to the initial response and each repair."""
+    for attempt in range(GIST_REPAIR_ATTEMPTS + 1):
+        result = _complete_gated(client, messages, gate=gate)
         summary = parse_summary(result.text)
         reason = _reject_reason(summary, claim.text, cited_ids=claim.cited_ids)
         if reason is None:
-            return _Gen(
-                summary=summary,
-                total_tokens=result.total_tokens,
-                first_reason=first_reason,
-                model=model,
-            )
-    return _Gen(
-        reason=reason,
-        first_reason=first_reason,
-        model=model,
-        last_model=attempt_model,
-    )
+            return summary
+        log.warning(
+            "llm_summarize: candidate rejected (%s) model=%s",
+            reason,
+            _result_model(client, result) or "unreported",
+        )
+        if attempt == GIST_REPAIR_ATTEMPTS:
+            raise GistRejectedError(reason)
+        if drain_requested() or (stopped is not None and stopped()):
+            raise SummaryInterrupted("Summary generation interrupted before repair")
+        messages = [
+            *messages,
+            {"role": "assistant", "content": result.text},
+            _repair_message(reason),
+        ]
+    raise AssertionError("Summary attempt count must be positive")

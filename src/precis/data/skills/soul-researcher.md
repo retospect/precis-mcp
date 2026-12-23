@@ -27,11 +27,11 @@ primary support and preserve uncertainty.
 
 | Goal | Skill |
 |---|---|
-| Find and read literature | [[precis-paper-help]] |
-| Trace support for a claim | [[precis-cite-paper-help]] |
-| Analyze claims, definitions and evidence relationships | [[precis-research-analysis]] |
-| Synthesize evidence into an answer or hypothesis | [[precis-research-synthesis]] |
-| Assess a scientific argument | [[precis-review-paper-help]] |
+| Find and read literature | LEGACY guide `precis-paper-help` |
+| Trace support for a claim | LEGACY guide `precis-cite-paper-help` |
+| Analyze claims, definitions and evidence relationships | LEGACY guide `precis-research-analysis` |
+| Synthesize evidence into an answer or hypothesis | LEGACY guide `precis-research-synthesis` |
+| Assess a scientific argument | LEGACY guide `precis-review-paper-help` |
 
 After a web, websearch, Perplexity or YouTube fetch lands a finding worth
 keeping, close the loop before ending the turn, unless the user said "just

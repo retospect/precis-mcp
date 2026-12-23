@@ -54,52 +54,23 @@ WARN_BYTES = FAIL_BYTES // 2
 #: drift warning, so its shrink-back is visible too. Shrink-only:
 #: ``test_allowlist_is_shrink_only`` fails an entry whose file fits
 #: again until it's removed — new violations fail outright.
-_ALLOWLIST: dict[str, str] = {
-    slug: "grandfathered pending the slice-5 split (docs/backlog/block-navigation.md)"
-    for slug in (
-        "precis-finding-help",
-        "precis-gripe-help",
-        "precis-measure-help",
-        "precis-nanopub-help",
-        "precis-overview",
-        "precis-paper-help",
-        "precis-paper-ref-help",
-        "precis-pathway-help",
-        "precis-python-help",
-        "precis-quest-help",
-        "precis-search-help",
-        "precis-structure-help",
-        "precis-taproot-mint-help",
-    )
+_ALLOWLIST: dict[str, str] = {}
+
+_REQUIRED_GUIDES = {
+    "precis-overview",
+    "precis-handle-help",
+    "precis-memory-help",
+    "precis-job-help",
+    "precis-job-observe-help",
+    "precis-factory-submit-help",
+    "precis-todo-help",
+    "precis-todo-tree-help",
+    "precis-gripe-help",
+    "precis-alert-help",
+    "precis-status-help",
+    "precis-key-memory-help",
+    "soul",
 }
-#: Over cap since 7a5c38a15 (2026-11-16) added the gripe_dispatch
-#: stall-sweep paragraph (gr687946); restructuring is the skill owner's
-#: editorial call, so it rides the allowlist like the grandfathered
-#: entries until then.
-_ALLOWLIST["precis-work-help"] = (
-    "over cap since 7a5c38a15 added the gripe_dispatch stall-sweep "
-    "paragraph (gr687946); pending the owner's restructure"
-)
-_ALLOWLIST["precis-job-observe-help"] = (
-    "gr663858 adds worker-liveness diagnoses beside raw logs; preserve the "
-    "existing fleet-view reference pending the owner's section-access split"
-)
-#: Over cap since td765908 (2026-11-30) added the rescue inactivity/refusal
-#: contract with the pin_bump row kept whole; restructuring is the skill
-#: owner's editorial call, so it rides the allowlist like the
-#: grandfathered entries until then.
-_ALLOWLIST["precis-job-factory-help"] = (
-    "over cap since td765908 added the rescue refusal/re-arm contract "
-    "(gr764807) with pin_bump's full row restored; pending the owner's "
-    "section-access split"
-)
-
-
-#: Floor on the swept corpus — parametrization over an empty glob
-#: collects nothing, so a misrooted corpus would pass vacuously. Well
-#: under the real count (~220 built-ins, 2026-10) to leave room for
-#: plugin-split moves.
-SKILL_CORPUS_MIN_FILES = 100
 
 
 def _skill_files() -> list[Path]:
@@ -107,13 +78,8 @@ def _skill_files() -> list[Path]:
 
 
 def test_skill_corpus_is_non_empty() -> None:
-    """The parametrize sweep only works on a corpus that exists."""
-    files = _skill_files()
-    assert len(files) >= SKILL_CORPUS_MIN_FILES, (
-        f"only {len(files)} skill files found (floor "
-        f"{SKILL_CORPUS_MIN_FILES}) — an empty or misrooted corpus sweeps "
-        "nothing and every parametrized check passes vacuously"
-    )
+    """Catch missing shipped guides even if the remaining glob is nonempty."""
+    assert {p.stem for p in _skill_files()} >= _REQUIRED_GUIDES
 
 
 @pytest.mark.parametrize("path", _skill_files(), ids=lambda p: p.stem)

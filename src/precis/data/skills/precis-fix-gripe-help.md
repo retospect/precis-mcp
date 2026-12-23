@@ -1,109 +1,53 @@
 ---
 id: precis-fix-gripe-help
 family: work
-title: precis — the fix_gripe job (switched off): reading existing jobs
-summary: reading an existing fix_gripe job — find it, where its fix landed, failure, cancel, close the gripe; nothing mints new ones, the live routes for fixing a gripe are in precis-gripe-help
+title: "Read a historical fix_gripe job"
+summary: "Find the attempt, inspect its outcome and follow up on a current todo."
 answers:
-  - how do I check whether a fix_gripe job is done?
-  - how do I review what a fix_gripe job landed?
-  - how do I cancel a fix_gripe job that's stuck?
-applies-to: search t="job", job/tag (job_type="fix_gripe")
-tags: workflow, troubleshooting
-kinds: job, gripe, todo
+  - "how do I check whether a fix_gripe job is done?"
+  - "how do I review what a fix_gripe job landed?"
+  - "how do I cancel a fix_gripe job that's stuck?"
+applies-to: job/get, search t="job"
+tags: [workflow, troubleshooting]
+kinds: [job, todo]
 status: active
 scope: write
 ---
 
-# precis-fix-gripe-help — the fix_gripe job (switched off)
+# Read a historical fix_gripe job
 
-**Nothing mints `fix_gripe` jobs** (`backlog_groom`, the pass that did, is switched off). Do not queue one to get a gripe
-fixed: [[precis-gripe-help]] § "Who fixes a gripe?" names the live
-routes. This page is for reading `fix_gripe` jobs that already exist.
+## How do I check the result?
 
-## What happens when a fix fails?
+Use the recorded job handle to inspect the attempt. The `fix_gripe` job
+type is retired. For new reports, follow [[precis-gripe-help]].
 
-* `STATUS:failed` on the job + a `job_event` chunk with the reason.
-* `child-failed:<job_id>` tag bubbles to the parent todo. The
-  doable view skips the parent until the flag is cleared.
-* The parent's owner decides the next move — see "Re-submit a
-  failed job" in `precis-job-ops-help`.
-
-**No auto-retry.** The substrate refuses to multiply attempts
-silently; the retry call is explicit.
-
-## How do I check whether my gripe-fix is done?
-## Has the fix worker finished yet?
-
-```python
-search {"t": "job", "link": "gripe:42"}
-# most recent first; check STATUS on the top result
+```text
+get {"path":"job/get","id":"jo123"}
+get {"id":"gr42"}
 ```
 
-Or look at the gripe — it sits at `STATUS:in_review` while a fix is
-in flight (claimed through landing and deploy). Once a confirmed
-deploy carries the fix it moves to `STATUS:auto_verify`, where the
-deploy check closes it `done` or sends it back to `triaged`.
+Compare the recorded revision with the installed build and replay the
+original reproduction. A successful attempt can mean the agent found
+that the issue was already fixed. Check its evidence. For an attempt
+that still appears active, see [[precis-job-ops-help]].
 
-An agent that finds the defect already gone makes no commit and
-ends on an `ALREADY FIXED: <evidence>` line. The job then succeeds
-with nothing landed, and the gripe goes to `STATUS:in_review` with
-the evidence as a comment — verify it and close. This holds only on
-a clean finish; an agent cut off by `max_turns` still fails.
+## How do I interpret an old report?
 
-## Where does the fix land?
-## How do I see the fix?
+Historical reports may show `triaged`, `needs_spec` or `ready_for_fix`
+for intake, `fixing` or `in_review` for an attempt, and `auto_verify`
+or `user_verify` while awaiting confirmation. These describe the old
+workflow. Check the current todo and its comments for today's status.
 
-On `main`, as one squash commit whose subject is the agent's last
-commit subject plus `(gr<id>)`. The gripe comment names the sha. A job
-reports success only once the commit is on main; a land that fails
-leaves the gripe `open` and the failure text says why. A conflict with
-current main lands nothing and fails the job. A skip saying "cannot
-publish a branch to …" is not a bug in the run and re-running will not
-fix it.
+## What if I need to follow up?
 
-## Review the fix
-## Look at the diff
+Preserve the historical report. Search current todos for the symptom and
+append the outcome to the matching `td` record. Include the old handle in
+the comment so the next reader can recover the original evidence.
 
-The sha from the gripe comment names the commit. The fix is already on
-main: a bad one is reverted, not "not merged".
-
-## Accept the fix
-## Close the gripe
-
-Once the checks on main are green for the landed commit and the fix
-holds:
-
-```python
-create {"path": "gripe/put", "id": 42, "text": "resolved: <sha> (r<N>) — <how verified>", "tags": ["STATUS:done"]}
+```text
+search {"t":"todo","q":"worker selection","tags":["gripe"]}
+create {"path":"todo/put","id":"td123","text":"Replayed gr42 on the installed build. The second provider still starts after a restart."}
 ```
 
-The comment must come first and start with `resolved:`; the tag is refused
-otherwise (the error names the put to make). Won't-fix is
-`resolved: wontfix — <reason>` plus `STATUS:wontfix`. `gripe/delete` is only for
-duplicates, spam and gripes filed in error.
-
-## My fix job failed — what now?
-## What if claude can't fix the bug?
-
-Read the failure comment on the gripe (most recent `gripe_comment`);
-it explains what went wrong. Add a clarifying comment, or hand it to a
-human via a `todo`:
-
-```python
-create {"path": "todo/put", "text": "Manual fix needed for gripe:42 — agent can't reach upstream", "link": "gripe:42", "rel": "fixes"}
-```
-
-## My fix job is stuck or running too long — cancel it
-## Kill a hung fix attempt
-
-```python
-create {"path": "job/tag", "id": 101, "add": ["STATUS:cancel_requested"]}
-```
-
-The run is stopped at the next safe point; final status is
-`STATUS:cancelled`.
-
-## See also
-
-- [[precis-gripe-help]] — the bug tracker
-- [[precis-job-help]] — jobs in general
+If the issue persists and no current todo tracks it, file a new gripe.
+See [[precis-todo-help]] for verification and closure.

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Install a sealed platform release. Leave the running unit and older releases alone.
+set -euo pipefail
+
+if [[ $# != 3 || $2 != /* || $3 != /* ]]; then
+    echo "usage: scripts/stage-worker PYTHON /absolute/wheelhouse /absolute/new-venv" >&2
+    exit 2
+fi
+python_executable=$1
+wheels=$2
+target=$3
+pins=$wheels/requirements.txt
+if [[ ! -s "$pins" ]]; then
+    echo "stage-worker requires pinned requirements.txt in the wheelhouse" >&2
+    exit 2
+fi
+# Reserve a unique path before running uv. A failed stage stays available for inspection.
+mkdir "$target"
+uv venv --offline --no-python-downloads --no-project --python "$python_executable" "$target"
+uv pip sync --offline --no-index --only-binary :all: --require-hashes --strict \
+    --find-links "$wheels" --python "$target/bin/python" "$pins"
+uv pip check --offline --python "$target/bin/python"
+PRECIS_WORKER_SERVICES="" PRECIS_JOB_RUN=1 PRECIS_AUTO_MIGRATE=0 \
+    "$target/bin/precis" worker --profile all --show-services

@@ -13,6 +13,7 @@ import pytest
 from mcp_dispatch_pg import Holder
 from psycopg.pq import TransactionStatus
 
+import precis_jobrun as native
 from precis import jobrun
 from precis.testing import jobrun as fixtures
 from precis.workers.claim_order import Policy
@@ -52,6 +53,7 @@ def _policy(**changes: Any) -> Policy:
 @dataclass
 class _Calls:
     paused: list[list[int]] = field(default_factory=list)
+    rechecked: list[list[int]] = field(default_factory=list)
     admitted: list[tuple[jobrun.Run, bool]] = field(default_factory=list)
     refunded: list[tuple[jobrun.Run, Any]] = field(default_factory=list)
     serialized: list[str] = field(default_factory=list)
@@ -68,6 +70,10 @@ def _claim(
 
     def paused(runs: Sequence[jobrun.Run]) -> Any:
         calls.paused.append([run.id for run in runs])
+        return paused_callback(runs)
+
+    def recheck(runs: Sequence[jobrun.Run]) -> Any:
+        calls.rechecked.append([run.id for run in runs])
         return paused_callback(runs)
 
     def admit(run: jobrun.Run, reclaimed: bool) -> Any:
@@ -97,6 +103,7 @@ def _claim(
         limits=Limits({}, None, {}),
         types={"alpha", "beta", "gamma"},
         paused=paused,
+        recheck=recheck,
         admit=admit,
         refund=refund,
         serialize=serialize,
@@ -225,16 +232,35 @@ def test_a_waiting_run_with_a_left_reservation_is_refunded_only_when_reclaiming(
     fixtures.seed_run_fields(job_connection, number, reserved=reserved)
     calls = _Calls()
 
+    before = _get(job_connection, number)
     result = _claim(job_connection, calls, reclaim=reclaim)
-
+    if not reclaim:
+        # Without refund authority the old debit cannot be replaced by a take.
+        assert _ids(result) == []
+        assert not calls.refunded and not calls.admitted
+        assert _get(job_connection, number) == before
+        return
     assert _ids(result) == [number]
-    assert [(run.id, value) for run, value in calls.refunded] == (
-        [(number, reserved)] if reclaim else []
-    )
-    seen, reclaimed = calls.admitted[0]
-    assert not reclaimed
-    assert seen.reserved == (None if reclaim else reserved)
+    assert [(run.id, value) for run, value in calls.refunded] == [(number, reserved)]
+    [(seen, reclaimed)] = calls.admitted
+    assert not reclaimed and seen.reserved is None
     assert _get(job_connection, number).reserved is None
+
+
+def test_three_paused_malformed_rows_do_not_starve_refunds(
+    job_connection: psycopg.Connection[Any],
+) -> None:
+    """Only unpaused rows should consume the bounded refund window."""
+    numbers = [_put(job_connection) for _ in range(4)]
+    reserved = {"host": "maple", "slots": {"gpu": 1}}
+    for number in numbers:
+        fixtures.seed_run_fields(job_connection, number, reserved=reserved, params=[])
+    calls = _Calls()
+    result = _claim(job_connection, calls, paused=lambda runs: numbers[:3])
+    assert _ids(result) == [] and not calls.admitted
+    assert [(r.id, v) for r, v in calls.refunded] == [(numbers[3], reserved)]
+    for number in numbers[:3]:
+        assert _get(job_connection, number).reserved == reserved
 
 
 @pytest.mark.parametrize("counts", [False, True])
@@ -286,6 +312,32 @@ def test_eligibility_filters_due_executor_target_and_allowed_types(
     )
 
 
+@pytest.mark.parametrize("origin", ["human", "background"])
+def test_foreign_pins_never_consume_an_unpinned_search_window(
+    job_connection: psycopg.Connection[Any], origin: str
+) -> None:
+    """An unpinned pass with a window of one skips earlier pinned jobs."""
+    c = job_connection
+    first = _put(c, origin=origin, target_host="cedar", prio=1)
+    second = _put(c, origin=origin, target_host="maple", prio=1)
+    eligible = _put(c, origin=origin, prio=5)
+    fixtures.seed_run_fields(c, first, queued_at=NOW - timedelta(days=1))
+    seen = _Calls()
+    assert _ids(_claim(c, seen, target=None, window=1)) == [eligible]
+    assert [r.id for r, _ in seen.admitted] == [eligible]
+    assert [_get(c, n).state for n in (first, second)] == ["queued", "queued"]
+    assert _ids(_claim(c, target="maple", window=1)) == [second]
+    assert _ids(
+        _claim(
+            c,
+            target="cedar",
+            host="cedar",
+            holder=Holder("cedar", "worker", "first"),
+            window=1,
+        )
+    ) == [first]
+
+
 def test_reclaim_obeys_target_executor_and_allowed_types(
     job_connection: psycopg.Connection[Any],
 ) -> None:
@@ -311,7 +363,8 @@ def test_paused_runs_never_reach_admission_in_either_pass(
     assert _ids(result) == [next_run]
     assert [run.id for run, _ in calls.admitted] == [next_run]
     assert calls.refunded == []
-    assert calls.paused == [[dead], [waiting, next_run]]
+    assert calls.paused == [[waiting, next_run]]
+    assert calls.rechecked == [[dead], [next_run]]
 
 
 def test_admission_refusal_leaves_work_waiting_and_continues_to_next_run(
@@ -548,6 +601,7 @@ def test_oldest_background_enters_even_a_full_better_priority_window(
     assert _ids(result) == [oldest]
     assert result.full == ("background",)
     assert len(calls.paused) == 1 and len(calls.paused[0]) == 3
+    assert calls.rechecked == [[oldest]]
 
 
 def test_oldest_background_is_not_duplicated_when_already_in_window(
@@ -557,6 +611,7 @@ def test_oldest_background_is_not_duplicated_when_already_in_window(
     calls = _Calls()
     _claim(job_connection, calls)
     assert calls.paused == [[oldest]]
+    assert calls.rechecked == [[oldest]]
 
 
 def test_concurrent_passes_skip_a_locked_pick_and_take_distinct_runs(
@@ -568,7 +623,7 @@ def test_concurrent_passes_skip_a_locked_pick_and_take_distinct_runs(
         job_database.connect(lock_timeout=100) as one,
         job_database.connect(lock_timeout=100) as two,
     ):
-        real_lock = jobrun.lock
+        real_lock = native.lock
         locks: list[tuple[int, list[int]]] = []
         other: list[Claimed] = []
 
@@ -590,7 +645,7 @@ def test_concurrent_passes_skip_a_locked_pick_and_take_distinct_runs(
             )
             return Admission()
 
-        monkeypatch.setattr(jobrun, "lock", lock)
+        monkeypatch.setattr(native, "lock", lock)
         result = _claim(one, reclaim=False, admit=admit)
         assert _ids(result) == [first]
         assert _ids(other[0]) == [second]

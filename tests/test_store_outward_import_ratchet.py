@@ -19,8 +19,9 @@ the store may import freely: itself, ``precis.errors`` and the mixed
 not seen. ``precis.jobrows`` is in ``BASE`` too: it holds the statements on
 job rows that the store's own functions run, the import-linter contract
 "jobrows is below its worker, domain and store callers" forbids it to import
-the store or any layer above, and it imports no domain package, so a store
-file that imports it reaches down, not sideways. The baseline is ``tests/data/store_outward_import_baseline.txt``,
+the store or any layer above. The slot store shares its ledger primitives
+with the worker. Pin its public imports separately from application domains.
+The baseline is ``tests/data/store_outward_import_baseline.txt``,
 one ``file -> package`` pair per line:
 
 * a new pair fails: pass the value or a callable in from the caller, or
@@ -45,6 +46,19 @@ BASELINE = (
 STORE_DIR = "src/precis/store"
 #: Packages the store may import without a baseline entry.
 BASE = frozenset({"precis.store", "precis.errors", "precis.utils", "precis.jobrows"})
+
+LEDGER_USER = STORE_DIR + "/_resource_slots_ops.py"
+LEDGER = "precis_jobrun.slots"
+LEDGER_NAMES = {
+    "REFUND_DELETED",
+    "HoldRequest",
+    "insert_hold",
+    "SlotLocks",
+    "lock_order",
+    "release_resource_slots",
+    "reserve_resource_slots",
+}
+LEDGER_IMPORTS = {LEDGER, *(f"{LEDGER}.{name}" for name in LEDGER_NAMES)}
 
 HEADER = """\
 First-party packages each file under src/precis/store/ imports, other than
@@ -80,10 +94,49 @@ def scan(root: Path = ROOT) -> dict[str, int]:
     for path in walk_files(root / STORE_DIR, "*.py"):
         rel = path.relative_to(root).as_posix()
         for name in _shrink_only.imported_modules(path, src):
+            if rel == LEDGER_USER and name in LEDGER_IMPORTS:
+                continue
             package = _package(name, roots)
             if package is not None and package not in BASE:
                 out[f"{rel} -> {package}"] = 1
     return out
+
+
+def test_slot_store_uses_exactly_the_public_ledger_operations() -> None:
+    """The slot store imports exactly the listed ledger names, and the ledger imports no source root."""
+    from precis_jobrun import slots
+
+    imports = _shrink_only.imported_modules(ROOT / LEDGER_USER, ROOT / "src")
+    assert {
+        name for name in imports if name.split(".")[0] == "precis_jobrun"
+    } == LEDGER_IMPORTS
+    assert set(slots.__all__) >= LEDGER_NAMES
+    assert "precis_jobrun" not in BASE
+    src = ROOT / "src"
+    deps = _shrink_only.imported_modules(src / "precis_jobrun/slots.py", src)
+    roots = {item.stem for item in src.iterdir()}
+    assert not roots.intersection(name.split(".")[0] for name in deps)
+
+
+def test_slot_store_edge_cannot_hide_a_domain_import(tmp_path: Path) -> None:
+    """The scan permits only approved imports from the slot store into the library."""
+    (tmp_path / "src/precis_jobrun").mkdir(parents=True)
+    user = tmp_path / LEDGER_USER
+    user.parent.mkdir(parents=True)
+    valid = "from precis_jobrun.slots import insert_hold\n"
+    user.write_text(valid, encoding="utf-8")
+    assert scan(tmp_path) == {}
+    for other in (
+        "from precis_jobrun import put",
+        "from precis_jobrun._queue import take",
+        "from precis_jobrun.slots import _name",
+        "from precis_jobrun.slots import held_claims",
+    ):
+        user.write_text(valid + other + "\n", encoding="utf-8")
+        assert scan(tmp_path) == {f"{LEDGER_USER} -> precis_jobrun": 1}
+    user.write_text(valid, encoding="utf-8")
+    user.with_name("other.py").write_text(valid, encoding="utf-8")
+    assert scan(tmp_path) == {f"{STORE_DIR}/other.py -> precis_jobrun": 1}
 
 
 def test_scan_reduces_imports_to_packages(tmp_path: Path) -> None:

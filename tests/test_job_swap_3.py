@@ -2,37 +2,28 @@
 
 from __future__ import annotations
 
-import json
-import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
 import psycopg
 import pytest
 
-from precis import jobapi, jobrun, liveness, secrets
-from precis.content import bind
+from precis import jobapi, jobrun, liveness
 from precis.jobrun import Holder
 from precis.store import Store
 from precis.testing import jobrun as fixtures
 from precis.utils import job_footprint
-from precis.workers import job_types, run_state, sweep_runs
+from precis.workers import claim_holds, job_types, run_state, sweep_runs
 from precis.workers._mint import mint_background_job
 from precis.workers.executors import _common as common
 from precis.workers.executors import (
-    _sandbox_harvest,
-    _sandbox_script,
-    _sandbox_stage,
-    claude_docker,
-    claude_inproc,
     coordinator,
-    devin_api,
     ssh_node,
 )
 from precis.workers.executors._context import DispatchContext
+from precis.workers.executors._dispatch import _build_dispatch_context
 from precis.workers.executors._yield import Done, WakeWhen, Yield
 from precis.workers.job_types import JobTypeSpec
 
@@ -40,7 +31,7 @@ job_run_enabled = fixtures.job_run_enabled
 job_store_connection = fixtures.job_store_connection
 HOLDER = Holder("host-a", "worker-test", "test-boot")
 PAST = datetime(2000, 1, 1, tzinfo=UTC)
-EXECUTORS = frozenset({"coordinator", "devin_api", "ssh_node", "claude_docker"})
+EXECUTORS = frozenset({"coordinator", "ssh_node"})
 
 pytestmark = [
     pytest.mark.db,
@@ -57,7 +48,6 @@ def worker_setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(
         liveness, "worker_identity", lambda: (HOLDER.boot, HOLDER.process, HOLDER.host)
     )
-    monkeypatch.setattr(common, "worker_identity", liveness.worker_identity)
     monkeypatch.setattr(common, "reserve_host", lambda: HOLDER.host)
     monkeypatch.setenv("PRECIS_NODE", HOLDER.host)
     monkeypatch.delenv("PRECIS_SUSPENDED_JOB_TYPES", raising=False)
@@ -68,58 +58,10 @@ def worker_setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(
         job_footprint, "take", lambda _: {"ru_maxrss_mb": None, "cpu_s": None}
     )
-    monkeypatch.setattr(claude_docker, "_reconciled", True)
-    monkeypatch.setattr(claude_docker, "_load_ok", lambda: True)
-    monkeypatch.setattr(claude_docker, "_concurrency", lambda: 1)
-    monkeypatch.setattr(claude_docker, "_STAGE_THREADS", {})
-    monkeypatch.setenv("PRECIS_SANDBOX_WORK_DIR", str(tmp_path / "work"))
-    monkeypatch.setenv("PRECIS_DEVIN_ORG_ID", "test-org")
-    monkeypatch.setattr(secrets, "get_secret", lambda _: "test-token")
-    monkeypatch.setattr(ssh_node, "_run_tidy_hooks", lambda *_: None)
 
 
 @pytest.fixture
 def no_legacy(monkeypatch: pytest.MonkeyPatch) -> None:
-    for module, names in (
-        (
-            ssh_node.jobrow_live,
-            ("polling_jobs", "cancelling_jobs", "orphaned_detached_jobs"),
-        ),
-        (ssh_node.jobrow_held, ("adopted_submit_meta",)),
-        (
-            ssh_node.jobrow_keys,
-            ("mark_detached_orphan_reaped", "mark_detached_orphan_skipped"),
-        ),
-        (
-            ssh_node.jobrow_lease,
-            (
-                "stamp_lease",
-                "stamp_coordinator_lease",
-                "clear_lease",
-                "renew_lease_if_mine",
-                "renew_lease_with_log_freshness",
-                "pin_to_submitting_node",
-                "clear_failed_submit_attempt",
-                "requeue_for_stage",
-            ),
-        ),
-        (
-            claude_docker.jobrow_live,
-            ("running_sandboxes", "running_devin_jobs", "sandbox_stage_state"),
-        ),
-        (
-            claude_docker.jobrow_held,
-            ("job_status", "job_duration_seconds", "harvest_job_parent"),
-        ),
-        (claude_docker.jobrow_results, ("orphan_read_mcp_pid",)),
-        (_sandbox_stage.jobrow_history, ("latest_stage_job",)),
-    ):
-        for name in names:
-            monkeypatch.setattr(module, name, _forbid)
-    for module in (ssh_node, claude_docker, devin_api):
-        monkeypatch.setattr(module, "_poison_guard", _forbid)
-    monkeypatch.setattr(common, "lane_seconds_in_window", _forbid)
-    monkeypatch.setattr(common, "build_overlap_holds", _forbid)
     monkeypatch.setattr(common._footprint_admission, "predicted_rss_mb", _forbid)
 
 
@@ -215,155 +157,6 @@ def test_dispatch_pass_finishes_and_refunds(
     _assert_finished(store, conn, run.id)
 
 
-def test_docker_pass_claims_polls_and_refunds(
-    store: Store,
-    job_store_connection: psycopg.Connection[Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    conn = job_store_connection
-    _spec(monkeypatch)
-    _resources(store)
-    run = _mint(
-        store,
-        conn,
-        "claude_docker",
-        params={"target_node": HOLDER.host},
-        meta_extra={"requires": {"gpu": 1}},
-    )
-    conn.commit()
-    launched: list[int] = []
-
-    def launch(
-        store: Store, number: int, meta: dict[str, Any], node: str | None
-    ) -> bool:
-        launched.append(number)
-        assert node == HOLDER.host
-        with store.tx() as active:
-            assert _get(active, number).reserved is not None
-            common.set_meta(
-                active, number, container=claude_docker.container_name(number)
-            )
-            common.append_chunk(
-                store, number, "job_event", "stub container launched", conn=active
-            )
-        return True
-
-    monkeypatch.setattr(claude_docker, "_launch_safe", launch)
-    monkeypatch.setattr(claude_docker, "_inspect", lambda _: ("exited", 0, False))
-    monkeypatch.setattr(claude_docker, "_logs_tail", lambda _: "stub output")
-    monkeypatch.setattr(
-        claude_docker,
-        "_podman",
-        lambda args, **_: subprocess.CompletedProcess(args, 0, "", ""),
-    )
-    reaped = Mock()
-    monkeypatch.setattr(claude_docker, "_reap", reaped)
-    monkeypatch.setattr(
-        claude_docker._sandbox_harvest, "summarize", lambda _: "stub harvest"
-    )
-    # Keep the harvest boundary's return shape used by the short-run warning.
-    monkeypatch.setattr(
-        claude_docker._sandbox_harvest, "harvest_out", lambda *a, **k: Mock(empty=False)
-    )
-    assert claude_docker.run_claude_docker_pass(store, limit=1) == {
-        "claimed": 1,
-        "ok": 1,
-        "failed": 0,
-    }
-    assert launched == [run.id]
-    assert _get(conn, run.id).state == "running"
-    assert claude_docker.run_claude_docker_pass(store, limit=1) == {
-        "claimed": 0,
-        "ok": 1,
-        "failed": 0,
-    }
-    reaped.assert_called_once_with(claude_docker.container_name(run.id))
-    _assert_finished(store, conn, run.id)
-    assert claude_docker._duration_seconds(store, run.id) is not None
-    assert not claude_docker._job_is_live(store, run.id)
-
-
-class _SessionAPI:
-    def __init__(self) -> None:
-        self.polled: list[str] = []
-
-    def create_session(self, org_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        raise AssertionError("an adopted session must never be minted again")
-
-    def get_session(self, org_id: str, session_id: str) -> dict[str, Any]:
-        self.polled.append(session_id)
-        return {"session_id": session_id, "status": "exit", "status_detail": "finished"}
-
-    def terminate_session(self, org_id: str, session_id: str) -> None:
-        raise AssertionError("a clean session must not be terminated")
-
-
-def test_devin_pass_adopts_polls_and_refunds(
-    store: Store,
-    job_store_connection: psycopg.Connection[Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    conn = job_store_connection
-    _spec(monkeypatch)
-    _resources(store)
-    run = _mint(
-        store,
-        conn,
-        "devin_api",
-        meta_extra={"requires": {"gpu": 1}, "devin_session_id": "stub-session"},
-    )
-    conn.commit()
-    api = _SessionAPI()
-    assert devin_api.run_devin_api_pass(store, limit=1, enabled=True, api=api) == {
-        "claimed": 1,
-        "ok": 1,
-        "failed": 0,
-        "parked": 0,
-    }
-    assert api.polled == []
-    assert _get(conn, run.id).state == "running"
-    assert devin_api.run_devin_api_pass(store, limit=1, enabled=True, api=api) == {
-        "claimed": 0,
-        "ok": 1,
-        "failed": 0,
-        "parked": 0,
-    }
-    assert api.polled == ["stub-session"]
-    assert _assert_finished(store, conn, run.id).data["devin"]["status"] == "exit"
-
-
-@pytest.mark.parametrize("executor", ["devin_api", "claude_docker"])
-def test_requeue_yields_and_refunds(
-    store: Store,
-    job_store_connection: psycopg.Connection[Any],
-    monkeypatch: pytest.MonkeyPatch,
-    executor: str,
-) -> None:
-    conn = job_store_connection
-    _spec(monkeypatch)
-    _resources(store)
-    run = _mint(store, conn, executor, meta_extra={"requires": {"gpu": 1}})
-    assert (
-        common.claim_executor_jobs(conn, executor=executor, limit=1, node=HOLDER.host)[
-            0
-        ][0]
-        == run.id
-    )
-    conn.commit()
-    if executor == "devin_api":
-        devin_api._requeue(store, run.id, "retry later")
-    else:
-        claude_docker._requeue_for_stage(store, run.id, 123, first=True)
-    yielded = _get(conn, run.id)
-    assert yielded.state == "yielded"
-    assert yielded.claimed_by is None and yielded.lease_until is None
-    assert yielded.reserved is None
-    assert store.resource_slots_for_host(HOLDER.host)[0].free == 1
-    assert jobrun.history(conn, [run.id], names=["job.event"])
-    if executor == "claude_docker":
-        assert yielded.data["stage_job"] == 123
-
-
 def test_children_yield_uses_wake_deadline_and_overdue_sweep(
     store: Store,
     job_store_connection: psycopg.Connection[Any],
@@ -416,12 +209,13 @@ def test_children_yield_uses_wake_deadline_and_overdue_sweep(
 
 def _detached(store: Store, conn: psycopg.Connection[Any], handle: Any) -> jobrun.Run:
     run = _mint(store, conn, "ssh_node", params={"target_node": HOLDER.host})
-    assert jobrun.take(conn, run.id, HOLDER, timedelta(minutes=5))
+    taken = jobrun.take(conn, run.id, HOLDER, timedelta(minutes=5))
+    assert taken is not None
     assert ssh_node._persist_detached_handle(
-        conn, run.id, jobapi.run_meta(run), None, handle
+        conn, run.id, claim_holds.metadata(taken), None, handle
     )
     conn.commit()
-    return _get(conn, run.id)
+    return taken
 
 
 def test_detached_handle_poll_renews_and_reaps_with_close(
@@ -458,7 +252,7 @@ def test_detached_handle_poll_renews_and_reaps_with_close(
     monkeypatch.setattr(jobrun, "handle_set", recorded)
     run = _detached(store, conn, handle)
     recorded.assert_called_once()
-    assert recorded.call_args.args[1:] == (run.id, HOLDER, handle)
+    assert recorded.call_args.args[1:] == (run.id, run.claim, handle)
     monkeypatch.setattr(ssh_node, "_handle_log_mtime", lambda _: PAST)
     assert ssh_node.run_ssh_node_pass(store, limit=1) == {
         "claimed": 0,
@@ -530,7 +324,7 @@ def test_orphan_skipped_cleanup_stamp_closes_handle(
         conn,
         {"pid": 1234, "pgid": 1234, "boot_id": "compute-boot", "proc_start_time": 5},
     )
-    assert run_state.finish(store, run.id, "succeeded", conn=conn)
+    assert run_state.finish(store, run.id, "succeeded", conn=conn, grant=run.claim)
     fixtures.seed_run_fields(conn, run.id, finished_at=PAST)
     conn.commit()
     monkeypatch.setattr(
@@ -541,123 +335,6 @@ def test_orphan_skipped_cleanup_stamp_closes_handle(
     assert skipped.data["detached_orphan_skipped"]["reason"] == "boot-mismatch"
     assert not skipped.handle_open
     assert ssh_node._reap_detached_orphans(store, HOLDER.host) == 0
-
-
-def test_stage_reads_the_newest_run_and_pending_state(
-    store: Store,
-    job_store_connection: psycopg.Connection[Any],
-) -> None:
-    conn = job_store_connection
-    key = _sandbox_stage.idem_key(HOLDER.host, ["sample"])
-    old = _mint(store, conn, "claude_docker", job_type="sandbox_run", idem_key=key)
-    assert jobrun.take(conn, old.id, HOLDER, timedelta(minutes=5))
-    assert run_state.finish(store, old.id, "failed", conn=conn)
-    newer = _mint(store, conn, "claude_docker", job_type="sandbox_run", idem_key=key)
-    latest = _sandbox_stage._latest(conn, key)
-    assert latest is not None and latest.ref_id == newer.id and latest.pending
-    conn.commit()
-    assert _sandbox_stage.get_stage(store, newer.id) == latest
-    assert _sandbox_stage.find_or_mint(store, HOLDER.host, ["sample"]) == latest
-
-
-@pytest.mark.parametrize("mode", ["build", "run", "script"])
-@pytest.mark.parametrize("owns_run", [False, True])
-def test_docker_launch_stamps_deadline(
-    store: Store,
-    job_store_connection: psycopg.Connection[Any],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    mode: str,
-    owns_run: bool,
-) -> None:
-    conn = job_store_connection
-    _spec(monkeypatch)
-    params = {
-        "prompt": "test",
-        "code": "pass",
-        "artifact": 1,
-        "model": "claude-sonnet-4-5",
-        "resources": {"wall_seconds": 120},
-    }
-    run = _mint(store, conn, "claude_docker", params=params)
-    assert jobrun.take(conn, run.id, HOLDER, timedelta(minutes=5))
-    conn.commit()
-    if not owns_run:
-        monkeypatch.setattr(
-            run_state,
-            "_holder",
-            lambda: Holder(HOLDER.host, HOLDER.process, "stale-boot"),
-        )
-    monkeypatch.setattr(claude_docker.time, "time", lambda: PAST.timestamp())
-    monkeypatch.setattr(claude_docker, "_podman", _forbid)
-    monkeypatch.setattr(claude_docker, "_podman_bin", lambda: "podman")
-    monkeypatch.setattr(claude_docker, "_reap", lambda _: None)
-    launch = Mock(return_value=SimpleNamespace(returncode=0, stdout="container-id"))
-    monkeypatch.setattr(claude_docker.subprocess, "run", launch)
-    monkeypatch.setattr(
-        claude_docker,
-        "_staged_deps",
-        lambda *a, **k: _sandbox_script.StagedDeps("", "test-lock", tmp_path, True),
-    )
-    monkeypatch.setattr(
-        _sandbox_harvest,
-        "stage_run_artifact",
-        lambda *a, **k: {"run_recipe": {"cmd": "true"}},
-    )
-    meta = jobapi.run_meta(run)
-    if mode == "build":
-        claude_docker._launch_build(store, run.id, params, HOLDER.host, meta)
-    elif mode == "run":
-        claude_docker._launch_run(store, run.id, params, HOLDER.host, meta)
-    else:
-        claude_docker._launch_script(store, run.id, params, HOLDER.host, meta=meta)
-    launch.assert_called_once()
-    launched = _get(conn, run.id)
-    assert launched.deadline == (PAST + timedelta(seconds=120) if owns_run else None)
-    assert "deadline" not in (launched.data or {})
-    if owns_run:
-        assert launched.data["container_id"] == "container-id"
-    else:
-        assert launched.data == run.data
-
-
-@pytest.mark.parametrize("owns_run", [False, True])
-def test_devin_launch_stamps_deadline(
-    store: Store,
-    job_store_connection: psycopg.Connection[Any],
-    monkeypatch: pytest.MonkeyPatch,
-    owns_run: bool,
-) -> None:
-    conn = job_store_connection
-    _spec(monkeypatch)
-    run = _mint(
-        store,
-        conn,
-        "devin_api",
-        params={"prompt": "test", "resources": {"wall_seconds": 120}},
-    )
-    assert jobrun.take(conn, run.id, HOLDER, timedelta(minutes=5))
-    conn.commit()
-    if not owns_run:
-        monkeypatch.setattr(
-            run_state,
-            "_holder",
-            lambda: Holder(HOLDER.host, HOLDER.process, "stale-boot"),
-        )
-    monkeypatch.setattr(devin_api.time, "time", lambda: PAST.timestamp())
-    api = Mock(spec=_SessionAPI)
-    api.create_session.return_value = {"session_id": "stub-session"}
-    assert devin_api._launch(store, run.id, jobapi.run_meta(run), api, "test-org") == (
-        "ok" if owns_run else "queued"
-    )
-    api.create_session.assert_called_once()
-    launched = _get(conn, run.id)
-    assert launched.deadline == (PAST + timedelta(seconds=120) if owns_run else None)
-    assert "deadline" not in (launched.data or {})
-    if owns_run:
-        assert launched.data["devin_session_id"] == "stub-session"
-    else:
-        assert launched.data == run.data
 
 
 @pytest.mark.parametrize("owns_run", [False, True])
@@ -677,11 +354,10 @@ def test_ssh_submit_stamps_deadline(
         "ssh_node",
         params={"resources": {"wall_seconds": 120}},
     )
-    assert jobrun.take(conn, run.id, HOLDER, timedelta(minutes=5))
+    taken = jobrun.take(conn, run.id, HOLDER, timedelta(minutes=5))
+    assert taken is not None
     conn.commit()
-    ctx = claude_inproc._build_dispatch_context(
-        store, run.id, "test", jobapi.run_meta(run)
-    )
+    ctx = _build_dispatch_context(store, run.id, "test", claim_holds.metadata(taken))
     dropped = Mock()
     monkeypatch.setattr(ssh_node, "_drop_gone_job", dropped)
     if not owns_run:
@@ -692,7 +368,7 @@ def test_ssh_submit_stamps_deadline(
         )
     monkeypatch.setattr(ssh_node.time, "time", lambda: PAST.timestamp())
     assert not ssh_node._run_one(ctx)
-    submit.assert_called_once()
+    assert submit.call_count == int(owns_run)
     launched = _get(conn, run.id)
     expected = PAST + timedelta(seconds=120 + ssh_node._LEASE_MARGIN_S)
     assert launched.deadline == (expected if owns_run else None)
@@ -700,8 +376,8 @@ def test_ssh_submit_stamps_deadline(
         assert launched.handle == handle and launched.handle_open
     else:
         assert launched.handle is None and not launched.handle_open
-    assert dropped.call_count == int(not owns_run)
-    assert "deadline" not in launched.data
+    dropped.assert_not_called()
+    assert "deadline" not in (launched.data or {})
 
 
 @pytest.mark.parametrize("owns_run", [False, True])
@@ -727,7 +403,7 @@ def test_ssh_cancel_follow_stamps_missing_deadline(
     if following:
         assert jobrun.data_put(conn, run.id, {"cancel_follow": "missing-identity"})
     conn.commit()
-    ctx = claude_inproc._build_dispatch_context(
+    ctx = _build_dispatch_context(
         store, run.id, "test", ssh_node._run_meta(_get(conn, run.id))
     )
     if not owns_run:
@@ -744,50 +420,3 @@ def test_ssh_cancel_follow_stamps_missing_deadline(
     assert followed.deadline == (expected if owns_run else None)
     assert "deadline" not in (followed.data or {})
     assert poll.call_count == int(owns_run)
-
-
-def test_harvest_attaches_artifact_and_updates_run_and_core_parent(
-    store: Store,
-    job_store_connection: psycopg.Connection[Any],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    from precis import config
-
-    conn = job_store_connection
-    parent = bind(conn, actor=jobapi.WORKER_ACTOR).put("job", title="harvest parent")
-    run = _mint(store, conn, "claude_docker", parent_id=parent.id)
-    conn.commit()
-    work = tmp_path / "work"
-    (work / "out").mkdir(parents=True)
-    (work / "out" / "result.txt").write_text("stub result\n", encoding="utf-8")
-    monkeypatch.setattr(config, "load_config", lambda: SimpleNamespace(root=None))
-    attach = Mock(wraps=jobrun.attach)
-    monkeypatch.setattr(jobrun, "attach", attach)
-    result = _sandbox_harvest.harvest_out(
-        store,
-        job_ref_id=run.id,
-        container_name="test-container",
-        work_dir=work,
-        image="test-image",
-        model="test-model",
-        artifact_store_root=tmp_path / "artifacts",
-    )
-    assert result.folder_ref_id is not None and result.artifact is not None
-    assert result.n_artifact_files == 1 and result.n_projected == 0
-    assert _sandbox_harvest.verify_artifact(
-        result.artifact["sha256"], root=tmp_path / "artifacts"
-    )
-    harvested = _get(conn, run.id)
-    assert harvested.data["artifact"] == result.artifact
-    assert harvested.data["harvest_folder_id"] == result.folder_ref_id
-    content = bind(conn, actor=jobapi.WORKER_ACTOR)
-    parent_now = content.get(parent.id)[0]
-    assert isinstance(parent_now.data, dict)
-    assert parent_now.data["sandbox_harvest_folder_id"] == result.folder_ref_id
-    attach.assert_called_once()
-    assert attach.call_args.args[1:4] == (run.id, "harvest.json", "application/json")
-    attached = json.loads(attach.call_args.args[4])
-    assert attached["folder_ref_id"] == result.folder_ref_id
-    assert attached["artifact"] == result.artifact
-    assert store.count_refs(kind="job") == 0

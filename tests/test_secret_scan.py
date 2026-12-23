@@ -4,15 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from precis.cli.memory import SPACE_TAG, _created_id, export_memory_nodes
-from precis.dispatch import Hub
-from precis.handlers.gripe import GripeHandler
-from precis.handlers.memory import MemoryHandler
-from precis.handlers.todo import TodoHandler
-from precis.response import Response
+from precis.content.kinds.memory import MemoryHandler
 from precis.runtime import PrecisRuntime
-from precis.utils import handle_registry
 from precis.utils.secret_scan import find_secrets, mask_secrets
+from tests.test_content_memory import handler as handler
+from tests.test_content_runtime import runtime as runtime
 
 # Fixtures are assembled at runtime so the source holds no literal token.
 _B = "aB3dE5fG7hJ9kL1mN3pQ" + "5rS7tU9vW1xY3zA5"  # 36 mixed-case alnum, digits
@@ -162,13 +158,13 @@ def test_excerpt_is_masked() -> None:
     assert f.excerpt_masked == "ghp_…"
 
 
-def _verb(runtime_with_store: PrecisRuntime, verb: str, **args: object) -> str:
-    return runtime_with_store.dispatch(verb, args)
+def _verb(runtime: PrecisRuntime, verb: str, **args: object) -> str:
+    return runtime.dispatch(verb, args)
 
 
-def test_put_refuses_and_masks(runtime_with_store: PrecisRuntime) -> None:
+def test_put_refuses_and_masks(runtime: PrecisRuntime) -> None:
     out = _verb(
-        runtime_with_store,
+        runtime,
         "put",
         kind="memory",
         text="ok\nlogin " + POSITIVES["github token"],
@@ -180,7 +176,7 @@ def test_put_refuses_and_masks(runtime_with_store: PrecisRuntime) -> None:
 
 
 def test_verbs_refuse_hook_title_and_todo_gripe(
-    runtime_with_store: PrecisRuntime,
+    runtime: PrecisRuntime,
 ) -> None:
     hook = {"hook": POSITIVES["password literal"]}
     cases: list[tuple[str, dict[str, object]]] = [
@@ -199,16 +195,15 @@ def test_verbs_refuse_hook_title_and_todo_gripe(
         ),
     ]
     for verb, args in cases:
-        out = runtime_with_store.dispatch(verb, args)
+        out = runtime.dispatch(verb, args)
         assert "BadInput" in out and "refusing to store" in out, (verb, args, out)
         assert _B not in out
 
 
-def test_edit_modes_refuse_at_the_verb(runtime_with_store: PrecisRuntime) -> None:
-    out = _verb(
-        runtime_with_store, "put", kind="memory", text="plain body here", title="t"
-    )
-    ref = _created_id(Response(body=out))
+def test_edit_modes_refuse_at_the_verb(runtime: PrecisRuntime) -> None:
+    out = _verb(runtime, "put", kind="memory", text="plain body here", title="t")
+    ref = out.split()[1]
+    assert ref.startswith("me") and ref[2:].isdigit(), out
     bad = POSITIVES["bearer token"]
     for kwargs in (
         {"mode": "replace", "text": bad},
@@ -218,11 +213,11 @@ def test_edit_modes_refuse_at_the_verb(runtime_with_store: PrecisRuntime) -> Non
         {"mode": "replace", "warrant": bad},
         {"mode": "find-replace", "find": "plain", "text": "ok", "reason": bad},
     ):
-        out = _verb(runtime_with_store, "edit", kind="memory", id=ref, **kwargs)
+        out = _verb(runtime, "edit", kind="memory", id=ref, **kwargs)
         assert "refusing to store" in out and _B not in out, (kwargs, out)
-    assert "plain body here" in _verb(runtime_with_store, "get", kind="memory", id=ref)
+    assert "plain body here" in _verb(runtime, "get", kind="memory", id=ref)
     ok = _verb(
-        runtime_with_store,
+        runtime,
         "edit",
         kind="memory",
         id=ref,
@@ -232,11 +227,12 @@ def test_edit_modes_refuse_at_the_verb(runtime_with_store: PrecisRuntime) -> Non
     assert "refusing" not in ok
 
 
-def test_handlers_mask_for_automated_writers(hub: Hub) -> None:
+def test_handlers_mask_for_automated_writers(handler: MemoryHandler) -> None:
     """A worker calling the handler directly keeps the record, minus the secret."""
     dsn = "db is " + POSITIVES["url with inline password"] + "\nnext line"
-    mem = MemoryHandler(hub=hub)
-    ref = _created_id(mem.put(text=dsn, title="t"))
+    mem = handler
+    ref = mem.put(text=dsn, title="t").ref_id
+    assert ref is not None
     body = mem.get(id=ref).body
     assert "<redacted:url with inline password>" in body
     assert "hunter2hunter" not in body and "next line" in body
@@ -245,50 +241,3 @@ def test_handlers_mask_for_automated_writers(hub: Hub) -> None:
     assert "<redacted:github token>" in body and _B not in body
     assert mask_secrets("clean text") == "clean text"
     assert mask_secrets(None) is None
-    todo = TodoHandler(hub=hub).put(text="boom " + POSITIVES["anthropic key/token"])
-    assert _B not in todo.body
-    gr = GripeHandler(hub=hub).put(text="log: " + POSITIVES["slack token"])
-    assert "refusing" not in gr.body
-
-
-def test_review_todo_one_call_and_manifest(hub: Hub, tmp_path) -> None:
-    handler = MemoryHandler(hub=hub)
-    ref = _created_id(handler.put(text="stale advice", title="Stale", tags=[SPACE_TAG]))
-    other = _created_id(handler.put(text="fine", title="Fine", tags=[SPACE_TAG]))
-    resp = TodoHandler(hub=hub).put(
-        text=f"review memory {handle_registry.try_format('memory', ref)}: stale?",
-        body="Misled me: x. Found so far: y.",
-        tags=["memory-review"],
-        meta={"llm_tier": "opus"},
-        link=f"memory:{ref}",
-        rel="raises-concern-about",
-    )
-    assert "error" not in resp.body.lower(), resp.body
-    export_memory_nodes(hub.live_store, tmp_path / "n")
-    rows = {
-        r[0]: r
-        for r in (
-            ln.split("\t")
-            for ln in (tmp_path / "n" / "_sections.tsv")
-            .read_text(encoding="utf-8")
-            .splitlines()
-        )
-    }
-    h = handle_registry.try_format
-    cell = rows[h("memory", ref)][12]
-    assert cell.startswith("td") and ":" in cell, cell
-    assert rows[h("memory", other)][12] == ""
-
-
-def test_edit_reason_lands_in_the_log(hub: Hub) -> None:
-    handler = MemoryHandler(hub=hub)
-    ref = _created_id(handler.put(text="old claim here", title="t"))
-    handler.edit(
-        id=ref,
-        mode="find-replace",
-        find="old",
-        text="new",
-        reason="misled: claim was stale, found via git log",
-    )
-    log = handler.get(id=ref, view="log").body
-    assert "reason='misled: claim was stale, found via git log'" in log, log

@@ -30,65 +30,31 @@ SRC = ROOT / "src" / "precis"
 #: Renderers that show sizes on their rows — pinned so a size never
 #: silently drops out. ``file::enclosing function``.
 _SIZED_SITES: frozenset[str] = frozenset(
-    {
-        "handlers/_numeric_ref.py::_id_lines",
-        "handlers/_numeric_ref.py::_render_hits_table",
-        "handlers/_numeric_ref.py::_search_body_chunks",
-        "handlers/_numeric_ref.py::_get_batch",
-        "handlers/_links_render.py::_link_row",
-        "handlers/memory.py::_render_hits_table",
-        "handlers/memory.py::_search_inner",
-        "handlers/memory.py::_index_listing",
+    [
         "handlers/skill.py::_render_index",
         "handlers/skill.py::_render_toc",
         "handlers/skill.py::search",
-        "handlers/_paper_search.py::render",
-        "handlers/_paper_search.py::run",
-        "handlers/paper.py::_render_summaries",
-        "handlers/paper.py::_render_read_state_search",
-        "handlers/md.py::search",
-        "handlers/md.py::_render_file_outline",
-        "handlers/markdown.py::_overview_body_extras",
-        "handlers/markdown.py::_render_index",
-        "handlers/plaintext.py::_render_index",
-        "handlers/draft.py::_render_outline",
-        "utils/eye_render.py::_cluster_label",
-        "utils/eye_render.py::_home_window",
-        "utils/eye_batch.py::_merged_rings",
-        "utils/eye_render.py::_render_ring",
-        "utils/eye_render.py::_expand_first_hop",
-        "utils/refeye.py::collect_ring",
         "utils/fisheye.py::_render_fidelity_span",
         "utils/search_merge.py::_render_hit",
-        "utils/search_merge.py::_render_toon_table",
         "utils/search_merge.py::_render_keywords_table",
+        "utils/search_merge.py::_render_toon_table",
         "utils/toc.py::render",
-        "utils/toc_db.py::render_from_store",
         "utils/toc_db.py::_render_per_chunk",
-        "handlers/_paper_toc.py::_collect_rows",
-        "todo/views.py::render_status_flat",
-        "todo/views.py::render_flat",
-        "todo/views.py::render_waiting",
-        "todo/views.py::render_blocked",
-    }
+        "utils/toc_db.py::render_from_store",
+    ]
 )
 
 #: Schema keys that mark a table row as a fetchable thing.
 _IDISH: frozenset[str] = frozenset({"id", "handle", "slug", "related to"})
 
-#: Sites that must NOT carry a computed size — each pinned with the
-#: reason. ``_NEVER_QUERY`` is the mechanically-checked subset: no
-#: ``body_byte_counts`` (one bulk read per page) may appear in the
-#: scope's subtree — the rows name refs the agent might fetch, but a
-#: ring walks far enough that the read is not bounded by page_size.
-_NEVER_SIZED: dict[str, str] = {
-    "handlers/_numeric_ref.py::_id_lines view='ids'": (
-        "bare handles per line, fed back as id= — enforced by "
-        "test_ids_view_stays_bare_handles_list_view_carries_size"
-    ),
-}
-_NEVER_QUERY: frozenset[str] = frozenset(
-    s.split()[0] for s in _NEVER_SIZED if "view='ids'" not in s
+# These renderers already have the content on hand, including the text
+# needed for size labels. They must never query the old body table.
+_NEVER_QUERY = frozenset(
+    {
+        "utils/fisheye.py::_render_fidelity_span",
+        "utils/eye_render.py::_skill_ring_sections",
+        "content/handler.py::_render",
+    }
 )
 
 #: ``render_agent_table`` sites with an id-ish column that carry no
@@ -96,52 +62,6 @@ _NEVER_QUERY: frozenset[str] = frozenset(
 #: or doesn't apply. ``file::enclosing function -> reason``.
 _EXEMPT: dict[str, str] = {
     "handlers/skill.py::_render_usage": "usage stats, not fetchable rows",
-    "handlers/profile.py::_profile_table": "config rows, not refs",
-    "handlers/paper.py::_render_bibliography": "intra-paper citation table",
-    "handlers/tag.py::_render_metadata": "tag-vocab rows, not bodies",
-    "handlers/cad.py::_tree_table": "op-tree rows inside one design",
-    "handlers/cad.py::search": "design rows — sweep follow-up",
-    "handlers/structure.py::_render_hydrated": "dataset rows — sweep follow-up",
-    "handlers/structure.py::_render_literature": "crossref rows — external",
-    "handlers/structure.py::search": "design rows — sweep follow-up",
-    "handlers/component.py::_list_components": "catalog rows — sweep follow-up",
-    "handlers/component.py::_render_supplier_categories": "category tree, not rows",
-    "handlers/component.py::_search_entities": "catalog rows — sweep follow-up",
-    "handlers/material.py::_list_materials": "catalog rows — sweep follow-up",
-    "handlers/material.py::_search_entities": "catalog rows — sweep follow-up",
-    "handlers/part.py::_categories_view": "catalog categories, not rows",
-    "handlers/folder.py::_render_one": "folder rows — sweep follow-up",
-    "handlers/taxon.py::_render_meta_inventory": (
-        "vocab node card-fields (unit/conditions/axis), not bodies"
-    ),
-    "handlers/_slug_ref_shared.py::render_slug_ref_list": (
-        "generic /recent list — Ref carries no stored byte length and a "
-        "bulk body-byte read per browse list is the never-query shape"
-    ),
-    "handlers/anki.py::_render_leeches": (
-        "leech ranking rows — meta counters (lapses/ease/reps) only, "
-        "no stored text loaded"
-    ),
-    "handlers/draft.py::_render_toc": (
-        "toc nav rows (handle/level/title/gist) — chunk sizes are the "
-        "outline view's job"
-    ),
-    "handlers/edgar.py::_render_list": "filing registry rows — meta fields only",
-    "handlers/paper.py::_render_link_scope_search": (
-        "paper list rows — refs carry no stored byte length"
-    ),
-    "handlers/paper.py::_render_stamp_search": (
-        "paper list rows — refs carry no stored byte length"
-    ),
-    "handlers/paper.py::_render_list_papers": (
-        "paper list rows — refs carry no stored byte length"
-    ),
-    "handlers/patent.py::_render_list": "patent registry rows — meta fields only",
-    "handlers/machine.py::search": (
-        "fleet census rows — meta facts plus the live heartbeat overlay; "
-        "the only stored text is the card chunk generated from meta, "
-        "which the table never loads"
-    ),
 }
 
 
@@ -271,18 +191,17 @@ def _norm(site: str) -> str:
     return f"{rel}::{name.split('.')[-1]}"
 
 
-def test_never_sized_sites_run_no_bulk_size_query() -> None:
-    """``_NEVER_QUERY`` sites — the eye/hub ring lists — must not pay a
-    bulk ``body_byte_counts`` read for row sizes; a ring isn't bounded
-    by page_size. ``view='ids'`` is the one ``_NEVER_SIZED`` entry kept
-    out of this check (its enclosing ``_id_lines`` legitimately queries
-    for ``view='list'``); the behavioral test pins its bare handles."""
+def test_loaded_content_runs_no_bulk_size_query() -> None:
+    for site in _NEVER_QUERY:
+        rel, name = site.split("::")
+        tree = ast.parse((SRC / rel).read_text(encoding="utf-8"))
+        assert any(
+            isinstance(n, ast.FunctionDef) and n.name == name for n in ast.walk(tree)
+        ), site
     _sites, _sized, _schemas, counted = _scan()
     bad = {s for s in _NEVER_QUERY if _covered(s, counted, set())}
     assert not bad, (
-        f"never-sized site(s) now run a bulk body_byte_counts read: "
-        f"{sorted(bad)} — ring rows size from text already loaded only; "
-        "update _NEVER_SIZED if the shape changed deliberately"
+        f"renderers with loaded content requested extra reads: {sorted(bad)}"
     )
 
 

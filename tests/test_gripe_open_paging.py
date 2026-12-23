@@ -1,45 +1,47 @@
-"""gr497175: ``get(kind='gripe', id='/open', args={'page': N})`` pages the list.
-
-``get()`` has no ``page=`` wire param (tool-surface decision), so paging rides
-``args=``; the footer names the next call verbatim plus the search fallback.
-"""
+"""Page open issues across the native resource boundary."""
 
 from __future__ import annotations
 
-from precis.runtime import PrecisRuntime
+import re
+from typing import Any
+
+import psycopg
+from mcp_dispatch_pg import Content
+
 from precis.store import Store
-from tests._refs import insert_gripe
-
-
-def _rows(out: str) -> set[str]:
-    return {ln for ln in out.splitlines() if "paging probe" in ln}
+from precis.testing.content import served_copied
 
 
 def test_open_list_pages_through_args(
-    runtime_with_store: PrecisRuntime, store: Store
+    store: Store, content_db: psycopg.Connection[Any], content: Content
 ) -> None:
-    for i in range(25):
-        insert_gripe(store, f"paging probe {i:02d}")
+    with served_copied("todo", store, content_db) as (runtime, _recording):
+        ids = [
+            content.put(
+                "todo",
+                title=f"paging probe {i:02d}",
+                text="body",
+                tags=["STATUS:open"],
+            ).handle
+            for i in range(25)
+        ]
+        closed = content.put("todo", title="Closed", text="body", tags=["STATUS:done"])
 
-    def get(**extras: int) -> str:
-        payload: dict = {"kind": "gripe", "id": "/open"}
-        if extras:
-            payload["__extras__"] = extras
-        return runtime_with_store.dispatch("get", payload)
+        def get(offset: int) -> list[str]:
+            body, failed = runtime.dispatch_with_status(
+                "get",
+                {
+                    "kind": "todo",
+                    "id": "/open",
+                    "__extras__": {"limit": 10, "offset": offset},
+                },
+            )
+            assert not failed, body
+            assert closed.handle not in body
+            if offset < 20:
+                assert f'"offset": {offset + 10}' in body, body
+            return re.findall(r"\btd\d+\b", body)
 
-    p1 = get()
-    p2 = get(page=2)
-    assert _rows(p1) and _rows(p2)
-    assert not _rows(p1) & _rows(p2)
-    assert len(_rows(p1)) + len(_rows(p2)) == 25
-    assert 'get {"path": "gripe/get", "id": "/open", "page": 2}' in p1
-    assert 'search {"t": "gripe", "status": "open", "page_size": 100}' in p1
-    assert "page 2 of 2 · 25 total · last page" in p2
-    assert (
-        'batch-read: get {"path": "gripe/get", "id": ["<ids>"], "view": "<body|full>"}'
-        in p1
-    )
-    assert (
-        'batch-read: get {"path": "gripe/get", "id": ["<ids>"], "view": "<body|full>"}'
-        in p2
-    )
+        pages = [get(i) for i in (0, 10, 20)]
+        assert list(map(len, pages)) == [10, 10, 5]
+        assert [handle for page in pages for handle in page] == ids[::-1]

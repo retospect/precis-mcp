@@ -316,7 +316,7 @@ ROWS: list[Row] = [
     Row("create-on-a-read-path", None, ("create", {"path": "memory/get", "id": "a"})),
     Row("destroy-on-a-put-path", None, ("destroy", {"path": "memory/put"})),
     Row("create-without-a-path", None, ("create", {"text": "x"})),
-    Row("search-with-a-list-t", None, _s(t=["memory"], q="x")),
+    Row("search-with-a-list-t", None, _s(t=["memory", 42], q="x")),
     Row("path-with-two-slashes", None, ("get", {"path": "memory/get/x", "id": "a"})),
 ]
 BY_ID = {row.id: row for row in ROWS}
@@ -369,9 +369,9 @@ ALLOWED: dict[str, frozenset[str]] = {
     "oauth-gtd": PRIVATE | {"get-oauth-help", "get-whoami"},
     "oauth-none": frozenset({"get-oauth-help", "get-whoami"}),
     "sandbox": _names(
-        "get-memory get-skill get-python get-todo-own get-todo-other get-gripe-own "
-        "get-gripe-any get-whoami get-oauth-help get-unknown-action search-memory "
-        "search-skill search-gripe search-list-ok search-spaced "
+        "get-memory get-skill get-todo-own get-todo-other "
+        "get-oauth-help get-unknown-action search-memory "
+        "search-skill search-list-ok search-spaced "
         "search-trailing-comma search-args-t help-memory help-skill extras-get "
         "extras-get-todo path-in-args-todo path-in-args-memory"
     ),
@@ -918,7 +918,9 @@ def test_what_the_gates_judge_as_a_read_and_the_host_refuses_runs_nothing(
 
 
 def _real_actions() -> list[Any]:
-    registry = build_dispatch().registry
+    with pytest.MonkeyPatch.context() as environment:
+        environment.setenv("PRECIS_CORE_KINDS", "memory,todo,alert,seal")
+        registry = build_dispatch().registry
     return [*registry.actions(), *registry.searchers()]
 
 
@@ -927,6 +929,7 @@ class _Recorder:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
+        self.supplied: frozenset[str] | None = None
 
     def verb(self, verb: str, kind: str, /, **_flat: Any) -> str:
         self.calls.append((verb, kind))
@@ -938,38 +941,42 @@ def test_every_real_action_runs_the_verb_and_kind_its_path_names() -> None:
     that forwarded to another kind, or a ``get`` action to a write verb, would
     run what no request gate looked at (the core backstops would still see it,
     but the ``--read-only`` serve has only the kind gate)."""
-    actions = _real_actions()
-    assert len(actions) > 300
+    from precis.mcpd.kinds import NATIVE_KINDS
+
+    every = _real_actions()
+    native = {(a.package, a.name) for a in every if a.package in NATIVE_KINDS}
+    assert native == {("load", "get"), ("load", "search")}, "a native kind reads only"
+    actions = [a for a in every if a.package not in NATIVE_KINDS]
+    writable = {"get", "search", "put", "edit", "delete", "tag", "link"}
+    expected = {
+        "memory": writable,
+        "todo": writable,
+        "seal": {"get", "search", "put"},
+        "alert": writable - {"put", "edit"},
+        "job": writable - {"edit"},
+        "handle": {"get", "put"},
+        "profile": {"get"},
+        "skill": {"get", "search"},
+        "schema": {"get"},
+    }
+    assert {(a.package, a.name) for a in actions} == {
+        (kind, verb) for kind, verbs in expected.items() for verb in verbs
+    }
     wrong: list[str] = []
-    static: list[str] = []
     for found in actions:
-        if not getattr(found.fn, "__module__", "").startswith("precis.mcpd.kinds"):
-            # precis-static's own code (calc, time, the static bases of chem
-            # and random): it never reaches core
-            static.append(f"{found.package}/{found.name}")
-            continue
+        assert found.fn.__module__.startswith("precis.mcpd.kinds")
         recorder = _Recorder()
         required = {
             name: "x"
             for name, param in inspect.signature(found.fn).parameters.items()
             if param.kind is param.KEYWORD_ONLY and param.default is param.empty
         }
+        recorder.supplied = frozenset(required)
         found.fn(call=recorder, **required)
         path = f"{found.package}/{found.name}"
         if recorder.calls != [(found.name, found.package)]:
             wrong.append(f"{path} -> {recorder.calls}")
     assert not wrong, wrong
-    # Static actions and the package file reader bypass core. All are reads.
-    assert sorted(static) == [
-        "calc/eval",
-        "chem/mol",
-        "chem/rxn",
-        "package-file/get",
-        "random/slug",
-        "time/at",
-        "time/window",
-    ]
-    assert {f.tool for f in actions if f"{f.package}/{f.name}" in static} == {"get"}
 
 
 def test_every_real_action_is_judged_as_the_verb_class_of_its_tool() -> None:
@@ -987,7 +994,7 @@ def test_a_package_that_is_also_a_handle_code_keeps_its_own_name() -> None:
     """The capability gate expands a handle code to its kind (``pa`` is
     ``paper``) unless the code is itself a registered kind. A package named
     like a code would then be judged as another kind than the one that runs;
-    the one such package is ``md``, a kind of its own, which wins."""
+    exercise this with a mounted md kind even when it ships separately."""
     from precis.utils import handle_registry
 
     clash = []
@@ -998,6 +1005,6 @@ def test_a_package_that_is_also_a_handle_code_keeps_its_own_name() -> None:
             continue
         if kind != name:
             clash.append(name)
-    assert clash == ["md"]
+    assert clash == []
     runtime = cast(PrecisRuntime, SimpleNamespace(hub=SimpleNamespace(kinds={"md"})))
     assert PrecisRuntime._expand_kind_code(runtime, "md") == "md"

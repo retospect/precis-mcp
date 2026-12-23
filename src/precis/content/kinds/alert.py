@@ -6,14 +6,13 @@ it but never put or edit one. Where each field lives:
 
 * identity: ``data.alert_source`` and ``data.fingerprint`` (the keys the copy
   carried over from the old ``meta``), and the tag ``alert-source:<source>``;
-* what the condition says: the title, the text (the detail; copied alerts
-  keep it in ``data.detail``), ``data.severity`` with one ``severity:`` tag,
+* what the condition says: the title, the text (the detail), ``data.severity`` with one ``severity:`` tag,
   ``data.rule_id``, ``data.subject_ref_id`` and any caller ``extra_meta``.
   These change only when the condition changes, so the record's hash does;
 * lifecycle: the single-valued ``alert-state:`` tag (open or resolved);
-* sightings, acknowledgement, resolution and an undelivered page, which
+* sightings, acknowledgement, resolution, which
   change without the condition changing: record state (:data:`SEEN`,
-  :data:`ACKED`, :data:`RESOLVED`, :data:`PAGE`). A sighting every minute
+  :data:`ACKED`, :data:`RESOLVED`). A sighting every minute
   must not edit the record, or every pass would change its hash and queue
   derive work again.
 
@@ -44,7 +43,7 @@ from typing import Any
 
 from mcp_dispatch_pg import Record
 
-from precis.content import gate
+from precis.content import _relations, gate
 from precis.content.handler import ContentHandler
 from precis.derive.policy import DerivePolicy
 from precis.errors import BadInput, NotFound
@@ -58,9 +57,6 @@ SEEN = "alert.seen"
 ACKED = "alert.acked"
 #: State ``{"at": iso, "by": who}``: when and by whom it was resolved.
 RESOLVED = "alert.resolved"
-#: State ``{"title", "body", "reason"}``: a page for this incident not yet
-#: queued or spooled; a later sighting sends it again.
-PAGE = "alert.page"
 
 
 class AlertHandler(ContentHandler):
@@ -104,10 +100,10 @@ class AlertHandler(ContentHandler):
     ) -> Response:
         """Tag alerts; lifecycle and ack tags run the alert operations."""
         from precis import alerts
-        from precis.handlers.alert import _is_ack, _parse_ack
+        from precis.alerts import _is_ack, _parse_ack
 
         self._refuse(unsupported)
-        adds, removes = list(add or []), list(remove or [])
+        adds, removes = _relations._tags(add, "add"), _relations._tags(remove, "remove")
 
         def lifecycle(tag: str) -> bool:
             return tag.startswith("alert-state:") or _is_ack(tag)
@@ -120,9 +116,7 @@ class AlertHandler(ContentHandler):
                     f"{tag!r}: alert-state is open or resolved",
                     next="add alert-state:resolved to resolve, alert-state:open to reopen",
                 )
-        resolve = alerts.STATE_RESOLVED in adds or (
-            alerts.STATE_OPEN in removes and alerts.STATE_OPEN not in adds
-        )
+        resolve = alerts.STATE_RESOLVED in adds or (alerts.STATE_OPEN in removes)
         reopen = alerts.STATE_OPEN in adds
         if resolve and reopen:
             raise BadInput(
@@ -130,11 +124,43 @@ class AlertHandler(ContentHandler):
                 next="send one lifecycle change per call",
             )
         acks = [_parse_ack(t) for t in adds if _is_ack(t)]
-        unack = any(_is_ack(t) for t in removes)
+        unack = "ack" in removes
+        if (
+            alerts.STATE_RESOLVED in removes
+            or any(_is_ack(t) and t != "ack" for t in removes)
+            or len(acks) > 1
+            or (acks and unack)
+            or ((resolve or reopen) and (acks or unack))
+        ):
+            raise BadInput(
+                "Contradictory alert lifecycle or acknowledgement",
+                next="send one of resolve, reopen, ack:<duration> or remove=['ack']",
+            )
         now = datetime.now(UTC)
         actor = self._actor_name()
         with self._request() as content:
-            rows = self.records(self._handles(id))
+
+            def subjects() -> list[Record]:
+                seen = {}
+                for handle in self._handles(id):
+                    found = content.get(handle, follow=False, mark=None)
+                    if (
+                        not found
+                        or found[0].retired_at
+                        or found[0].type != self.type
+                        or not gate.readable(
+                            self._principal(), found[0], door=self, asked=True
+                        )
+                    ):
+                        raise NotFound(
+                            f"{handle} is absent", next="choose a live alert"
+                        )
+                    seen[found[0].id] = found[0]
+                return list(seen.values())
+
+            rows = subjects()
+            content.lock(sorted(r.id for r in rows), wait=True)
+            rows = subjects()
             if not rows:
                 raise NotFound(f"{id} is absent", next="check the handle and try again")
             # The lifecycle tags are a tag write like any other: the gates
@@ -173,7 +199,11 @@ class AlertHandler(ContentHandler):
                         f"{row.handle}: acked until {now + ttl:%Y-%m-%dT%H:%MZ}"
                     )
                 if unack:
-                    alerts.ack_core(content, row.id, until=now, acked_by="")
+                    if not alerts.ack_core(content, row.id, until=now, acked_by=""):
+                        raise BadInput(
+                            f"{row.handle} is not open",
+                            next="clear an ack on an open alert",
+                        )
                     lines.append(f"{row.handle}: ack cleared")
             plain_add = [t for t in adds if not lifecycle(t)]
             plain_remove = [t for t in removes if not lifecycle(t)]
@@ -216,6 +246,7 @@ class AlertHandler(ContentHandler):
             lines = [
                 f"- al{r['ref_id']} [{r['severity']}] {r['source']}/{r['fingerprint']}"
                 f" — {r['title']} (seen {r['seen_count']}×, last {r['updated_at']:%Y-%m-%dT%H:%MZ})"
+                + (f" — {r['detail']}" if r["detail"] else "")
                 for r in shown
             ]
             head = f"{len(rows)} open alert(s)" + (
@@ -251,7 +282,7 @@ class AlertHandler(ContentHandler):
             if live:
                 lines.append(
                     f"open: al{live['ref_id']} [{live['severity']}] {live['title']}"
-                    f" (seen {live['seen_count']}×)"
+                    f" (seen {live['seen_count']}×) — {live['detail']}"
                 )
             return Response(
                 body="\n".join(lines),

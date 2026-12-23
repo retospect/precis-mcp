@@ -6,7 +6,7 @@ registration and implementation live in a sibling module, named by a
 row in :mod:`precis.cli.registry`. Only the invoked subcommand's module
 is imported; the rest appear in ``--help`` from their registry rows, so
 one subcommand's missing optional dependency cannot break another.
-``serve`` and the ``jobs`` group are built here.
+The bootstrap parser owns ``serve``.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import sys
 from types import ModuleType
 from typing import cast
 
-from precis.cli.registry import JOB_COMMANDS, Command, commands
+from precis.cli.registry import Command, commands
 from precis.utils.log_scrub import install_log_scrub
 from precis.utils.utc_logging import force_utc_timestamps
 
@@ -62,16 +62,12 @@ def main() -> None:
         )
         return
 
-    if args.cmd == "jobs":
-        _call(_select(JOB_COMMANDS, args.job), args)
-        return
-
     declare_operator_source(args.cmd)
     _call(_select(commands(), args.cmd), args)
 
 
 #: The commands a person at the host runs to act on the store by hand.
-OPERATOR_COMMANDS = frozenset({"tools", "eval", "repl"})
+OPERATOR_COMMANDS = frozenset({"tools", "eval", "repl", "llm-task"})
 
 
 def declare_operator_source(command: str) -> None:
@@ -95,7 +91,7 @@ def declare_operator_source(command: str) -> None:
 def _build_parser(path: tuple[str, ...] | None = None) -> argparse.ArgumentParser:
     """Build the top-level argparse tree.
 
-    ``path`` is the command (and, under ``jobs``, the job) being invoked,
+    ``path`` is the command being invoked,
     from :func:`_command_path`: only its module is imported and given its
     real subparser; every other command is a help-only stub. ``()``
     imports nothing, which is what bare ``precis --help`` needs. ``None``
@@ -103,7 +99,7 @@ def _build_parser(path: tuple[str, ...] | None = None) -> argparse.ArgumentParse
     """
     parser = argparse.ArgumentParser(
         prog="precis",
-        description="precis-mcp - paper, document, state, and tool access.",
+        description="Memory, Factory and worker services.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
     serve_parser = sub.add_parser(
@@ -167,29 +163,13 @@ def _build_parser(path: tuple[str, ...] | None = None) -> argparse.ArgumentParse
     )
     _add_commands(sub, commands(), path[0] if path else None, full=path is None)
 
-    if path is None or path[:1] == ("jobs",):
-        jobs = sub.add_parser("jobs", help=_JOBS_HELP)
-        jobs_sub = jobs.add_subparsers(dest="job", required=True)
-        selected = path[1] if path is not None and len(path) > 1 else None
-        _add_commands(jobs_sub, JOB_COMMANDS, selected, full=path is None)
-    else:
-        sub.add_parser("jobs", help=_JOBS_HELP, add_help=False)
-
     return parser
 
 
-_JOBS_HELP = "Run a one-shot maintenance job."
-
-
 def _command_path(argv: list[str]) -> tuple[str, ...]:
-    """The subcommand names in ``argv`` that pick which modules to import.
-
-    Neither the top-level parser nor ``jobs`` takes an option of its own
-    besides ``-h``, so the first positional token is the command and,
-    under ``jobs``, the second is the job.
-    """
+    """Select the first subcommand without importing all implementations."""
     words = [a for a in argv if not a.startswith("-")]
-    return tuple(words[:2]) if words[:1] == ["jobs"] else tuple(words[:1])
+    return tuple(words[:1])
 
 
 def _add_commands(

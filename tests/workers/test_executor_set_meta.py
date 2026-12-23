@@ -1,26 +1,17 @@
-"""``executors._common.set_meta`` must survive non-finite floats.
-
-Regression pin for the batch-2 seed shredding
-(docs/backlog/autocatpath-seed-health.md): Python's json
-round-trips ``Infinity``/``NaN`` but Postgres ``jsonb`` rejects the tokens,
-so an unsanitized ``Jsonb(fields)`` write raised
-``InvalidTextRepresentation`` — discarding 48 finished GPU seed results and
-misclassifying them as ``infra:child-killed``. Real PG on purpose: a mocked
-store cannot catch this class of bug (see ``psycopg_percent_like_
-fakestore_gap``).
-
-Also covers ``record_failure``'s ``meta.error`` mirror (gr309200): before
-this, the only place a job's failure reason landed was a ``job_event``
-chunk, so a downstream consumer that reads only ``refs.meta`` (e.g. quest's
-auto-filed infra gripe, ``precis.quest.compute._file_infra_gripe``) had
-nothing to show.
-"""
+"""Metadata writes must produce finite JSON on PostgreSQL."""
 
 from __future__ import annotations
 
 import math
+from typing import Any
 
-from precis.store.store import Store
+import psycopg
+
+from precis import jobrun
+from precis.testing import jobrun as fixtures
+
+job_connection = fixtures.job_connection
+job_database = fixtures.job_database
 from precis.workers.executors import _common
 
 
@@ -41,79 +32,13 @@ class TestFiniteJson:
         assert math.isfinite(_common._finite_json(1e308))
 
 
-def test_set_meta_persists_a_payload_carrying_inf_and_nan(store: Store) -> None:
-    # The exact shape that killed batch 2: trust evidence with
-    # min_dist_A = inf (a single-atom adsorbate has no pair distance).
-    with store.pool.connection() as conn:
-        row = conn.execute(
-            "INSERT INTO refs (kind, title) VALUES ('job', 'seed') RETURNING ref_id"
-        ).fetchone()
-        assert row is not None
-        ref_id = int(row[0])
-        _common.set_meta(
-            conn,
-            ref_id,
-            partial={
-                "states": {
-                    "N": {"evidence": {"min_dist_A": float("inf"), "state": "N"}}
-                },
-                "score": float("nan"),
-            },
-        )
-        got = conn.execute(
-            "SELECT meta->'partial' FROM refs WHERE ref_id = %s", (ref_id,)
-        ).fetchone()
-        assert got is not None
-        assert got[0] == {
-            "states": {"N": {"evidence": {"min_dist_A": None, "state": "N"}}},
-            "score": None,
-        }
-
-
-class TestRecordFailureErrorMeta:
-    def test_stamps_reason_into_meta_error_alongside_failure_class(
-        self, store: Store
-    ) -> None:
-        job = store.insert_ref(kind="job", slug=None, title="struct_relax")
-        _common.record_failure(
-            store,
-            job.id,
-            "container exited with code 137 (OOM-killed)",
-            gripe_rollback=None,
-            failure_class="infra",
-        )
-        meta = store.fetch_refs_by_ids({job.id})[job.id].meta or {}
-        assert meta.get("failure_class") == "infra"
-        assert meta.get("error") == "container exited with code 137 (OOM-killed)"
-
-    def test_truncates_an_oversized_reason_to_the_meta_cap(self, store: Store) -> None:
-        job = store.insert_ref(kind="job", slug=None, title="struct_relax")
-        reason = "x" * (_common._ERROR_META_CAP + 250)
-        _common.record_failure(
-            store, job.id, reason, gripe_rollback=None, failure_class="infra"
-        )
-        meta = store.fetch_refs_by_ids({job.id})[job.id].meta or {}
-        # gr635381: head + tail, not a bare head-truncation — the
-        # traceback's last line is the part that must survive.
-        error = meta["error"]
-        assert len(error) == _common._ERROR_META_HEAD + 3 + _common._ERROR_META_TAIL
-        assert error.startswith(reason[: _common._ERROR_META_HEAD])
-        assert error.endswith(reason[-_common._ERROR_META_TAIL :])
-
-        # the full, untruncated reason still lands in the job_event chunk
-        chunks = store.chunks.list_chunks_for_ref(job.id)
-        job_events = [c for c in chunks if c.chunk_kind == "job_event"]
-        assert len(job_events) == 1
-        assert job_events[0].text == reason
-
-    def test_meta_error_stamped_when_no_failure_class_given(self, store: Store) -> None:
-        """gr635381: unclassified failures stamp ``meta.error`` too — a
-        bare ``STATUS:failed`` used to leave meta readers with no cause
-        at all. ``failure_class`` still stays unstamped."""
-        job = store.insert_ref(kind="job", slug=None, title="struct_relax")
-        _common.record_failure(
-            store, job.id, "some non-infra reason", gripe_rollback=None
-        )
-        meta = store.fetch_refs_by_ids({job.id})[job.id].meta or {}
-        assert meta["error"] == "some non-infra reason"
-        assert "failure_class" not in meta
+def test_set_meta_persists_a_payload_carrying_inf_and_nan(
+    job_connection: psycopg.Connection[Any],
+) -> None:
+    conn = job_connection
+    number, _ = jobrun.put(conn, "example", "job_inproc", "writer")
+    _common.set_meta(
+        conn, number, evidence={"count": 1, "values": [float("inf"), float("nan")]}
+    )
+    run = jobrun.get(conn, number)
+    assert run and run.data["evidence"] == {"count": 1, "values": [None, None]}

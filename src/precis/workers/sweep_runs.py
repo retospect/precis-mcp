@@ -8,7 +8,7 @@ to bound transaction work and retained row locks.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -88,6 +88,7 @@ def wake_due(
     *,
     now: datetime,
     limit: int,
+    job_types: Sequence[str] | None = None,
     before_wake: Callable[[Run], None] | None = None,
 ) -> list[Run]:
     """Wake at-time waiters whose due time is at or before now."""
@@ -95,6 +96,7 @@ def wake_due(
         connection,
         Where(
             states=["waiting_time"],
+            job_type=job_types,
             wake_kind="at_time",
             time="due_at",
             until=now + timedelta(microseconds=1),
@@ -104,34 +106,42 @@ def wake_due(
     )
 
 
+def child_ids(run: Run) -> list[int] | None:
+    """Distinguish a missing child list from a malformed one before issuing SQL."""
+    if not isinstance(run.wake, Mapping):
+        return None
+    payload = run.wake.get("payload")
+    if payload is None:
+        return []
+    if not isinstance(payload, Mapping):
+        return None
+    children = payload.get("child_job_ids")
+    if children is None:
+        return []
+    if not isinstance(children, list) or any(
+        type(child) is not int or not -(2**63) <= child < 2**63 for child in children
+    ):
+        return None
+    return children
+
+
 def wake_children_done(
     connection: Connection[Any],
     *,
     now: datetime,
     limit: int,
+    job_types: Sequence[str] | None = None,
     before_wake: Callable[[Run], None] | None = None,
     missing_terminal: bool = False,
 ) -> list[Run]:
     """Wake child waiters only when every named child exists and is terminal."""
 
     def ready(run: Run) -> bool:
-        if not isinstance(run.wake, Mapping):
-            return False
-        payload = run.wake.get("payload")
-        if not isinstance(payload, Mapping):
-            return missing_terminal and payload is None
-        children = payload.get("child_job_ids")
+        children = child_ids(run)
         if children is None:
-            return missing_terminal
-        if not isinstance(children, list):
             return False
         if not children:
             return missing_terminal
-        if any(type(child) is not int for child in children):
-            return False
-        # A run id outside the signed bigint range cannot name an existing child.
-        if any(not -(2**63) <= child < 2**63 for child in children):
-            return False
         if missing_terminal:
             return all(
                 child.state in TERMINAL
@@ -142,7 +152,9 @@ def wake_children_done(
 
     return wake_runs(
         connection,
-        Where(states=["waiting_children"], wake_kind="children_done"),
+        Where(
+            states=["waiting_children"], wake_kind="children_done", job_type=job_types
+        ),
         limit=limit,
         ready=ready,
         before_wake=before_wake,
@@ -154,6 +166,7 @@ def wake_children_overdue(
     *,
     now: datetime,
     limit: int,
+    job_types: Sequence[str] | None = None,
     check: Callable[[Run], bool] | None = None,
     before_wake: Callable[[Run], None] | None = None,
 ) -> list[Run]:
@@ -172,7 +185,9 @@ def wake_children_overdue(
 
     return wake_runs(
         connection,
-        Where(states=["waiting_children"], wake_kind="children_done"),
+        Where(
+            states=["waiting_children"], wake_kind="children_done", job_type=job_types
+        ),
         limit=limit,
         ready=ready,
         before_wake=before_wake,

@@ -1,25 +1,23 @@
-"""Transient-failure classification at the ``record_failure`` funnel
-(retryable child-failed, docs/backlog/todo-parked-transient-failures.md).
-
-The classifier turns a failure ``reason`` that reads as transient
-(rate/spend limits, transient API faults) into a ``meta.retry_after``
-stamp on the failed job; the sweeper's unpark phase (tested in
-``test_sweeper.py``) consumes the stamp. Tag shape stays uniform —
-``child-failed:<job_id>`` — so nothing parsing the bubble changes.
-"""
+"""Check the retry horizon and the diagnostics recorded on a failed job.run."""
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from precis import jobrun
 from precis.store import Store
 from precis.workers.executors._common import (
     classify_transient_backoff_hours,
     record_failure,
 )
+from tests import test_unified_worker_admission as cases
+
+job_store_connection = cases.job_store_connection
+node = cases.node
 
 
 def _clock(dt: datetime) -> str:
@@ -225,90 +223,85 @@ def test_classify_transient_backoff_hours_api_usage_limit_malformed_falls_back()
     assert classify_transient_backoff_hours(reason) == 2.0
 
 
-def _fresh_job(store: Store) -> int:
-    job = store.insert_ref(kind="job", slug=None, title="doomed job", meta={})
-    return job.id
-
-
-def _meta_of(store: Store, ref_id: int) -> dict:
-    got = store.get_ref(kind="job", id=ref_id)
-    assert got is not None
-    return got.meta
-
-
-def test_record_failure_stamps_retry_after_for_transient_reason(
+def _fail_claim(
+    node,
     store: Store,
-) -> None:
-    job_id = _fresh_job(store)
-
+    reason: str,
+    *,
+    failure_class: str | None = None,
+    detail: str = "",
+) -> jobrun.Run:
+    conn, holder = node
+    number = cases._queue(conn, "coding", asdict(cases.CODE))
+    grant = cases._one(conn, "coding", number)
+    conn.commit()
     record_failure(
-        store, job_id, "API error 429: rate limit exceeded", gripe_rollback=None
+        store,
+        number,
+        reason,
+        gripe_rollback=None,
+        grant=grant,
+        failure_class=failure_class,
+        event_detail=detail,
     )
+    completed = jobrun.get(conn, number)
+    assert completed is not None and completed.state == "failed"
+    assert completed.error == reason and completed.reserved is None
+    cases._check(conn, holder)
+    return completed
 
-    meta = _meta_of(store, job_id)
-    assert meta["failure_class"] == "transient"
-    assert "rate limit" in meta["error"]
-    retry_after = datetime.fromisoformat(meta["retry_after"])
+
+@pytest.mark.db
+def test_record_failure_stamps_retry_after_for_transient_reason(
+    node, store: Store
+) -> None:
+    job = _fail_claim(node, store, "API error 429: rate limit exceeded")
+    assert job.data["failure_class"] == "transient"
+    retry_after = datetime.fromisoformat(job.data["retry_after"])
     assert retry_after > datetime.now(UTC)
 
 
+@pytest.mark.db
 def test_record_failure_stamps_retry_after_at_quota_reset_instant(
-    store: Store,
+    node, store: Store
 ) -> None:
-    """The retry_after stamped for a weekly-quota 429 is the parsed reset
-    instant, not the generic 15-minute rate-limit horizon — the sweeper
-    must keep the leaf parked past it, not exhaust retries before it."""
-    job_id = _fresh_job(store)
+    """A weekly quota carries its stated reset instead of a generic backoff."""
     now = datetime.now(UTC)
     target = now + timedelta(hours=5, minutes=3)
     clock = _clock(target)
     reason = f"API error 429 - You've hit your weekly limit · resets {clock} (UTC)"
 
-    record_failure(store, job_id, reason, gripe_rollback=None)
-
-    meta = _meta_of(store, job_id)
-    assert meta["failure_class"] == "transient"
-    retry_after = datetime.fromisoformat(meta["retry_after"])
+    job = _fail_claim(node, store, reason)
+    assert job.data["failure_class"] == "transient"
+    retry_after = datetime.fromisoformat(job.data["retry_after"])
     assert abs((retry_after - target).total_seconds()) < 60
 
 
+@pytest.mark.db
 def test_record_failure_leaves_non_transient_reason_unstamped(
-    store: Store,
+    node, store: Store
 ) -> None:
-    job_id = _fresh_job(store)
-
     reason = "AssertionError: expected 3 rows, got 4"
     detail = "Partial session result quoting API error 429: rate limit exceeded"
-    record_failure(store, job_id, reason, gripe_rollback=None, event_detail=detail)
-
-    meta = _meta_of(store, job_id)
-    assert "retry_after" not in meta
-    assert "failure_class" not in meta
-    assert meta["error"] == reason
-    chunks = [
-        (chunk.chunk_kind, chunk.text)
-        for chunk in store.chunks.list_chunks_for_ref(job_id)
-    ]
-    assert ("job_event", reason) in chunks
-    assert ("job_failure_detail", detail) in chunks
-
-
-def test_record_failure_transient_keeps_caller_failure_class(
-    store: Store,
-) -> None:
-    """An explicit ``failure_class`` from the caller (e.g. ``'infra'``)
-    wins over the classifier's ``'transient'`` label; the ``retry_after``
-    stamp still lands."""
-    job_id = _fresh_job(store)
-
-    record_failure(
-        store,
-        job_id,
-        "container exited 1: service unavailable",
-        gripe_rollback=None,
-        failure_class="infra",
+    job = _fail_claim(node, store, reason, detail=detail)
+    assert "retry_after" not in job.data
+    assert "failure_class" not in job.data
+    events = jobrun.history(
+        node[0], [job.id], names=["job.event", "job.failure_detail"]
     )
+    assert [(e.event, e.payload["text"]) for e in events] == [
+        ("job.failure_detail", detail),
+        ("job.event", reason),
+    ]
 
-    meta = _meta_of(store, job_id)
-    assert meta["failure_class"] == "infra"
-    assert "retry_after" in meta
+
+@pytest.mark.db
+def test_record_failure_transient_keeps_caller_failure_class(
+    node, store: Store
+) -> None:
+    """An explicit failure class wins over the transient label. Keep the retry horizon."""
+    job = _fail_claim(
+        node, store, "container exited 1: service unavailable", failure_class="infra"
+    )
+    assert job.data["failure_class"] == "infra"
+    assert "retry_after" in job.data

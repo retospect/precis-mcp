@@ -1538,19 +1538,16 @@ def test_locked_net_helper_bounds_a_hung_command() -> None:
     assert time.monotonic() - t0 < budget(10)
 
 
-_CI_EXTRAS = "--all-extras --no-extra catalyst --no-extra catalyst-gpu"
+_CI_EXTRAS = "--group dev"
 
 
-def test_gate_env_sync_carries_the_ci_extras_set() -> None:
-    """A bare `uv sync` is exact and extras-less: it pruned the web extra
-    (fastapi) from every fresh tree and mypy reported import-not-found
-    across the repo. Both sync legs must carry CI's extras flags, and those
-    flags must be the ones check.yml and the Dockerfile use."""
+def test_gate_env_sync_matches_development_group() -> None:
+    """The CI, ship and image environments agree on the locked packages."""
     ship = _SHIP_SRC.read_text(encoding="utf-8")
     m = re.search(r"^GATE_SYNC_EXTRAS='([^']+)'", ship, re.MULTILINE)
     assert m, "scripts/ship lost GATE_SYNC_EXTRAS"
     flags = m.group(1)
-    assert flags.startswith(_CI_EXTRAS)
+    assert flags.split() == [*_CI_EXTRAS.split(), "--inexact"]
     assert "--inexact" in flags.split()  # never prune what the image bakes
     assert 'gate_sh "uv sync --offline ${GATE_SYNC_EXTRAS}"' in ship
     assert 'gate_sh "uv sync ${GATE_SYNC_EXTRAS}"' in ship
@@ -1562,9 +1559,8 @@ def test_gate_env_sync_carries_the_ci_extras_set() -> None:
 
 
 @pytest.mark.skipif(shutil.which("uv") is None, reason="uv not installed")
-def test_gate_extras_keep_the_web_extra_in_the_locked_env() -> None:
-    """The set the gate syncs resolves fastapi (the web extra) from uv.lock —
-    the package the bare sync uninstalled."""
+def test_gate_sync_resolves_runtime_and_test_packages() -> None:
+    """The gate has the queue runtime and type checker in its offline lock."""
     r = subprocess.run(
         ["uv", "export", "--frozen", "--no-hashes", "--offline", *_CI_EXTRAS.split()],
         cwd=REPO,
@@ -1574,7 +1570,11 @@ def test_gate_extras_keep_the_web_extra_in_the_locked_env() -> None:
         check=False,
     )
     assert r.returncode == 0, r.stderr
-    assert re.search(r"^fastapi==", r.stdout, re.MULTILINE)
+    for project in ("mypy", "pytest"):
+        assert re.search(rf"^{project}==", r.stdout, re.MULTILINE)
+    for package in ("mcp_dispatch", "mcp_dispatch_pg"):
+        (wheel,) = (REPO / "vendor").glob(f"{package}-*.whl")
+        assert f"./vendor/{wheel.name}" in r.stdout.splitlines()
 
 
 def _quick_guard_command() -> str:
@@ -1653,17 +1653,13 @@ def test_quick_lint_runs_the_fast_guards() -> None:
         "tests/test_old_call_form_ratchet.py::test_old_call_form_counts_only_shrink"
         in targets
     )
-    # Each reddened main through a quick land on 2026-11-12 (gr576324).
     assert {
-        "tests/test_plan_dispatch.py::test_every_factory_mint_site_calls_finish_mint",
         "tests/test_skill_prose.py",
         "tests/test_text_io_encoding.py",
         "tests/test_type_ignore_ratchet.py",
-        "tests/precis_web/test_colour_ratchet.py",
         "tests/test_launch_admission_ratchet.py",
         "tests/test_bash_launch_admission.py",
         "tests/test_docs_docstring_lint.py",
-        "tests/test_paper_text_gate.py",
     } <= set(targets)
     # The release-lane guard that refused ten r339 fix lands (gr738762):
     # main pays it at land time, so the release branch is not cut red on it.
@@ -1744,45 +1740,6 @@ def test_quick_guard_command_passes_every_target_and_propagates_failure(
         "--",
     ]
     assert args[8:] == _quick_guard_targets()
-
-
-def _expanded_sync_flags(machine: str, tmp_path: Path) -> list[str]:
-    """GATE_SYNC_EXTRAS as the gate container's shell expands it, with `uname -m`
-    faked to ``machine``."""
-    ship = _SHIP_SRC.read_text(encoding="utf-8")
-    m = re.search(r"^GATE_SYNC_EXTRAS='([^']+)'", ship, re.MULTILINE)
-    assert m
-    fake = tmp_path / "uname"
-    fake.write_text(f"#!{_BASH}\necho {machine}\n", encoding="utf-8")
-    fake.chmod(0o755)
-    proc = subprocess.run(
-        [_BASH, "-c", f'PATH="{tmp_path}:$PATH"; echo {m.group(1)}'],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=30,
-        check=True,
-    )
-    return proc.stdout.split()
-
-
-@pytest.mark.parametrize("machine", ["aarch64", "arm64"])
-def test_gate_sync_drops_no_wheel_extras_on_aarch64(
-    machine: str, tmp_path: Path
-) -> None:
-    """struct-search -> agox -> dscribe has no aarch64 Linux wheel and the gate
-    image has no compiler: the sync must not request it there."""
-    flags = _expanded_sync_flags(machine, tmp_path)
-    assert flags[:2] == ["--all-extras", "--no-extra"]
-    assert "struct-search" in flags
-    assert flags[flags.index("struct-search") - 1] == "--no-extra"
-    assert "--inexact" in flags
-
-
-def test_gate_sync_keeps_every_extra_on_x86(tmp_path: Path) -> None:
-    flags = _expanded_sync_flags("x86_64", tmp_path)
-    assert "struct-search" not in flags
-    assert "--all-extras" in flags
 
 
 def _net_host(log_text: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:

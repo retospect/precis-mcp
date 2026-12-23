@@ -19,16 +19,9 @@ machines are alive and is any hot" source. ``host`` is
 ``PRECIS_HOST_NAME`` or ``socket.gethostname()``, matching the DB log
 handler's identity so heartbeat and ``worker_logs`` rows agree.
 
-Two gr634242 correlation fields ride the beat's ``meta`` and the
-``host_heartbeat_log`` row (:meth:`Store.record_heartbeat_history`,
-migration 0377_host_heartbeat_log_slice_corr): ``slices_running`` (the scheduler's count of
-``run_slice`` jobs running on this host and its ``<host>-<user>``
-builder identities — :func:`collect_slices_running`) and
-``compressor_mb`` (macOS memory-compressor size —
-:func:`collect_compressor_mb`), so the load1 series can be plotted
-against build concurrency and memory compression without a capture.
-The meta snapshot shows the latest beat; only the log row keeps the
-series.
+The current heartbeat and host history include the macOS memory compressor
+reading where that probe is available. Historical slice counts stay in the
+database for readers of earlier samples.
 
 Temperature is best-effort, priority order:
 
@@ -87,16 +80,18 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import psycopg
 
-from precis import jobapi
+from precis import jobapi, jobrun
 
 if TYPE_CHECKING:
+    from precis.jobrun import Holder
     from precis.store import Store
 
 from precis.utils.hostname import CONTAINER_ID_RE
@@ -604,8 +599,7 @@ def _identity_in_cohort(identity: str, names: frozenset[str]) -> bool:
     """Whether *identity* belongs to this machine — a cohort name, or a
     ``<name>-<user>`` builder identity under one. The branch over-matches
     a dash-named sibling host: fleet hostnames are single tokens, so in
-    practice every ``<name>-<x>`` identity is a same-machine builder (the
-    convention :func:`collect_slices_running` already accepts, gr695674)."""
+    practice every ``<name>-<x>`` identity is a same-machine builder."""
     return identity in names or any(identity.startswith(f"{name}-") for name in names)
 
 
@@ -1485,7 +1479,16 @@ def _live_admissions(store: Any, names: frozenset[str]) -> dict[str, Any]:
             "       OR holder_host LIKE ANY(%(hosts)s))",
             {"hosts": host_like, "holders": holder_like},
         ).fetchall()
-        job_rows = jobapi.runs(conn, jobapi.Where(states=("running",)))
+        # A heartbeat-only node can host a remote job or a sibling worker.
+        # Reading the native census is independent of permission to claim.
+        # During setup a non-job store may not have the job module yet.
+        if (
+            jobapi.on_run()
+            or conn.execute("SELECT to_regclass('job.run')").fetchone()[0]
+        ):
+            job_rows = jobrun.runs(conn, jobrun.Where(states=("running",)))
+        else:
+            job_rows = []
     for holder, resource, units, row_host, holder_host in hold_rows:
         holder = str(holder)
         units = int(units)
@@ -2561,6 +2564,34 @@ def read_temp_c() -> float | None:
     return None
 
 
+class _Displaced(Exception):
+    """A newer boot is responsible for this worker's host observations."""
+
+
+def _reporter() -> Holder | None:
+    if jobapi.on_run():
+        from precis import liveness
+        from precis.workers import run_state
+
+        if all(part is not None for part in liveness.worker_identity()):
+            return run_state._holder()
+    return None
+
+
+@contextmanager
+def _publication(store: Any) -> Iterator[dict[str, Any]]:
+    """Serialize a short publication with boot changes, keeping probes outside."""
+
+    owner = _reporter()
+    if owner is None:
+        yield {}
+        return
+    with store.pool.connection() as conn, conn.transaction():
+        if not jobrun.holder_current(conn, owner):
+            raise _Displaced
+        yield {"conn": conn}
+
+
 @runtime_checkable
 class _CapacitySink(Protocol):
     """The one store method the host-capacity publish needs
@@ -2568,7 +2599,11 @@ class _CapacitySink(Protocol):
     annotation below: a test fake without it skips the publish."""
 
     def sync_host_capacity(
-        self, host: str, capacity: dict[str, int | None]
+        self,
+        host: str,
+        capacity: dict[str, int | None],
+        *,
+        conn: psycopg.Connection[Any] | None = None,
     ) -> None: ...
 
 
@@ -2598,19 +2633,20 @@ def _report_resource_slots(store: object, host: str) -> str:
     try:
         evaluated = probe_host_resources()
         kinds = {r: resource_kind(r) for r in evaluated}
-        store.sync_host_resource_slots(host, evaluated, kinds=kinds)  # type: ignore[attr-defined]
-        # Soft gauges: memory-pressure headroom (6d) + container_agent capability.
-        # Written free-first, read as a claim veto / rendered as a console health
-        # chip. Each carries its own capacity (mem is multi-bucket, container_agent
-        # 0/1) — hence per-resource ``soft_capacity``, not one stamp for all.
+        with _publication(store) as opts:
+            store.sync_host_resource_slots(host, evaluated, kinds=kinds, **opts)  # type: ignore[attr-defined]
         soft = probe_soft_signals()
-        for resource, free in soft.items():
-            store.sync_soft_signal(host, resource, free, soft_capacity(resource))  # type: ignore[attr-defined]
-        # Retract a retractable gauge that dropped out (e.g. container_agent once
-        # a host opts out of PRECIS_AGENT_CONTAINER) so the console stops showing
-        # a stale chip. mem is never retractable — its absence means "leave".
-        for resource in RETRACTABLE_SOFT_SIGNALS - soft.keys():
-            store.delete_soft_signal(host, resource)  # type: ignore[attr-defined]
+        with _publication(store) as opts:
+            for resource, free in soft.items():
+                store.sync_soft_signal(  # type: ignore[attr-defined]
+                    host, resource, free, soft_capacity(resource), **opts
+                )
+            # Drop retractable gauges when the host opts out. A missing
+            # memory observation leaves the previous measurement intact.
+            for resource in RETRACTABLE_SOFT_SIGNALS - soft.keys():
+                store.delete_soft_signal(host, resource, **opts)  # type: ignore[attr-defined]
+    except _Displaced:
+        raise
     except Exception:
         log.warning("heartbeat: resource-slot probe/sync failed", exc_info=True)
         return "n/a"
@@ -2621,7 +2657,11 @@ def _report_resource_slots(store: object, host: str) -> str:
         from precis.workers.capability_probe import probe_host_capacity
 
         if isinstance(store, _CapacitySink):
-            store.sync_host_capacity(host, probe_host_capacity())
+            capacity = probe_host_capacity()
+            with _publication(store) as opts:
+                store.sync_host_capacity(host, capacity, **opts)
+    except _Displaced:
+        raise
     except Exception:
         log.warning("heartbeat: host-capacity probe/sync failed", exc_info=True)
     # Crash-safe reclaim (0118): sweep any resource_slot_holds a killed process
@@ -2629,7 +2669,11 @@ def _report_resource_slots(store: object, host: str) -> str:
     # llm:* outage's fix. Separate try so a sweep hiccup never blocks the
     # probe/sync above or the advertise below.
     try:
-        n = store.reclaim_expired_slot_holds()  # type: ignore[attr-defined]
+        from precis.workers.claim_holds import can_refund_expired
+
+        n = store.reclaim_expired_slot_holds(  # type: ignore[attr-defined]
+            can_refund=can_refund_expired
+        )
         if n:
             log.warning(
                 "heartbeat: reclaimed %d expired resource-slot hold(s) "
@@ -2638,12 +2682,8 @@ def _report_resource_slots(store: object, host: str) -> str:
             )
     except Exception:
         log.warning("heartbeat: expired-hold reclaim failed", exc_info=True)
-    # Job-owned spawn holds (gr762788) naming no child pgid, of a job gone or
-    # terminal for longer than the orphan reaper's grace — whether the poll
-    # saw the transition or not (sweeper, cancel, a direct STATUS tag): one
-    # statement, fleet-wide. A hold naming a pgid is left to the host-local
-    # pass below or the TTL (td764135): its child may outlive the grace.
-    # Separate try, same reasoning as above.
+    # Only the native queue can establish that a bare job hold has settled.
+    # A running child with a process group is checked by its host below.
     try:
         from precis.workers.admission import reclaim_settled_job_holds
 
@@ -2667,72 +2707,8 @@ def _report_resource_slots(store: object, host: str) -> str:
             log.warning("heartbeat: reclaimed %d gone child's spawn hold(s)", n)
     except Exception:
         log.warning("heartbeat: gone-child hold reclaim failed", exc_info=True)
-    # Advertise this host's local llama-swap models as served_by cards + llm: slots
-    # so the router routes to them directly (self-gating: no local server ⇒ no-op).
-    # Best-effort + separate try so a catalog blip never fails the heartbeat.
-    try:
-        from precis.workers.llm_serving import advertise_local_llm
-
-        advertise_local_llm(store, host)  # type: ignore[arg-type]
-    except Exception:
-        log.warning("heartbeat: local-llm advertise failed", exc_info=True)
     present = {r: c for r, c in evaluated.items() if c}
     return ",".join(f"{r}={c}" for r, c in sorted(present.items())) or "none"
-
-
-#: Job type counted by :func:`collect_slices_running` — the slice-build
-#: workload a builder host's load tracks (gr634242). ``land_slice``
-#: stays out: lands are serialised by construction (one squash-merge at
-#: a time), so its count would carry the ship gate, not build
-#: concurrency. This is the one definition of "a running build": a
-#: ``run_slice`` lease here, or a slice worktree with no ``-land-`` part
-#: in ``precis-load-spike``.
-_SLICE_JOB_TYPE = "run_slice"
-
-
-def collect_slices_running(store: object, host: str) -> int | None:
-    """Best-effort count of ``run_slice`` jobs running on this host,
-    else ``None``.
-
-    The correlation half of gr634242: the load1 series becomes readable
-    against "how many slice builds was this host running" when every
-    beat stamps the count beside it — no bundle needed to see "load 30
-    with 2 slices". Counts ``kind='job'`` ``run_slice`` refs carrying a
-    ``STATUS:running`` tag whose ``meta.lease_host`` is *host* OR a
-    ``<host>-<user>`` builder identity on the same machine
-    (gr695674's ``precis_builder_slots_host``: a dedicated builder
-    account heartbeats and claims under its own name, so its leases sit
-    under e.g. ``maple-coder`` and would be invisible to the bare
-    ``maple`` series the host's load is read from). The match is a name
-    prefix — a hypothetical second physical host named ``maple-wood``
-    would also fall under ``maple``'s read; fleet hostnames are single
-    tokens, so in practice every ``<host>-<user>`` key is a builder
-    identity on this machine. A builder identity's OWN beat still
-    counts only its own leases — ``maple-coder`` cannot derive the bare
-    host name back from its own — so the bare host row is the
-    whole-physical-host series. A store without a pool (tests' fakes)
-    or any failure degrades to ``None`` — the meta key stays absent,
-    same contract as the other probes; it never fails the report.
-    """
-    pool = getattr(store, "pool", None)
-    if pool is None:
-        return None
-    try:
-        with pool.connection() as conn:
-            rows = jobapi.count(
-                conn,
-                jobapi.Where(job_type=_SLICE_JOB_TYPE, states=("running",)),
-                by=("holder_host",),
-            )
-    except Exception:
-        log.warning("heartbeat: slice-count probe failed", exc_info=True)
-        return None
-    return sum(
-        row.n
-        for row in rows
-        if row.key[0] == host
-        or (row.key[0] is not None and row.key[0].startswith(f"{host}-"))
-    )
 
 
 def collect_compressor_mb() -> int | None:
@@ -2795,14 +2771,11 @@ def _collect_and_upsert(
     rows from its symptom list, since the "host" is a torn-down container
     that will never advertise again, not a machine that went dark.
     """
-    if jobapi.on_run():
-        from precis import jobrun, liveness
-        from precis.workers import run_state
-
-        if all(part is not None for part in liveness.worker_identity()):
-            with store.pool.connection() as conn:
-                jobrun.holder_beat(conn, run_state._holder())
-                conn.commit()
+    owner = _reporter()
+    if owner is not None:
+        with store.pool.connection() as conn, conn.transaction():
+            if not jobrun.holder_beat(conn, owner):
+                raise _Displaced
     load1, load5, load15 = collect_loads()
     mem_used_pct = collect_mem_used_pct()
     temp_c = read_temp_c()
@@ -2828,6 +2801,16 @@ def _collect_and_upsert(
     # (never clobbered) with any other process's entry on the same host row
     # by record_heartbeat's nested-merge SQL — see _heartbeat_ops.py.
     meta.update(_own_boot_ids_meta())
+    if "PRECIS_WORKER_SERVICES" in os.environ:
+        from precis import __version__
+
+        meta["worker_version"] = __version__
+        meta["worker_assignment"] = [
+            s.strip()
+            for s in os.environ["PRECIS_WORKER_SERVICES"].split(",")
+            if s.strip()
+        ]
+        meta["llm_task_model"] = os.environ.get("PRECIS_LLM_TASK_MODEL") or None
     # Live activity (2026-08-09 fetch_oa monopolization postmortem): this
     # process's own {process: snapshot} entry, keyed by the SAME
     # PRECIS_PROCESS source _own_boot_ids_meta uses above — so a host
@@ -2889,16 +2872,7 @@ def _collect_and_upsert(
     if container_mem:
         meta["container_mem"] = container_mem
 
-    # gr634242 correlation fields: the run_slice count the scheduler
-    # holds running on this host and its <host>-<user> builder
-    # identities, and (macOS) the compressor's size — the two
-    # series STEWARD's load1 watch gets plotted against without a capture.
-    # meta carries the latest snapshot; the history append below keeps the
-    # same two on host_heartbeat_log (the meta UPSERT overwrites each beat,
-    # so only the log row preserves the series).
-    slices_running = collect_slices_running(store, host)
-    if slices_running is not None:
-        meta["slices_running"] = slices_running
+    # Keep a sample of memory compression on hosts with a probe.
     compressor_mb = collect_compressor_mb()
     if compressor_mb is not None:
         meta["compressor_mb"] = compressor_mb
@@ -2940,19 +2914,6 @@ def _collect_and_upsert(
     if serving:
         meta["serving"] = dict(serving)
 
-    # gr815620: the gate image's baked uv.lock checksum and its verdict
-    # against the deployed lock — the row placement retracts is only an
-    # int, so an alert and an operator read the evidence from meta.
-    # Best-effort: absent where the image or lock cannot be asked.
-    try:
-        from precis.workers.capability_probe import gate_image_lock_state
-
-        gate_lock = gate_image_lock_state()
-        if gate_lock:
-            meta["gate_image_lock"] = gate_lock
-    except Exception:
-        log.warning("heartbeat: gate_image_lock meta probe failed", exc_info=True)
-
     # gr647996 S7b: the running-vs-admitted census — ``meta.unadmitted``
     # (what burns without a hold/job/daemon match), ``admitted_mem_mb`` /
     # ``used_mem_mb``, ``meta.footprint_drift``. Best-effort: the census
@@ -2969,14 +2930,16 @@ def _collect_and_upsert(
     except Exception:
         log.warning("heartbeat: admission census failed", exc_info=True)
 
-    store.record_heartbeat(
-        host,
-        temp_c=temp_c,
-        load1=load1,
-        load5=load5,
-        load15=load15,
-        meta=meta,
-    )
+    with _publication(store) as opts:
+        store.record_heartbeat(
+            host,
+            temp_c=temp_c,
+            load1=load1,
+            load5=load5,
+            load15=load15,
+            meta=meta,
+            **opts,
+        )
     # Append-only utilization history (host_heartbeat_log, migration 0113)
     # — the time-series behind ``precis stats --utilization``. Best-effort:
     # a history hiccup must never fail the liveness UPSERT above.
@@ -2988,7 +2951,6 @@ def _collect_and_upsert(
             load5=load5,
             load15=load15,
             mem_used_pct=mem_used_pct,
-            slices_running=slices_running,
             compressor_mb=compressor_mb,
             retention_days=_history_retention_days(),
             **serving,
@@ -3068,6 +3030,10 @@ def run_heartbeat_pass(
     resolved, ephemeral = _resolve_host_ephemeral(host)
     try:
         _collect_and_upsert(store, resolved, ephemeral=ephemeral)
+    except _Displaced:
+        _last_beat_monotonic = now
+        log.info("heartbeat: superseded boot on %s skipped", resolved)
+        return BatchResult(handler="heartbeat", claimed=0, ok=0, failed=0)
     except Exception:
         log.exception("heartbeat: pass failed")
         return BatchResult(handler="heartbeat", claimed=1, ok=0, failed=1)

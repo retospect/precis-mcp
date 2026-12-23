@@ -578,6 +578,8 @@ def slice_scope_verdict(
                 return None
             return refuse("gripe-shape")
         if expanded == "todo":
+            if eff.get("tags") == ["gripe"] and keys <= {"kind", "text", "tags"}:
+                return None
             if eff.get("id") is not None:
                 if (
                     keys <= {"kind", "id", "text"}
@@ -634,7 +636,7 @@ def role_write_options(role: str) -> list[str]:
     """The ``options=`` a slice-scope Denied lists — what the role may write."""
     options = [
         'create {"path": "todo/put", "id": "<your todo>", "text": "…"} to comment on it',
-        'create {"path": "gripe/put", "text": "…"} to file a new gripe',
+        'create {"path": "todo/put", "tags": ["gripe"], "text": "…"} to file a new gripe',
     ]
     if role == "builder":
         options.append(

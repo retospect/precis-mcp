@@ -117,12 +117,10 @@ def test_toc_opens_with_categories_menu(skill: SkillHandler) -> None:
 
 
 def test_toc_category_drill_serves_one_group(skill: SkillHandler) -> None:
-    """``args={'category': …}`` (flattened to the ``category=`` kwarg
-    by dispatch) re-serves only that group's table — the targeted
-    read the compact menu advertises."""
-    body = skill.get(id="toc", category="drafting").body
-    assert "## Drafting & figures" in body
-    assert "precis-draft-help" in body
+    """The category menu opens the requested group only."""
+    body = skill.get(id="toc", category="memory").body
+    assert "## Memory" in body
+    assert "precis-memory-help" in body
     # Other groups' sections are not rendered.
     assert "## Orientation" not in body
 
@@ -185,9 +183,7 @@ def test_toc_decision_surface_fits_result_budget(skill: SkillHandler) -> None:
 
 
 def test_unfiltered_toc_fits_budget_and_lists_every_slug(skill: SkillHandler) -> None:
-    """The entry-point toc call on the real corpus renders the compact
-    slug-only form: under the transport cap with headroom, every slug
-    present, no category's slugs cut off by the budget fitter."""
+    """Every slug and an actionable search command fit in the entry-point view."""
     from precis._result_budget import DEFAULT_MAX_BODY_BYTES
     from precis.handlers.skill import _list_skills
 
@@ -199,9 +195,8 @@ def test_unfiltered_toc_fits_budget_and_lists_every_slug(skill: SkillHandler) ->
     for synth in skill._SYNTHESIZED_SKILLS:
         assert synth in body
     assert "## Categories" in body
-    assert "<c>" in body and 'search {"t": "skill"' in body
-    # Compact form: no per-skill table columns.
-    assert "synopsis" not in body
+    assert '"category": "memory"' in body and 'search {"t": "skill"' in body
+    assert "synopsis" in body
 
 
 def test_filtered_toc_keeps_full_rows(skill: SkillHandler) -> None:
@@ -267,9 +262,9 @@ def test_toc_filter_by_kinds_actually_filters(
 def test_toc_filter_by_family_actually_filters(skill: SkillHandler) -> None:
     """The kwarg spelling that exercises what ``args={'family': …}``
     means: the toc narrows to one family (gr514727's intended test)."""
-    out = skill.get(id="toc", family="science")
-    assert "precis-cad-help" in out.body
-    assert "precis-paper-help" not in out.body
+    out = skill.get(id="toc", family="memory")
+    assert "precis-memory-help" in out.body
+    assert "precis-todo-help" not in out.body
 
 
 def test_toc_filter_by_governs_tag_actually_filters(
@@ -448,7 +443,7 @@ def test_categorise_buckets_the_rest_by_tag_not_into_other() -> None:
         "precis-structure-help": ["workflow", "design"],
         "precis-figure-help": ["drafting"],
         "precis-doctor-help": ["troubleshooting", "workflow"],
-        "precis-cache": [],
+        "precis-todo-help": [],
         "precis-mystery": [],
     }
     groups, other = _categorise_skills(list(tags), tags_for=lambda s: tags[s])
@@ -460,7 +455,7 @@ def test_categorise_buckets_the_rest_by_tag_not_into_other() -> None:
     ]
     assert as_dict["Drafting & figures"] == ["precis-figure-help"]
     assert as_dict["Troubleshooting"] == ["precis-doctor-help"]
-    assert as_dict["Workflow tools"] == ["precis-cache"]  # curated, untagged
+    assert as_dict["Workflow tools"] == ["precis-todo-help"]
     assert other == ["precis-mystery"]
     # Derived groups come after the curated ones, in _TAG_GROUPS order.
     names = [n for n, _ in groups]

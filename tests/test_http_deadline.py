@@ -144,32 +144,3 @@ class TestRequestWithDeadline:
             server.shutdown()
             server.server_close()
             t.join(timeout=5)
-
-
-class TestOrcidFetchDeadline:
-    def test_fetch_record_returns_upstream_error_within_deadline(
-        self, trickle_url, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """``fetch_record`` (the orcid_enrich path) must surface an
-        ``Upstream`` at the per-call deadline, not hang in the SSL read
-        that stalled alder's loop (gr486823)."""
-        from precis.errors import Upstream
-        from precis.ingest import orcid as orcid_api
-
-        monkeypatch.setattr(orcid_api, "_API_BASE", trickle_url)
-        monkeypatch.setattr(orcid_api, "_DEADLINE_S", 0.5)
-        monkeypatch.setattr(orcid_api, "_get_token", lambda: "tok")
-        # The pinning transport (installed by http_client) refuses
-        # loopback targets, so the test substitutes a plain client — the
-        # deadline seam under test is identical.
-        monkeypatch.setattr(
-            orcid_api,
-            "http_client",
-            lambda **kwargs: httpx.Client(timeout=kwargs.get("timeout") or 30.0),
-        )
-
-        t0 = time.monotonic()
-        with pytest.raises(Upstream, match="transport"):
-            orcid_api.fetch_record("0000-0002-1825-0097")
-        elapsed = time.monotonic() - t0
-        assert elapsed < budget(10), f"ORCID fetch was not bounded ({elapsed:.1f}s)"

@@ -12,7 +12,8 @@ from mcp_dispatch_pg import Content, Record
 from mcp_dispatch_pg.registry import link_type_put
 
 from precis.testing.content import ACTOR, register_type, registry_rows, seed_created_at
-from precis.todocore import check, links
+from precis.todo import BLOCKER_TERMINAL_STATUSES
+from precis.todocore import links
 
 
 @pytest.fixture(params=[False, True], ids=["stored", "inverse"])
@@ -33,8 +34,13 @@ def content(
     ).fetchone()
     if committed is not None and (committed[0] == "blocks") != request.param:
         pytest.skip("blocked-by is already registered in the other orientation")
-    link_type_put(content_db, slug=stored)
-    link_type_put(content_db, slug=reverse, inverse=stored)
+    if committed is None:
+        link_type_put(content_db, slug=stored)
+        link_type_put(content_db, slug=reverse, inverse=stored)
+    else:
+        assert content_db.execute(
+            "SELECT inverse FROM core.link_type WHERE slug = %s", (reverse,)
+        ).fetchone() == (stored,)
     return Content(content_db, actor=ACTOR)
 
 
@@ -111,10 +117,6 @@ def test_ask_presence_tag_boundary_and_creation_time(
     assert links.ask_flags(records[0]) == (True, False)
     assert links.ask_flags(records[1]) == (False, True)
     assert links.ask_flags(records[3]) == (False, False)
-    first = check.CHECKS["tree.first_ask_blocker_created_since"].new(
-        content, {"ref_id": source.id, "since": since}
-    )
-    assert first == (records[1].id,)
 
 
 def test_pending_land_preserves_sql_null_and_failed_defer(content: Content) -> None:
@@ -222,7 +224,7 @@ def test_sibling_walk_has_no_64_hop_cutoff_and_deduplicates(content: Content) ->
     assert len(found) == 66 and found[-1].id == previous.id
 
 
-def test_check_shapes_for_special_blockers(content: Content) -> None:
+def test_mixed_blocker_asks_include_only_the_approval(content: Content) -> None:
     source = content.put("todo", title="source")
     approval = content.put(
         "gripe", title="approval", data={"ask": {"kind": "approval"}, "rescue_cls": 7}
@@ -233,30 +235,16 @@ def test_check_shapes_for_special_blockers(content: Content) -> None:
     )
     for row in (approval, digest_string, digest_object):
         content.link(source.id, "blocked-by", row.id)
-    call = {
-        "ref_id": source.id,
-        "terminal_statuses": list(check.BLOCKER_TERMINAL_STATUSES),
-    }
-    new = lambda name: check.CHECKS["tree." + name].new(content, call)
-    assert new("approval_blocker_ids") == [(approval.id,)]
-    assert new("nonterminal_blocker_marker") == (1,)
-    assert new("nonterminal_ask_blocker_marker") == (1,)
-    assert new("nonterminal_ask_blockers_with_class") == [
-        (approval.id, "approval", "7")
-    ]
-    assert new("nonterminal_ask_blocker_ids") == [(approval.id,)]
-    assert check.CHECKS["tree.live_ci_digest_blockers"].new(
-        content, {"todo_id": source.id}
-    ) == [(digest_string.id,), (digest_object.id,)]
-    assert check.CHECKS["tree.open_dependents_counts"].new(
-        content, {"ref_ids": [approval.id, digest_string.id]}
-    ) == [(approval.id, 1), (digest_string.id, 1)]
-    assert check.CHECKS["tree.blockers_with_status_and_pending_land"].new(
-        content, call
-    ) == [(row.id, None, None) for row in (approval, digest_string, digest_object)]
-    asked = check.CHECKS["tree.blockers_with_ask_status_and_pending_land"].new(
-        content, {"ref_ids": [source.id]}
+    open_asks = links.blockers(
+        content, [source.id], ask=True, outside=BLOCKER_TERMINAL_STATUSES
     )
+    assert [row.id for _, row in open_asks if row is not None] == [approval.id]
+    asked = links.blocker_asks(content, [source.id], land=True)
+    assert [row[1] for row in asked] == [
+        approval.id,
+        digest_string.id,
+        digest_object.id,
+    ]
     assert asked[0] == (
         source.id,
         approval.id,

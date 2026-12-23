@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from precis.utils import skill_common
+from tests._temporary_skills import skill_plugin as skill_plugin
 
 
 @pytest.fixture(autouse=True)
@@ -24,24 +25,18 @@ def _clear_skill_cache() -> Iterator[None]:
     skill_common.skills_map_cache_clear()
 
 
-def test_plugin_skill_root_is_discovered(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (tmp_path / "precis-zztest-help.md").write_text("# zztest\nbody", encoding="utf-8")
-    monkeypatch.setattr(skill_common, "plugin_skill_roots", lambda: [tmp_path])
-
+def test_plugin_skill_root_is_discovered(skill_plugin) -> None:
+    root = skill_plugin({"nested/precis-zztest-help.md": "# zztest\nbody"})
+    assert root.resolve() in {
+        Path(str(p)).resolve() for p in skill_common.plugin_skill_roots()
+    }
     m = skill_common.load_skills_map()
-
     assert "precis-zztest-help" in m
     assert "precis-overview" in m  # built-ins still present alongside plugins
 
 
-def test_builtin_wins_slug_collision(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (tmp_path / "precis-overview.md").write_text("PLUGIN OVERRIDE", encoding="utf-8")
-    monkeypatch.setattr(skill_common, "plugin_skill_roots", lambda: [tmp_path])
-
+def test_builtin_wins_slug_collision(skill_plugin) -> None:
+    skill_plugin({"precis-overview.md": "PLUGIN OVERRIDE"})
     m = skill_common.load_skills_map()
 
     assert "PLUGIN OVERRIDE" not in m["precis-overview"]
@@ -62,8 +57,10 @@ def test_declared_plugin_skill_dirs_are_populated_and_unshadowed() -> None:
     from tests._skill_roots import BUILTIN_SKILLS_DIR, plugin_skill_dirs, skill_files
 
     builtin = {p.stem for p in BUILTIN_SKILLS_DIR.rglob("*.md")}
+    scanned = {p.stem for p in skill_files()}
+    assert builtin <= scanned
     for d in plugin_skill_dirs():  # asserts each dir exists
         slugs = {p.stem for p in d.rglob("*.md") if not p.name.startswith("__")}
         assert slugs, f"{d}: precis.skills package ships no skill .md"
         assert not slugs & builtin, f"{d}: shadowed by built-ins: {slugs & builtin}"
-    assert "precis-pathway-help" in {p.stem for p in skill_files()}
+        assert slugs <= scanned

@@ -1,29 +1,7 @@
-"""The plugin lattice: core may not import a plugin, and no migration may
-reference another package's tables.
+"""Check that the host imports neither retired nor separately registered packages.
 
-Step 1 of ``docs/backlog/plugin-split-runtime-shell.md`` — encode the
-boundary *before* anything moves, so the 2026-10-16 extractions are verified
-against a gate rather than against a reviewer's attention. The split's whole
-premise is that `pip install precis-util <one-model>` works, which it cannot
-if core reaches into a model.
-
-Why a test and not a convention. The convention was already written down
-(``0162_design_core.sql``: a block "lives in a PLUGIN table ... in a
-different migration namespace, which core may not reference") and already
-practised (``quest/compute.py`` orchestrates autocatpath by job_type *name*
-and plain dicts, with the no-import rule restated at seven separate call
-sites). It still broke twice in four days: ``quest/figures.py`` and
-``quest/results_table.py`` imported ``precis_pathway.analysis`` until
-2026-09-29, and ``quest/roadmap_tick.py`` began importing
-``precis_se.handler`` by 2026-10-01 (gr459054). Both were *function-local*
-imports, which is what makes attention the wrong instrument: they are
-invisible at module import, they fire only on the branch that happens to
-run, and the blast radius grows with a process's uptime (gr457894).
-
-The plugin set is read from ``pyproject.toml``'s entry-point groups rather
-than hardcoded, so registering a new model puts it under the boundary
-automatically — a hardcoded list would silently exempt exactly the packages
-most likely to get this wrong, the new ones.
+Keep the historical package names here so an empty entry point list still
+catches an accidental import. New plugin names also come from the manifest.
 """
 
 from __future__ import annotations
@@ -46,6 +24,24 @@ _PLUGIN_GROUPS = (
     "precis.handle_codes",
     "precis.skills",
 )
+
+_EXTERNAL_PACKAGES = {
+    "asa_bot",
+    "asa_slack",
+    "precis_bio",
+    "precis_chain",
+    "precis_chem",
+    "precis_dft",
+    "precis_diag",
+    "precis_estimate",
+    "precis_flow",
+    "precis_geom",
+    "precis_pathway",
+    "precis_surface",
+    "precis_web",
+    "precis_ws",
+    "precis_codenav",
+}
 
 #: Known core→plugin imports, each with the gripe that owns the fix. An entry
 #: here keeps this test green while leaving the violation *counted and
@@ -83,6 +79,9 @@ def _plugin_packages() -> set[str]:
             # "precis_se.handler:SeHandler" and "precis_se.migrations" both
             # start with the package.
             packages.add(target.split(":")[0].split(".")[0])
+    # The host registers its own job types through the same group; its own
+    # package is not a plugin.
+    packages.discard("precis")
     return packages
 
 
@@ -103,8 +102,7 @@ def _imported_modules(path: Path) -> set[str]:
 
 
 def test_core_does_not_import_a_plugin() -> None:
-    plugins = _plugin_packages()
-    assert plugins, "no plugin entry points found — the parse is wrong"
+    plugins = _plugin_packages() | _EXTERNAL_PACKAGES
 
     offenders: list[str] = []
     for path in sorted(_CORE.rglob("*.py")):
@@ -118,10 +116,7 @@ def test_core_does_not_import_a_plugin() -> None:
             offenders.append(f"{rel}: imports {module}")
 
     assert not offenders, (
-        "core (src/precis) must not import a plugin package — "
-        "`pip install precis-util <one-model>` has to work without the "
-        "others installed. Reach the plugin by kind through the Hub, or "
-        "orchestrate it by job_type name as quest/compute.py does. "
+        "Use the registered kind or job type for an external package. "
         f"Offenders: {offenders}"
     )
 

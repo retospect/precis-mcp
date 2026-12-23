@@ -18,22 +18,31 @@ class DerivePolicy:
     keyword_max: int | None = None
     summary_min: int = 200
     summary_max: int | None = 16000
+    summary_bytes: bool = False
     summary_noun: str = "document"
     model_tier: Tier = Tier.SMALL
 
     def eligible(self, artifact: str, text: str) -> bool:
         """Apply the artifact's enablement and inclusive text limits."""
+        if artifact == "summary_vector":
+            artifact = "summary"
+        size = (
+            len(text.encode("utf-8"))
+            if artifact == "summary" and self.summary_bytes
+            else len(text)
+        )
         enabled = getattr(self, artifact)
         minimum = getattr(self, f"{artifact}_min")
         maximum = getattr(self, f"{artifact}_max")
         return bool(
-            enabled
-            and len(text) >= minimum
-            and (maximum is None or len(text) <= maximum)
+            enabled and size >= minimum and (maximum is None or size <= maximum)
         )
 
 
 GENERIC = DerivePolicy()
+ACTION = DerivePolicy(
+    keyword=False, summary_min=2049, summary_max=None, summary_bytes=True
+)
 _NONE = DerivePolicy(vector=False, keyword=False, summary=False)
 _VECTOR = DerivePolicy(keyword=False, summary=False)
 TYPE_POLICIES = {

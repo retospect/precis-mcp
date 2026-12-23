@@ -29,7 +29,7 @@ claiming it.
 
 | Goal | Skill |
 |---|---|
-| Construct or inspect solid geometry | [[precis-cad-help]] |
+| Construct or inspect solid geometry | LEGACY guide `precis-cad-help` |
 
 ## See also
 

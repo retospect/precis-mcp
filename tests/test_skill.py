@@ -100,10 +100,8 @@ def test_unrelated_skill_view_still_refuses(skill: SkillHandler) -> None:
 
 
 def test_get_bare_kind_aliases_to_help_skill(skill: SkillHandler) -> None:
-    """gr338442: ``id='cad'`` serves ``precis-cad-help`` with a banner
-    naming the redirect instead of NotFound."""
-    out = skill.get(id="cad")
-    assert "(aliased from 'cad' → precis-cad-help)" in out.body
+    out = skill.get(id="memory")
+    assert "(aliased from 'memory' → precis-memory-help)" in out.body
     assert len(out.body) > 100
 
 
@@ -122,57 +120,65 @@ def test_get_unknown_id_without_help_alias_still_not_found(
 # ── registered served aliases (_SKILL_SLUG_ALIASES, gr524267) ──────────
 
 
+@pytest.fixture
+def guide_alias(monkeypatch: pytest.MonkeyPatch) -> None:
+    from precis.handlers.skill import _SKILL_ALIASES_INLINE
+
+    monkeypatch.setitem(_SKILL_SLUG_ALIASES, "probe-guide", "precis-link-help")
+    monkeypatch.setitem(_SKILL_ALIASES_INLINE, "precis-link-help", ("probe-guide",))
+
+
+@pytest.mark.usefixtures("guide_alias")
 def test_get_registered_alias_serves_canonical_skill(
     skill: SkillHandler,
 ) -> None:
-    """gr524267: ``precis-part-help`` is the ``precis-<kind>-help``
-    convention's known exception — the part skill is task-named, and the
-    guessed slug resolves to it with the one-hop's banner."""
-    out = skill.get(id="precis-part-help")
-    assert "(aliased from 'precis-part-help' → precis-part-select-help)" in out.body
-    assert "JLCPCB" in out.body
+    out = skill.get(id="probe-guide")
+    assert "(aliased from 'probe-guide' → precis-link-help)" in out.body
+    assert "Link two visible records" in out.body
 
 
+@pytest.mark.usefixtures("guide_alias")
 def test_registered_alias_resolves_toc_and_chunk_selectors(
     skill: SkillHandler,
 ) -> None:
     """Unlike the bare-kind one-hop, a registered alias carries the
     selectors too — ``/toc`` and ``~N`` land on the canonical skill's
     handles."""
-    out = skill.get(id="precis-part-help/toc")
-    assert "precis-part-select-help" in out.body
-    out = skill.get(id="precis-part-help~0")
-    assert "precis-part-select-help~0" in out.body
+    out = skill.get(id="probe-guide/toc")
+    assert "precis-link-help" in out.body
+    out = skill.get(id="probe-guide~0")
+    assert "precis-link-help~0" in out.body
 
 
+@pytest.mark.usefixtures("guide_alias")
 def test_registered_alias_find_in_ref(skill: SkillHandler) -> None:
     """``get(id=<alias>, q=…)`` scans the canonical skill's body."""
-    out = skill.get(id="precis-part-help", q="Basic")
-    assert "Basic" in out.body
+    out = skill.get(id="probe-guide", q="existing")
+    assert "existing" in out.body
 
 
 def test_verbatim_skill_query_finds_passages() -> None:
     hub = Hub()
     SkillHandler(hub=hub)._register_with(hub)
     runtime = PrecisRuntime(config=PrecisConfig(), hub=hub)
-    payload = {"kind": "skill", "id": "precis-link-help", "q": "machine"}
+    payload = {"kind": "skill", "id": "precis-link-help", "q": "existing"}
 
     body, is_error = runtime.dispatch_with_status(
         "get", {**payload, "extent": "verbatim", "__extras__": {"context": 0}}
     )
 
     assert is_error is False
-    assert "# find 'machine' in precis-link-help" in body
-    assert "machine-writer context" in body
+    assert "# find 'existing' in precis-link-help" in body
+    assert "How do I link existing records?" in body
 
 
+@pytest.mark.usefixtures("guide_alias")
 def test_registered_alias_is_noted_on_the_canonical_row(
     skill: SkillHandler,
 ) -> None:
-    """The catalogue annotates the canonical slug with its alias rather
-    than listing ``precis-part-help`` as a second row."""
+    """The canonical row carries its registered alias."""
     out = skill.get(id="/")
-    assert "precis-part-select-help (alias: precis-part-help)" in out.body
+    assert "precis-link-help (alias: probe-guide)" in out.body
 
 
 def test_get_skill_body_sets_result_budget_hint(skill: SkillHandler) -> None:
@@ -230,14 +236,21 @@ def test_skill_chunk_next_skips_handles_inside_the_served_range(
     assert f"{render_verb('get', 'skill', id=f'{_SIBLING_SLUG}~2')}" not in out.body
 
 
-def test_skill_result_budget_hint_recovers_oversize_read(skill: SkillHandler) -> None:
+def test_skill_result_budget_hint_recovers_oversize_read(
+    skill: SkillHandler, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The full-body serve (``full=true`` — the default read of a big
     skill is its index, gr568475, which never needs fitting) names its
     targeted TOC/section reads, and the hint rides a fitted truncation
     as the recovery."""
     from precis._result_budget import fit_result_body
+    from tests._skill_corpus import _md
 
-    out = skill.get(id="precis-overview", full=True)
+    _install_corpus(
+        monkeypatch,
+        {"probe-long": _md(body="## Section\n" + "long paragraph\n" * 8000)},
+    )
+    out = skill.get(id="probe-long", full=True)
     fitted = fit_result_body(
         out.body,
         verb="get",
@@ -251,26 +264,18 @@ def test_skill_result_budget_hint_recovers_oversize_read(skill: SkillHandler) ->
     assert "… truncated: showing" in fitted
 
 
-def test_get_paper_skill_documents_navigation(skill: SkillHandler) -> None:
-    """The phase 3.5 navigation update added a 'Navigate' section."""
-    out = skill.get(id="precis-paper-help")
-    assert "Navigate" in out.body or "TOC" in out.body
+def test_factory_guide_documents_one_source_and_review(skill: SkillHandler) -> None:
+    body = skill.get(id="precis-factory-submit-help", full=True).body
+    assert "precis flow start" in body and '"path":"todo/put"' in body
+    assert "one open todo" in body and "independent review" in body
+    assert "factory:build" not in body
 
 
-def test_get_plan_skill_resolves_and_documents_create(skill: SkillHandler) -> None:
-    """gr164476 — the `plan` kind now has a dedicated help skill; agents
-    were reaching for `precis-plan-help` and getting NotFound. It must
-    resolve, name the create-vs-add-node contract, and appear in the
-    bare-list index. The contract lines live in the body, so read it
-    with ``full=true`` — a default read of this size serves the section
-    index (gr568475)."""
-    out = skill.get(id="precis-plan-help", full=True)
-    assert "precis-plan-help" in out.body
-    # The headline contract: create vs. add-node.
-    assert "create" in out.body and "add a node" in out.body
-    assert "pe<chunk_id>" in out.body or "pe<id>" in out.body
-    # Discoverable in the index the bare list returns.
-    assert "precis-plan-help" in skill.get().body
+@pytest.mark.parametrize("slug", ["precis-paper-help", "precis-plan-help"])
+def test_removed_guide_is_absent_from_catalogue(skill: SkillHandler, slug: str) -> None:
+    with pytest.raises(NotFound):
+        skill.get(id=slug)
+    assert slug not in skill.get().body
 
 
 def test_get_missing_raises_with_options(skill: SkillHandler) -> None:
@@ -349,10 +354,9 @@ def test_repo_dev_skill_notfound_names_the_file(
 
 
 def test_repo_dev_skills_guard_covers_checkout_dirs() -> None:
-    """td657071: every ``.claude/skills`` dir name resolves — to a
-    ``governs: factory`` served slug, or through a migration alias to
-    any served skill — so the NotFound hint never points at a file
-    whose skill went nowhere (gr563570's pin, rebased on the tag)."""
+    """A local-only guide must have a checkout hint even when absent from the host."""
+    from precis.handlers._python_worktrees import WorktreeRegistry
+
     root = Path(__file__).resolve().parents[1]
     dirs = {
         p.name
@@ -361,9 +365,12 @@ def test_repo_dev_skills_guard_covers_checkout_dirs() -> None:
     }
     steering = set(_get_skill_graph().by_tag("governs:factory"))
     served = set(_list_skills())
-    for d in dirs:
-        target = _SKILL_SLUG_ALIASES.get(d, d)
-        assert d in steering or target in served, d
+    skill = SkillHandler(hub=Hub(), worktrees=WorktreeRegistry("wt", root))
+    assert dirs | steering <= skill._repo_dev_skill_names()
+    for name in dirs - served:
+        assert f".claude/skills/{name}/SKILL.md" in (
+            skill._repo_dev_skill_next(name) or ""
+        )
 
 
 def test_non_repo_dev_slug_gets_no_file_hint(skill: SkillHandler) -> None:
@@ -432,28 +439,28 @@ def test_get_batch_renders_one_block_per_id(
     monkeypatch.setattr(numeric_ref_mod, "batch_view_page_cap", lambda *a: 250)
     out = skill.get(
         id=[
-            "precis-structure-help~15",
-            "precis-structure-help~17",
-            "precis-structure-help~18",
+            "precis-memory-help~1",
+            "precis-memory-help~2",
+            "precis-memory-help~3",
         ]
     )
     assert out.body.startswith("# 3 skill ids (batch)")
-    assert "precis-structure-help~15" in out.body
+    assert "precis-memory-help~1" in out.body
     # paged tail names the re-issue call with the unread ids
-    assert '"id": ["precis-structure-help~17"' in out.body
+    assert '"id": ["precis-memory-help~2"' in out.body
 
 
 def test_get_batch_miss_is_one_line_block_not_call_error(
     skill: SkillHandler,
 ) -> None:
-    out = skill.get(id=["zz-no-such-skill", "precis-structure-help~1"])
+    out = skill.get(id=["zz-no-such-skill", "precis-memory-help~1"])
     assert "zz-no-such-skill  not found" in out.body
     # the live id still renders
-    assert "Handles & atom names" in out.body
+    assert "Write a memory that will be found later" in out.body
 
 
 def test_get_batch_dedupes(skill: SkillHandler) -> None:
-    out = skill.get(id=["precis-structure-help~1", "precis-structure-help~1"])
+    out = skill.get(id=["precis-memory-help~1", "precis-memory-help~1"])
     assert out.body.startswith("# 1 skill ids (batch)")
 
 
@@ -479,21 +486,19 @@ def test_get_batch_non_id_element_refuses(skill: SkillHandler) -> None:
 
 
 def test_get_batch_view_maps_per_id(skill: SkillHandler) -> None:
-    out = skill.get(
-        id=["precis-structure-help~15", "precis-structure-help~17"], view="toc"
-    )
+    out = skill.get(id=["precis-memory-help~1", "precis-memory-help~2"], view="toc")
     assert "view='toc'" in out.body
-    assert "precis-structure-help~15..15" in out.body
-    assert "precis-structure-help~17..17" in out.body
+    assert "precis-memory-help~1..1" in out.body
+    assert "precis-memory-help~2..2" in out.body
 
 
 def test_get_batch_find_maps_q_per_element(skill: SkillHandler) -> None:
     """The dispatcher routes a get's ``q`` to ``find_in_ref`` before
     ``get``, so ``get(kind='skill', id=[...], q='…')`` arrives at
     ``find_in_ref`` as a list — the batch find is what must run."""
-    out = skill.find_in_ref(id=["precis-structure-help", "precis-toc"], q="skill")
+    out = skill.find_in_ref(id=["precis-memory-help", "precis-toc"], q="skill")
     assert out.body.startswith("# 2 skill ids (batch, q='skill')")
-    assert "precis-structure-help" in out.body
+    assert "precis-memory-help" in out.body
 
 
 # ── search scope=/view= (gr573037) ──────────────────────────────────
@@ -510,13 +515,10 @@ def test_search_scope_routes_to_find_in_ref(skill: SkillHandler) -> None:
 
 
 def test_search_scope_reordered_terms_hit(skill: SkillHandler) -> None:
-    """gr659451: ``q='reparent move under another'`` against
-    precis-todo-help missed — literal matching can't reorder the
-    caller's words to fit the 'Move a todo under another (reparent)'
-    heading. The term-wise fallback lands the section."""
-    out = skill.search(q="reparent move under another", scope="precis-todo-help")
+    """An out-of-order phrase can still land on the matching heading."""
+    out = skill.search(q="progress add note", scope="precis-todo-help")
     assert "term-wise" in out.body
-    assert "Move a todo under another (reparent)" in out.body
+    assert "How do I add a progress note?" in out.body
 
 
 def test_search_scope_needs_q(skill: SkillHandler) -> None:
@@ -566,15 +568,22 @@ def test_search_scope_through_dispatch(
 
 def test_search_tags_list_through_dispatch(
     runtime_with_store: PrecisRuntime,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """gr657064: ``tags=['governs:factory']`` is a CORE search kwarg —
-    pin that it clears the strictness gate and narrows the listing to
-    the steering set (previously it died in ``**_kw``)."""
-    body, is_error = runtime_with_store.dispatch_with_status(
+    """A tag filter should show each available Factory guide."""
+    from precis.dispatch import boot
+
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory,todo,alert,seal")
+    runtime = PrecisRuntime(
+        config=PrecisConfig(), hub=boot(store=runtime_with_store.store)
+    )
+    expected = set(_get_skill_graph().by_tag("governs:factory"))
+    assert "precis-factory-submit-help" in expected, (expected, _list_skills()[:4])
+    body, is_error = runtime.dispatch_with_status(
         "search",
         {"kind": "skill", "tags": ["governs:factory"]},
     )
     assert is_error is False
     assert "Filtered by" in body
-    assert "bug" in body  # a served governs:factory skill
-    assert "precis-paper-help" not in body
+    assert all(slug in body for slug in expected), (expected, body[:565])
+    assert "precis-memory-help" not in body

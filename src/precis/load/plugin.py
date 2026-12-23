@@ -153,26 +153,17 @@ def _interpret_query(
     if "long term" in low or "long-term" in low:
         tokens.add("longterm")
 
-    inferred_groups: list[str] = []
-    if group is not None:
-        inferred_groups = [group]
-    else:
-        for grp, words in _GROUP_HINTS:
-            if tokens & words:
-                inferred_groups.append(grp)
-
-    inferred_sort = sort
-    if inferred_sort is None:
-        for mode, words in _SORT_HINTS:
-            if tokens & words:
-                inferred_sort = mode
-                break
-
-    if inferred_groups or inferred_sort is not None:
-        return (inferred_groups or None), (inferred_sort or "pick"), ()
-
-    keep = tuple(t for t in _TOKEN_RE.findall(low) if t not in _STOP_WORDS)
-    return None, "pick", keep
+    # An explicit control changes the selection, not the meaning of the text.
+    # In particular sorting the results of a literal model search must not
+    # clear that search.
+    inferred = [grp for grp, words in _GROUP_HINTS if tokens & words]
+    hint = next((mode for mode, words in _SORT_HINTS if tokens & words), None)
+    keep = (
+        ()
+        if inferred or hint
+        else tuple(t for t in _TOKEN_RE.findall(low) if t not in _STOP_WORDS)
+    )
+    return ([group] if group else inferred or None), (sort or hint or "pick"), keep
 
 
 def _row_matches(row: OfferingAvailability, tokens: tuple[str, ...]) -> bool:

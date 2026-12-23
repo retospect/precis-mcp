@@ -1,0 +1,22 @@
+{
+  "source": {
+    "src/precis/categorizers.py": -6,
+    "src/precis/handlers/_links_render.py": -1,
+    "src/precis/handlers/_placement.py": -2,
+    "src/precis/handlers/_revision_view.py": -1,
+    "src/precis/store/_email_ops.py": -1,
+    "src/precis/store/_links_ops.py": -3,
+    "src/precis/store/_review_ops.py": -13,
+    "src/precis/store/_tag_redirect.py": -2,
+    "src/precis/taproot/seniority.py": -12,
+    "src/precis/utils/link_tag_ops.py": -2,
+    "src/precis/utils/link_target.py": -4,
+    "src/precis/utils/pub_id_lookup.py": -1,
+    "src/precis/utils/tag_chips.py": -1,
+    "src/precis/vendor/datasheet_facts.py": -1,
+    "src/precis/vendor/datasheets.py": -5,
+    "src/precis/workers/cite_gap.py": -2,
+    "src/precis/workers/classify.py": -10,
+    "src/precis/workers/classify_topics.py": -5
+  }
+}

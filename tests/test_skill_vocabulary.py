@@ -26,19 +26,8 @@ counts; ``dead-gen-claims`` does not match ``dead-generation-claims``
   ``<source>/<fingerprint>`` pattern (``{var}`` placeholders removed):
   the hyphenated compounds (``child-failed-parked``) and snake_case keys
   (``papers_ingested``) an alert's ``meta.rule_id`` and fingerprint show.
-* ``workers.job_types._BUILTIN_JOB_TYPES`` (AST-read from the
-  module-level tuple, like ``test_alert_ids``) plus the declared
-  ``[project.entry-points."precis.job_types"]`` names — the
-  ``meta.job_type`` tokens a ``kind='job'`` shows.
-* ``store.types`` status vocabularies — ``_CLOSED_VOCAB["STATUS"]`` plus
-  the per-kind ``_KIND_STATUS_VALUES`` subsets (job/gripe/todo/quest/alert
-  lifecycle values) — and the *other* closed-vocab axes + values in the
-  same ``_CLOSED_VOCAB`` table, all agent-writable tag vocabulary.
-* ``workers.health_digest`` check names — ``_FRESHNESS_CHECKS`` /
-  ``_BACKLOG_CHECKS`` keys plus every literal ``CheckResult(group, name)``
-  the module can emit (AST-read); ``workers.conditions.CONDITIONS`` names;
-  ``workers.nursery._DETECTORS`` categories (the ``_NO_ALERT`` ones too —
-  they still name log lines an agent reads).
+* Job provider names declared by this distribution, when present.
+* Task and job statuses, priorities and Memory spaces.
 * ``workers.registry.SERVICES`` — ``name`` and ``log_handler`` (the
   ``--only`` / ``service_config`` / ``worker_logs.handler`` tokens;
   ``ServiceSpec.doc_skill`` is the designed doc pointer, so these are
@@ -73,7 +62,6 @@ and ``parent``, the reserved virtual relation
 
 from __future__ import annotations
 
-import ast
 import re
 import tomllib
 from collections.abc import Mapping
@@ -86,43 +74,7 @@ _NAME_BOUNDARY = r"[a-z0-9]"
 
 #: Names that are coined in a swept registry but never shown to agents —
 #: each with the reason they stay undocumented. Keep this short.
-_ALLOWLIST: dict[str, str] = {
-    "history-density": "legacy memory audit value; no Content audit door",
-    "missing-route": "legacy memory audit value; no Content audit door",
-    "old-sha": "legacy memory audit value; no Content audit door",
-    "retracted-premise": "legacy memory audit value; no Content audit door",
-    "title-shape": "legacy memory audit value; no Content audit door",
-    "unanchored-plan": "legacy memory audit value; no Content audit door",
-    "memory_retirement": "operator-only legacy worker; no Content processing door",
-    "summarize:rake-lemma": "operator-only worker pass; no agent processing door",
-    "elsevier-truncation": "operator-only pass/alert id; skills carry no worker internals",
-    "elsevier_truncation": "operator-only pass/alert id; skills carry no worker internals",
-    "marker-fallback": "operator-only pass/alert id; skills carry no worker internals",
-    "bib_retag": "operator-only pass/alert id; skills carry no worker internals",
-    "card_describe": "operator-only pass/alert id; skills carry no worker internals",
-    "citer_watch": "operator-only pass/alert id; skills carry no worker internals",
-    "clusterize": "operator-only pass/alert id; skills carry no worker internals",
-    "corpus_reconcile": "operator-only pass/alert id; skills carry no worker internals",
-    "dream_agent": "operator-only pass/alert id; skills carry no worker internals",
-    "embed:bge-m3": "operator-only pass/alert id; skills carry no worker internals",
-    "fetch_google_patents": "operator-only pass/alert id; skills carry no worker internals",
-    "gen_abstract": "operator-only pass/alert id; skills carry no worker internals",
-    "gp_fetch": "operator-only pass/alert id; skills carry no worker internals",
-    "idea_feed": "operator-only pass/alert id; skills carry no worker internals",
-    "mail_poll": "operator-only pass/alert id; skills carry no worker internals",
-    "openalex_enrich": "operator-only pass/alert id; skills carry no worker internals",
-    "preprint_upgrade": "operator-only pass/alert id; skills carry no worker internals",
-    "openalex_snapshot": "operator-only pass/alert id; skills carry no worker internals",
-    "paper_glossary": "operator-only pass/alert id; skills carry no worker internals",
-    "paper_meta_enrich": "operator-only pass/alert id; skills carry no worker internals",
-    "survey_requeue": "operator-only pass/alert id; skills carry no worker internals",
-    "watch_poll": "operator-only pass/alert id; skills carry no worker internals",
-    "dream_consolidate": "operator-only pass/alert id; skills carry no worker internals",
-    "paper_reconcile": "operator-only pass/alert id; skills carry no worker internals",
-    "offer_discovery": "operator-side discovery pass; agents have no door to it",
-    "pool_refresh": "operator-side pool ledger refresh; agents read /pools only",
-    "proxy-missing": "operator-side catalogue drift alert; no agent action",
-}
+_ALLOWLIST: dict[str, str] = {}
 
 
 def _skill_texts() -> dict[str, str]:
@@ -162,112 +114,47 @@ def _literal_segments(pattern: str) -> set[str]:
 
 
 def _alert_rule_names() -> dict[str, set[str]]:
-    """Every literal segment of every ``ALERT_RULES`` id → its rule ids."""
+    """Only rules emitted by this host need an operating guide."""
     from precis.alert_ids import ALERT_RULES
+    from precis.workers.registry import SERVICES
 
+    rules = {r.id for r in ALERT_RULES if r.service in {s.name for s in SERVICES}}
+    for path in (ROOT / "src/precis").rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if "RULES_BY_ID[" in text:
+            rules.update(re.findall(r"""RULES_BY_ID\[\s*["']([^"']+)["']""", text))
     out: dict[str, set[str]] = {}
     for rule in ALERT_RULES:
-        for seg in _literal_segments(rule.rule) | _literal_segments(rule.subject):
-            out.setdefault(seg, set()).add(rule.id)
+        if rule.id in rules:
+            for seg in _literal_segments(rule.rule) | _literal_segments(rule.subject):
+                out.setdefault(seg, set()).add(rule.id)
     return out
 
 
 def _job_type_names() -> dict[str, str]:
-    """``{job_type name → 'builtin'|'plugin'}`` — the built-in list read
-    statically from the ``_BUILTIN_JOB_TYPES`` module tuple (mirrors
-    ``test_alert_ids``' AST style: no import side effects, no
-    installed-dist drift) plus the ``precis.job_types`` entry-point
-    names this repo's pyproject declares."""
-    from precis.workers import job_types
-
-    tree = ast.parse(Path(job_types.__file__).read_text(encoding="utf-8"))
-    builtins: list[str] = []
-    for node in tree.body:
-        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-            continue
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        if not any(
-            isinstance(t, ast.Name) and t.id == "_BUILTIN_JOB_TYPES" for t in targets
-        ):
-            continue
-        if isinstance(node.value, (ast.Tuple, ast.List)):
-            builtins = [
-                str(e.value) for e in node.value.elts if isinstance(e, ast.Constant)
-            ]
-    assert builtins, "could not AST-read _BUILTIN_JOB_TYPES in workers.job_types"
-
+    """Read the entry points shipped with this distribution."""
     pyproj = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    plugins = sorted(pyproj["project"]["entry-points"]["precis.job_types"])
-    names = {n: "builtin" for n in builtins}
-    names.update({n: "plugin" for n in plugins})
-    return names
+    return dict(pyproj["project"].get("entry-points", {}).get("precis.job_types", {}))
 
 
 def _status_names() -> set[str]:
-    """``STATUS`` values — the union vocabulary plus every per-kind
-    subset (todo/gripe/quest lifecycle)."""
-    from precis.store.types import _CLOSED_VOCAB, _KIND_STATUS_VALUES
+    """The statuses of the installed task, issue and job kinds."""
+    from precis.store.types import _KIND_STATUS_VALUES
 
-    out = set(_CLOSED_VOCAB["STATUS"])
-    for vals in _KIND_STATUS_VALUES.values():
-        out |= vals
-    return out
+    return set().union(
+        *(_KIND_STATUS_VALUES[kind] for kind in ("job", "gripe", "todo"))
+    )
 
 
 def _closed_vocab_names() -> set[str]:
-    """Non-STATUS closed-vocab axes and their values (``AUDIT``,
-    ``DREAM``, ``WATCH``, ``TAPROOT``, …) — agent-writable tag
-    vocabulary, minus the STATUS axis covered separately."""
+    """Closed task and memory tag values. The archived domain vocabularies stay in SQL."""
     from precis.store.types import _CLOSED_VOCAB
 
     out: set[str] = set()
-    for axis, values in _CLOSED_VOCAB.items():
-        if axis == "STATUS":
-            continue
+    for axis in ("PRIO", "SPACE"):
         out.add(axis)
-        out |= set(values)
+        out.update(_CLOSED_VOCAB[axis])
     return out
-
-
-def _health_check_names() -> set[str]:
-    """Fixed ``health_digest`` check names: the two tabular key tuples
-    plus every literal ``CheckResult(group, name)`` emitted by a bespoke
-    check (AST-read — the names are string literals, not constants)."""
-    from precis.workers import health_digest
-
-    names = {k for k, *_rest in health_digest._FRESHNESS_CHECKS}
-    names |= {k for k, *_rest in health_digest._BACKLOG_CHECKS}
-    tree = ast.parse(Path(health_digest.__file__).read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if not (
-            isinstance(node, ast.Call) and getattr(node.func, "id", "") == "CheckResult"
-        ):
-            continue
-        args: dict[str, ast.AST] = {}
-        for i, a in enumerate(node.args[:2]):
-            args[("group", "name")[i]] = a
-        for k in node.keywords:
-            if k.arg in ("group", "name"):
-                args[k.arg] = k.value
-        n = args.get("name")
-        if isinstance(n, ast.Constant):
-            names.add(str(n.value))
-    return names
-
-
-def _condition_names() -> set[str]:
-    """``conditions.CONDITIONS`` names — the declarative probe registry."""
-    from precis.workers.conditions import CONDITIONS
-
-    return {c.name for c in CONDITIONS}
-
-
-def _nursery_categories() -> set[str]:
-    """``nursery._DETECTORS`` category names — including ``_NO_ALERT``
-    rows, which still write category-named log lines agents read."""
-    from precis.workers import nursery
-
-    return {cat for cat, _detect in nursery._DETECTORS}
 
 
 def _service_names() -> set[str]:
@@ -294,9 +181,6 @@ def _registries() -> dict[str, Mapping[str, object] | set[str]]:
         "job_type names (workers.job_types)": _job_type_names(),
         "STATUS values (store.types)": _status_names(),
         "closed-vocab axes+values (store.types)": _closed_vocab_names(),
-        "health_digest check names": _health_check_names(),
-        "conditions.CONDITIONS names": _condition_names(),
-        "nursery detector categories": _nursery_categories(),
         "worker service names (registry.SERVICES)": _service_names(),
         "alert lifecycle tags (alerts)": _alert_lifecycle_names(),
     }
@@ -375,7 +259,7 @@ def _plugin_migration_dirs() -> list[Path]:
     pyproj = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     dirs: list[Path] = []
     for name, target in sorted(
-        pyproj["project"]["entry-points"].get("precis.migrations", {}).items()
+        pyproj["project"].get("entry-points", {}).get("precis.migrations", {}).items()
     ):
         d = ROOT / "src" / Path(*target.split(":")[0].split("."))
         assert d.is_dir(), (
@@ -399,10 +283,10 @@ def _seeded_relation_slugs() -> set[str]:
     """
     from typing import get_args
 
-    from precis.handlers._placement import RESERVED_PARENT_REL
     from precis.store.types import Relation
 
-    slugs = set(get_args(Relation)) | {RESERVED_PARENT_REL}
+    # Parentage is stored on the record itself.
+    slugs = set(get_args(Relation)) | {"parent"}
     for d in [ROOT / "src" / "precis" / "migrations", *_plugin_migration_dirs()]:
         for path in sorted(d.glob("*.sql")):
             sql = path.read_text(encoding="utf-8")

@@ -7,16 +7,16 @@ from precis.runtime import PrecisRuntime
 
 
 def test_memory_tag_listing_with_since_until(
-    runtime_with_store: PrecisRuntime,
+    copied_memory: PrecisRuntime,
 ) -> None:
-    rt = runtime_with_store
+    rt = copied_memory
     rt.dispatch("put", {"kind": "memory", "text": "alpha note", "tags": ["project:x"]})
     body, is_error = rt.dispatch_with_status(
         "search",
         {
             "kind": "memory",
             "tags": ["project:x"],
-            "page_size": 100,
+            "limit": 100,
             "__extras__": {"since": "2000-01-01", "until": "2999-01-01"},
         },
     )
@@ -25,8 +25,8 @@ def test_memory_tag_listing_with_since_until(
     assert "alpha note" in body
 
 
-def test_memory_tag_listing_window_excludes(runtime_with_store: PrecisRuntime) -> None:
-    rt = runtime_with_store
+def test_memory_tag_listing_window_excludes(copied_memory: PrecisRuntime) -> None:
+    rt = copied_memory
     rt.dispatch("put", {"kind": "memory", "text": "beta note", "tags": ["project:y"]})
     body, is_error = rt.dispatch_with_status(
         "search",

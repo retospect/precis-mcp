@@ -126,9 +126,9 @@ def test_shared_fisheye_uses_kind_hooks_and_preserves_groups_and_omissions(
     handler = CustomHandler(Mock(), actor=ACTOR)
     rows = [
         replace(record, step=0, near=1, omitted=4),
-        replace(record, id=2, step=1, near=1, via="cites"),
-        replace(record, id=3, step=2, near=1, via="cites"),
-        replace(record, id=4, step=1, near=1, via="supports"),
+        replace(record, id=2, step=1, near=1, via="cites", level="summary"),
+        replace(record, id=3, step=2, near=1, via="cites", level="keywords"),
+        replace(record, id=4, step=1, near=1, via="supports", level="summary"),
     ]
     rendered = handler._render(rows, view="fisheye")
     for text in ("full:1", "summary:2", "keywords:3", "summary:4", "Omitted: 4"):

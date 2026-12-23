@@ -14,33 +14,37 @@ TTL lease alongside the bare ``free`` counter, closing the crash-leak gap a
 2026-08-10 fleet-wide outage exposed: a holder killed between reserve and
 release never refunds. :func:`insert_slot_hold`/:func:`delete_slot_hold`
 bracket a reservation's lifetime; :func:`reclaim_expired_slot_holds` (swept
-by the heartbeat pass) deletes expired holds and refunds their units.
+by the heartbeat pass) skips outstanding launches until they settle.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from psycopg import Connection
 
-from precis.jobrows.live import queue as jobrow_live
-
-
-def lock_order[K: (str, tuple[str, str]), V](
-    items: Mapping[K, V],
-) -> list[tuple[K, V]]:
-    """``items`` in the one row-lock order every multi-row writer of
-    ``resource_slots`` follows: sorted by resource name (or by
-    ``(host, resource)`` for a cross-host write).
-
-    A multi-resource reserve and a heartbeat resync on the same host take
-    row locks one statement at a time inside one transaction; in opposite
-    orders they deadlock (gr647996). A single sorted order makes every
-    wait one-way."""
-    return sorted(items.items(), key=lambda kv: kv[0])
+from precis_jobrun.slots import (
+    REFUND_DELETED as _REFUND_DELETED,
+)
+from precis_jobrun.slots import (
+    HoldRequest,
+    insert_hold,
+)
+from precis_jobrun.slots import (
+    SlotLocks as SlotLocks,
+)
+from precis_jobrun.slots import (
+    lock_order as lock_order,
+)
+from precis_jobrun.slots import (
+    release_resource_slots as release_resource_slots,
+)
+from precis_jobrun.slots import (
+    reserve_resource_slots as reserve_resource_slots,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,14 +88,43 @@ _UPSERT_SLOT = (
     "VALUES (%s, %s, %s, %s, %s) "
     "ON CONFLICT (host, resource) DO UPDATE SET "
     "  capacity = EXCLUDED.capacity, "
-    "  free = LEAST(EXCLUDED.capacity, "
+    "  free = CASE WHEN resource_slots.kind = 'soft' THEN EXCLUDED.free "
+    "         ELSE LEAST(EXCLUDED.capacity, "
     "               resource_slots.free "
-    "                 + (EXCLUDED.capacity - resource_slots.capacity)), "
+    "                 + (EXCLUDED.capacity - resource_slots.capacity)) END, "
     "  kind = EXCLUDED.kind, "
-    "  updated_at = now()"
+    "  updated_at = now() "
+    "WHERE resource_slots.kind = 'soft' OR EXCLUDED.kind = 'hard'"
 )
 
-_DELETE_SLOT = "DELETE FROM resource_slots WHERE host = %s AND resource = %s"
+
+def _withdraw(conn: Connection[Any], host: str, resource: str) -> None:
+    """Stop offering the resource without forgetting a debited balance.
+
+    A release and a capacity change both lock this row. Keep its outstanding
+    units as negative free at capacity zero until paid back, including bare
+    reservations without TTL rows. The next positive upsert applies only the
+    capacity delta. Launch probes must see zero as unavailable, never as an
+    unmetered host.
+    """
+    key = (host, resource)
+    row = conn.execute(
+        "SELECT capacity,free,kind FROM resource_slots "
+        "WHERE host=%s AND resource=%s FOR UPDATE",
+        key,
+    ).fetchone()
+    if row is None:
+        return
+    if row[2] == "hard" and row[1] < row[0]:
+        if row[0]:
+            conn.execute(
+                "UPDATE resource_slots SET free=free-capacity, capacity=0, updated_at=now() "
+                "WHERE host=%s AND resource=%s",
+                key,
+            )
+        return
+    conn.execute("DELETE FROM resource_slots WHERE host=%s AND resource=%s", key)
+
 
 # UPSERT a *soft* gauge row (6d-deferred): unlike the hard capability path,
 # ``free`` is the measured headroom set directly (a gauge, not a counter jobs
@@ -104,7 +137,8 @@ _UPSERT_GAUGE = (
     "  capacity = EXCLUDED.capacity, "
     "  free = LEAST(EXCLUDED.capacity, EXCLUDED.free), "
     "  kind = EXCLUDED.kind, "
-    "  updated_at = now()"
+    "  updated_at = now() "
+    "WHERE resource_slots.kind = 'soft'"
 )
 
 #: Retract a soft gauge (e.g. ``container_agent`` after a host opts out). Scoped
@@ -114,61 +148,6 @@ _DELETE_GAUGE = (
 )
 
 
-# ── Reserve / release (slice 6c) ──────────────────────────────────────────
-#
-# Module-level, connection-based so the claim path (which holds a raw
-# ``conn``, not a ``Store``) can reserve inside the same transaction as the
-# job lock — the conditional decrement IS the lock, no separate row needed.
-
-# Conditional decrement: succeeds only while ``free >= units`` (hard
-# discipline — refuse past 0). Zero rows back = shortfall OR the host
-# doesn't offer the resource at all (no row) → the job isn't claimable here.
-_RESERVE_ONE = (
-    "UPDATE resource_slots SET free = free - %s "
-    "WHERE host = %s AND resource = %s AND free >= %s "
-    "RETURNING host"
-)
-
-# Give units back, capped at capacity so a double-release (terminal +
-# sweeper both firing) can never inflate free past the real ceiling.
-_RELEASE_ONE = (
-    "UPDATE resource_slots SET free = LEAST(capacity, free + %s) "
-    "WHERE host = %s AND resource = %s"
-)
-
-
-def reserve_resource_slots(
-    conn: Connection, host: str, requirements: dict[str, int]
-) -> bool:
-    """All-or-nothing hard reservation on ``host`` inside ``conn``'s tx.
-
-    Decrements ``free`` for each ``resource: units`` requirement. If any
-    can't be satisfied (insufficient free, or the host offers no such
-    resource), the ones already taken this call are refunded and ``False``
-    is returned — so a multi-resource job never holds a partial
-    reservation. ``True`` means every requirement is reserved; the caller
-    must record what it reserved (``meta.reserved``) so it can be released.
-    """
-    taken: list[tuple[str, int]] = []
-    for resource, units in lock_order(requirements):
-        u = int(units)
-        row = conn.execute(_RESERVE_ONE, (u, host, resource, u)).fetchone()
-        if row is None:
-            for r2, u2 in taken:
-                conn.execute(_RELEASE_ONE, (u2, host, r2))
-            return False
-        taken.append((resource, u))
-    return True
-
-
-def release_resource_slots(
-    conn: Connection, host: str, requirements: dict[str, int]
-) -> None:
-    """Refund a prior reservation on ``host`` (``free += units``, capped)."""
-    for resource, units in lock_order(requirements):
-        conn.execute(_RELEASE_ONE, (int(units), host, resource))
-
-
 # ── Crash-safe reclaim (holds ledger, 0118) ───────────────────────────────
 #
 # Every reservation the local-serving path takes also opens a TTL hold row
@@ -176,19 +155,11 @@ def release_resource_slots(
 # holder killed before release() self-heals within one TTL instead of
 # leaking `free` forever (2026-08-10 fleet-wide outage).
 
-_INSERT_HOLD = (
-    "INSERT INTO resource_slot_holds "
-    "(host, resource, units, holder, expires_at, "
-    " holder_host, holder_process, holder_boot_id) "
-    "VALUES (%s, %s, %s, %s, now() + make_interval(secs => %s), %s, %s, %s) "
-    "RETURNING id"
-)
-
 _DELETE_HOLD = "DELETE FROM resource_slot_holds WHERE id = %s RETURNING id"
 
 # CTE: delete every expired hold, group its units by (host, resource), and
 # refund each group in one UPDATE — capped at capacity, same discipline as
-# `_RELEASE_ONE`, so a hold whose refund already happened via a normal
+# individual refunds, so a hold already returned through a normal
 # release (this sweep runs first) can't inflate `free` past the ceiling.
 # `resource_slots` may lack the row entirely (deleted/reseeded by the
 # capability probe) — the join drops those groups, nothing to refund, but
@@ -197,19 +168,10 @@ _DELETE_HOLD = "DELETE FROM resource_slot_holds WHERE id = %s RETURNING id"
 # returned count is unconditional — independent of whether any refund UPDATE
 # actually matched a row.
 _RECLAIM_EXPIRED_HOLDS = (
-    "WITH expired AS ("
+    "WITH doomed AS ("
     "  DELETE FROM resource_slot_holds WHERE expires_at < now() "
-    "  RETURNING host, resource, units"
-    "), grouped AS ("
-    "  SELECT host, resource, SUM(units) AS units_sum FROM expired "
-    "  GROUP BY host, resource"
-    "), refunded AS ("
-    "  UPDATE resource_slots s SET free = LEAST(s.capacity, s.free + g.units_sum) "
-    "  FROM grouped g "
-    "  WHERE s.host = g.host AND s.resource = g.resource "
-    "  RETURNING s.host"
-    ") "
-    "SELECT (SELECT COUNT(*) FROM expired), (SELECT COUNT(*) FROM refunded)"
+    "    AND (left(holder, 6) IS DISTINCT FROM 'claim:' OR id = ANY(%s::bigint[])) "
+    "  RETURNING host, resource, units" + _REFUND_DELETED
 )
 
 
@@ -232,21 +194,17 @@ def insert_slot_hold(
     (CLI / unadvertised worker) keeps TTL-only reclaim. Returns the new
     hold's id."""
     boot_id, process, holder_host = holder_identity or (None, None, None)
-    row = conn.execute(
-        _INSERT_HOLD,
-        (
-            host,
-            resource,
-            int(units),
-            holder,
-            float(ttl_s),
-            holder_host,
-            process,
-            boot_id,
-        ),
-    ).fetchone()
-    assert row is not None  # INSERT ... RETURNING always yields a row
-    return int(row[0])
+    request = HoldRequest(
+        host=host,
+        resource=resource,
+        units=units,
+        holder=holder,
+        ttl_s=ttl_s,
+        holder_host=holder_host,
+        process=process,
+        boot=boot_id,
+    )
+    return insert_hold(conn, request)
 
 
 def delete_slot_hold(conn: Connection, hold_id: int) -> bool:
@@ -258,31 +216,77 @@ def delete_slot_hold(conn: Connection, hold_id: int) -> bool:
 
 #: Push back the expiry of live holds — the admitted-spawn babysitter's
 #: heartbeat while its child still runs (gr657245). Holds the sweep already
-#: reclaimed have no row to renew; that is not an error.
-_RENEW_HOLDS = (
-    "UPDATE resource_slot_holds SET expires_at = now() + make_interval(secs => %s) "
-    "WHERE id = ANY(%s) RETURNING id"
+#: reclaimed have no row to renew. Drain the ordered locks before reading
+#: the clock. A transaction can start on time and wait past the deadline,
+#: including on the last dimension of a multi-resource reservation.
+_RENEW_HOLDS = """
+WITH locked AS MATERIALIZED (
+    SELECT id FROM resource_slot_holds WHERE id = ANY(%s) ORDER BY id FOR UPDATE
+), decision AS MATERIALIZED (
+    SELECT array_agg(id) AS ids, clock_timestamp() AS at_time FROM locked
 )
+UPDATE resource_slot_holds AS h
+SET expires_at = decision.at_time + make_interval(secs => %s)
+FROM decision
+WHERE h.id = ANY(decision.ids) AND h.expires_at > decision.at_time
+RETURNING h.id
+"""
 
 
 def renew_slot_holds(conn: Connection, hold_ids: list[int], ttl_s: float) -> int:
     """Extend every listed hold's TTL to ``ttl_s`` from now.
 
     Returns the number of holds still live and renewed — a smaller number
-    means the sweep reclaimed some since the caller read them; the refund
-    already happened there, nothing is double-counted."""
+    means some expired or were released. Renewal itself never refunds,
+    and an expired hold cannot be revived before the sweep."""
     ids = [int(h) for h in hold_ids]
     if not ids:
         return 0
-    rows = conn.execute(_RENEW_HOLDS, (float(ttl_s), ids)).fetchall()
+    rows = conn.execute(_RENEW_HOLDS, (ids, float(ttl_s))).fetchall()
     return len(rows)
 
 
-def reclaim_expired_slot_holds(conn: Connection) -> int:
-    """Delete every expired hold and refund its units back to
+type ClaimCheck = Callable[[Connection[Any], int], bool]
+
+
+def _releasable_claims(conn: Connection, can_refund: ClaimCheck) -> list[int]:
+    """Lock expired claims' runs before the sweep locks the holds.
+
+    An expired grant stops new writes. A launch may still be consuming
+    capacity until poll or recovery establishes its exit. Skip a busy
+    run and decide on the next pass, even if a launch is not yet visible.
+    """
+    rows = conn.execute(
+        "SELECT id,holder FROM resource_slot_holds "
+        "WHERE expires_at < now() AND left(holder,6)='claim:'"
+    ).fetchall()
+    by_run: dict[int, list[int]] = {}
+    for ident, owner in rows:
+        number = owner[6:]
+        if (
+            number.isascii()
+            and number.isdecimal()
+            and not number.startswith("0")
+            and len(number) <= 19
+            and 0 < int(number) < 2**63
+        ):
+            by_run.setdefault(int(number), []).append(ident)
+    ready: list[int] = []
+    for number, ids in sorted(by_run.items()):
+        if can_refund(conn, number):
+            ready.extend(ids)
+    return ready
+
+
+def reclaim_expired_slot_holds(
+    conn: Connection, *, can_refund: ClaimCheck | None = None
+) -> int:
+    """Refund expired holds once the run has no outstanding launch, back to
     ``resource_slots.free`` (grouped + capped at capacity in one
-    statement). Returns the number of expired holds deleted."""
-    row = conn.execute(_RECLAIM_EXPIRED_HOLDS).fetchone()
+    statement). Without the owner's locked check, keep all claim holds.
+    Returns the number of expired holds deleted."""
+    allowed = [] if can_refund is None else _releasable_claims(conn, can_refund)
+    row = conn.execute(_RECLAIM_EXPIRED_HOLDS, (allowed,)).fetchone()
     return int(row[0]) if row is not None else 0
 
 
@@ -296,18 +300,9 @@ def reclaim_expired_slot_holds(conn: Connection) -> int:
 _DELETE_HOLDS_FOR_HOLDER = (
     "WITH doomed AS ("
     "  DELETE FROM resource_slot_holds "
-    "  WHERE holder = %(holder)s OR holder_boot_id = %(boot_id)s "
-    "  RETURNING host, resource, units"
-    "), grouped AS ("
-    "  SELECT host, resource, SUM(units) AS units_sum FROM doomed "
-    "  GROUP BY host, resource"
-    "), refunded AS ("
-    "  UPDATE resource_slots s SET free = LEAST(s.capacity, s.free + g.units_sum) "
-    "  FROM grouped g "
-    "  WHERE s.host = g.host AND s.resource = g.resource "
-    "  RETURNING s.host"
-    ") "
-    "SELECT (SELECT COUNT(*) FROM doomed)"
+    "  WHERE (holder = %(holder)s OR holder_boot_id = %(boot_id)s) "
+    "    AND left(holder, 6) IS DISTINCT FROM 'claim:' "
+    "  RETURNING host, resource, units" + _REFUND_DELETED
 )
 
 
@@ -316,7 +311,7 @@ def delete_slot_holds_for_holder(
 ) -> int:
     """Close every hold one process still owns and refund its units.
 
-    The worker's exit path: holds matched on ``holder`` (``host:pid`` —
+    Claim holds belong to a run across worker restarts. Other holds match on ``holder`` (``host:pid`` —
     also catches a stale row left by a crashed previous owner of the
     recycled pid, that owner being provably dead) or on ``boot_id``
     (``None`` for an unadvertised process). The refund follows the
@@ -378,17 +373,7 @@ _DELETE_JOB_HOLDS = (
     "  DELETE FROM resource_slot_holds "
     f"  WHERE {_JOB_HOLDS_WHERE} "
     "    AND (%(ids)s::bigint[] IS NULL OR id = ANY(%(ids)s::bigint[])) "
-    "  RETURNING host, resource, units"
-    "), grouped AS ("
-    "  SELECT host, resource, SUM(units) AS units_sum FROM doomed "
-    "  GROUP BY host, resource"
-    "), refunded AS ("
-    "  UPDATE resource_slots s SET free = LEAST(s.capacity, s.free + g.units_sum) "
-    "  FROM grouped g "
-    "  WHERE s.host = g.host AND s.resource = g.resource "
-    "  RETURNING s.host"
-    ") "
-    "SELECT (SELECT COUNT(*) FROM doomed), (SELECT COUNT(*) FROM refunded)"
+    "  RETURNING host, resource, units" + _REFUND_DELETED
 )
 
 
@@ -414,43 +399,6 @@ def delete_job_slot_holds(
 _JOB_CHILD_HOLDER_RE = "^job:[0-9]{1,18}:[0-9]+(:[0-9]+)?$"
 
 
-#: A ``job:`` holder's job id; the CASE keeps the cast off any holder the
-#: regex rejects (WHERE clauses carry no evaluation order).
-_HOLD_JOB_ID = (
-    "CASE WHEN h.holder ~ '^job:[0-9]{1,18}(:[0-9]+){0,2}$' "
-    "THEN split_part(h.holder, ':', 2)::bigint END"
-)
-
-# The settled-job sweep: one statement deleting every `job:` hold that names
-# no child process group and whose job is gone (no live kind='job' row) or
-# has carried a terminal STATUS for longer than the grace (the tag's
-# `created_at`), then the same grouped capped refund as the TTL sweep. A
-# hold naming a pgid is skipped whatever its job's state (td764135): a
-# terminal job's child may outlive the grace (the orphan reaper takes 25
-# jobs a pass and skips a child it cannot identify), so only its own host's
-# gone-child pass, which sees the group exit, or the TTL refunds it.
-
-
-def reclaim_settled_job_holds(
-    conn: Connection, terminal_statuses: list[str], grace_s: float
-) -> int:
-    """Delete every ``job:`` hold naming no child process group whose job
-    is gone, or has been terminal (a ``STATUS`` in ``terminal_statuses``)
-    for over ``grace_s`` seconds, refunding its units — the refund of a
-    terminal job's footprint whose child was never named, once it has had
-    the orphan reaper's grace to exit. A ``job:<id>:<pgid>[:<ttl_s>]``
-    hold is never touched here (td764135): only the owning host's
-    gone-child pass or the TTL sweep refunds it. Returns holds deleted."""
-    row = jobrow_live.reclaim_settled_job_holds(
-        conn,
-        terminal_statuses=list(terminal_statuses),
-        grace_seconds=float(grace_s),
-        child_holder_pattern=_JOB_CHILD_HOLDER_RE,
-        holder_job_id_sql=_HOLD_JOB_ID,
-    )
-    return int(row[0]) if row is not None else 0
-
-
 #: A ``job:<id>`` holder that names no child process group.
 _JOB_BARE_HOLDER_RE = "^job:[0-9]{1,18}$"
 
@@ -472,17 +420,7 @@ _DELETE_BARE_JOB_HOLDS = (
     "WITH doomed AS ("
     "  DELETE FROM resource_slot_holds "
     "  WHERE id = ANY(%(ids)s::bigint[]) AND holder ~ %(shape)s "
-    "  RETURNING host, resource, units"
-    "), grouped AS ("
-    "  SELECT host, resource, SUM(units) AS units_sum FROM doomed "
-    "  GROUP BY host, resource"
-    "), refunded AS ("
-    "  UPDATE resource_slots s SET free = LEAST(s.capacity, s.free + g.units_sum) "
-    "  FROM grouped g "
-    "  WHERE s.host = g.host AND s.resource = g.resource "
-    "  RETURNING s.host"
-    ") "
-    "SELECT (SELECT COUNT(*) FROM doomed), (SELECT COUNT(*) FROM refunded)"
+    "  RETURNING host, resource, units" + _REFUND_DELETED
 )
 
 
@@ -516,17 +454,7 @@ _DELETE_JOB_CHILD_HOLDS = (
     "  DELETE FROM resource_slot_holds "
     "  WHERE id = ANY(%(ids)s::bigint[]) AND host = %(host)s "
     "    AND holder ~ %(shape)s "
-    "  RETURNING host, resource, units"
-    "), grouped AS ("
-    "  SELECT host, resource, SUM(units) AS units_sum FROM doomed "
-    "  GROUP BY host, resource"
-    "), refunded AS ("
-    "  UPDATE resource_slots s SET free = LEAST(s.capacity, s.free + g.units_sum) "
-    "  FROM grouped g "
-    "  WHERE s.host = g.host AND s.resource = g.resource "
-    "  RETURNING s.host"
-    ") "
-    "SELECT (SELECT COUNT(*) FROM doomed), (SELECT COUNT(*) FROM refunded)"
+    "  RETURNING host, resource, units" + _REFUND_DELETED
 )
 
 
@@ -565,13 +493,14 @@ class ResourceSlotsMixin:
         ``slots`` maps ``resource -> capacity|None`` (the self-probe output):
 
         * ``capacity > 0`` — UPSERT the row (present, this many slots).
-        * ``capacity == 0`` — DELETE the row (definitively absent → stop
-          advertising the capability).
+        * ``capacity == 0`` — withdraw the offer, keeping any outstanding debit.
         * ``None`` — leave any existing row untouched (probe couldn't tell;
           a transient failure must not retract a real capability).
 
         ``kinds`` overrides the reservation discipline per resource
-        (default ``hard``). Runs in one transaction so a heartbeat presents
+        (default ``hard``). A gauge cannot replace or retract a counter.
+        Promoting a gauge starts with the entire new capacity free.
+        Runs in one transaction so a heartbeat presents
         a consistent map. Resources the probe didn't evaluate are not
         mentioned and so are left alone.
         """
@@ -581,12 +510,16 @@ class ResourceSlotsMixin:
             for resource, capacity in lock_order(slots):
                 if capacity is None:
                     continue  # unknown — do not touch the row
+                kind = kinds.get(resource, "hard")
+                if capacity <= 0 and kind == "soft":
+                    c.execute(_DELETE_GAUGE, (host, resource))
+                    continue
                 if capacity <= 0:
-                    c.execute(_DELETE_SLOT, (host, resource))
+                    _withdraw(c, host, resource)
                     continue
                 c.execute(
                     _UPSERT_SLOT,
-                    (host, resource, capacity, capacity, kinds.get(resource, "hard")),
+                    (host, resource, capacity, capacity, kind),
                 )
 
         if conn is not None:
@@ -633,7 +566,7 @@ class ResourceSlotsMixin:
                     continue  # unknown — do not touch the row
                 if units <= 0:
                     if resource in current:
-                        c.execute(_DELETE_SLOT, (host, resource))
+                        _withdraw(c, host, resource)
                 elif current.get(resource) != (units, "hard"):
                     c.execute(_UPSERT_SLOT, (host, resource, units, units, "hard"))
 
@@ -697,16 +630,14 @@ class ResourceSlotsMixin:
 
     def resource_slots_for_host(self, host: str) -> list[ResourceSlot]:
         """This host's advertised resources, ordered by resource name."""
-        sql = (
-            f"SELECT {_SLOT_COLS} FROM resource_slots WHERE host = %s ORDER BY resource"
-        )
+        sql = f"SELECT {_SLOT_COLS} FROM resource_slots WHERE host = %s AND (kind <> 'hard' OR capacity > 0) ORDER BY resource"
         with self.pool.connection() as conn:
             rows = conn.execute(sql, (host,)).fetchall()
         return [_row_to_slot(r) for r in rows]
 
     def all_resource_slots(self) -> list[ResourceSlot]:
         """Every host's advertised resources, ordered by host then resource."""
-        sql = f"SELECT {_SLOT_COLS} FROM resource_slots ORDER BY host, resource"
+        sql = f"SELECT {_SLOT_COLS} FROM resource_slots WHERE kind <> 'hard' OR capacity > 0 ORDER BY host, resource"
         with self.pool.connection() as conn:
             rows = conn.execute(sql).fetchall()
         return [_row_to_slot(r) for r in rows]
@@ -722,7 +653,7 @@ class ResourceSlotsMixin:
         A full sync scoped to the ``llm:`` namespace: every desired row is
         UPSERTed (reservation-safe — the delta-adjust preserves any slice-6c
         reservation across a capacity change), and any existing ``llm:`` row NOT
-        in ``desired`` is DELETEd (a card stopped serving, or a ``served_by``
+        in ``desired`` is withdrawn (a card stopped serving, or a ``served_by``
         entry was removed). Hardware rows (gpu/podman/tts/mem) are untouched —
         the namespace prefix keeps the two seeding sources from colliding.
 
@@ -730,27 +661,31 @@ class ResourceSlotsMixin:
         """
         with self.pool.connection() as conn:
             with conn.transaction():
-                for (host, resource), capacity in lock_order(desired):
-                    cap = max(1, int(capacity))
-                    conn.execute(_UPSERT_SLOT, (host, resource, cap, cap, "hard"))
-                # Delete stale llm: rows no longer declared.
-                existing = conn.execute(
-                    "SELECT host, resource FROM resource_slots "
-                    "WHERE resource LIKE 'llm:%'"
-                ).fetchall()
-                deleted = 0
-                for host, resource in existing:
-                    if (str(host), str(resource)) not in desired:
-                        conn.execute(_DELETE_SLOT, (host, resource))
-                        deleted += 1
+                active = {
+                    (str(h), str(r))
+                    for h, r in conn.execute(
+                        "SELECT host,resource FROM resource_slots "
+                        "WHERE resource LIKE 'llm:%' AND capacity > 0"
+                    )
+                }
+                retired = active - desired.keys()
+                for host, resource in sorted(active | desired.keys()):
+                    if (host, resource) in retired:
+                        _withdraw(conn, host, resource)
+                    else:
+                        cap = max(1, int(desired[host, resource]))
+                        conn.execute(_UPSERT_SLOT, (host, resource, cap, cap, "hard"))
+                deleted = len(retired)
         return len(desired), deleted
 
-    def reclaim_expired_slot_holds(self) -> int:
+    def reclaim_expired_slot_holds(
+        self, *, can_refund: ClaimCheck | None = None
+    ) -> int:
         """Sweep expired ``resource_slot_holds`` and refund their units
         (heartbeat pass, best-effort self-heal for a crashed holder)."""
         with self.pool.connection() as conn:
             with conn.transaction():
-                return reclaim_expired_slot_holds(conn)
+                return reclaim_expired_slot_holds(conn, can_refund=can_refund)
 
 
 __all__ = [
@@ -764,7 +699,6 @@ __all__ = [
     "job_child_slot_holds",
     "job_slot_holds",
     "reclaim_expired_slot_holds",
-    "reclaim_settled_job_holds",
     "release_resource_slots",
     "reserve_resource_slots",
     "retag_slot_holds",

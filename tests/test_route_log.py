@@ -839,7 +839,7 @@ def test_dispatch_local_records_openai_token_split(
     # prompt/completion split but no cache split — verify both survive to the
     # persisted row, and placement lands 'local' (the loopback LOCAL
     # transport is never excludable as cloud spend).
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
     from precis.utils.llm.router import LlmRequest, Tier, route
 
     tag = uuid4().hex[:8]

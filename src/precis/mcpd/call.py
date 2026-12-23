@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any
 
 from mcp.server.fastmcp import Context
@@ -34,6 +38,79 @@ class PrecisCall:
     # Bound keys distinguish an omitted optional argument from explicit null.
     supplied: frozenset[str] | None = None
     result: ToolResult | None = field(default=None, init=False)
+
+    @cached_property
+    def actor(self) -> str:
+        """Trusted attribution shared with the host's content doors."""
+        from precis.dispatch import content_viewer
+        from precis.runtime.dispatch import request_actor
+
+        if (
+            core._runtime is not None
+            and (store := core._runtime.hub.live_store) is not None
+        ):
+            if viewer := content_viewer(store):
+                return viewer
+        return request_actor()
+
+    @property
+    def code_anchors(self) -> Any:
+        from precis.content.handler import ContentHandler
+        from precis.mcpd.code_anchors import CodeAnchors
+
+        if core._runtime is None:
+            return None
+        doors = {
+            kind: door
+            for kind in ("memory", "todo")
+            if isinstance((door := core._runtime.hub.handler_for(kind)), ContentHandler)
+        }
+        return CodeAnchors(doors, self.tool == "create") if doors else None
+
+    @property
+    def groups(self) -> tuple[int, ...] | None:
+        """Current installs apply credential gates in Python."""
+        return None
+
+    @property
+    def may_fetch(self) -> bool:
+        from precis.content import gate
+
+        who = gate.principal()
+        return (
+            os.environ.get("PRECIS_ALLOW_FETCH") == "1"
+            and not who.read_only
+            and "doc" not in who.disabled
+            and who.owner
+            and who.credential is None
+            and self.actor != "agent"
+        )
+
+    @property
+    def may_spend(self) -> bool:
+        return self.may_fetch and os.environ.get("PRECIS_ALLOW_SPEND") == "1"
+
+    @contextmanager
+    def connection(self) -> Iterator[Any]:
+        """One plugin transaction on the live store, with a bound identity."""
+        from mcp_dispatch import DispatchError
+
+        from precis.content import gate
+
+        if gate.principal().credential is not None:
+            raise DispatchError(
+                "Denied",
+                "This plugin needs an unrestricted store session",
+                hint="use the scoped content doors",
+            )
+        store = core._get_runtime().hub.live_store
+        if store is None:
+            raise DispatchError(
+                "Unavailable", "A store is required", hint="use a store-backed host"
+            )
+        _ = self.actor  # Resolve the viewer before borrowing a connection.
+        with store.pool.connection() as conn, conn.transaction():
+            yield conn
 
     def verb(self, verb: str, kind: str | None, /, **flat: Any) -> str:
         """Fold the action's arguments and invoke the registered core verb."""

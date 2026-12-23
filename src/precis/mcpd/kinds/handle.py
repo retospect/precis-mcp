@@ -30,8 +30,6 @@ class Handle(Plugin):
         page: int | None = None,
         page_size: int | None = None,
         candidate_kind: str | None = None,
-        ring: dict[str, Any] | None = None,
-        extent: str | None = None,
     ) -> str:
         """Convert between a numeric ref id and its spoken word handle.
 
@@ -47,8 +45,6 @@ class Handle(Plugin):
             page: With a two-word q, which page of the candidates, from 1; refused with a number id, e.g. 2.
             page_size: With a two-word q, candidates per page, default 20, at most 100, e.g. 20.
             candidate_kind: With a descriptive q and no id: "paper", "gripe", "todo" or "memory"; up to five candidates come back, e.g. "paper".
-            ring: With extent, which rings to show, as an object of filters, e.g. {"space": "scratch"}.
-            extent: Refused: a handle has no graph neighbourhood to read; omit it, e.g. "fisheye".
 
         Returns:
             The word form for an id, the number for a full word handle, or the
@@ -64,20 +60,14 @@ class Handle(Plugin):
         self,
         call: Any,
         *,
-        text: str | dict[str, str] | None = None,
-        reason: str | None = None,
-        trust: dict[str, Any] | None = None,
-        writer: dict[str, str] | None = None,
+        text: str | None = None,
     ) -> str:
         """Pin this session's word-handle switch: while on, rows gain a word column.
 
         Refused when there is no live MCP session or connector credential.
 
         Args:
-            text: "on" or "off", e.g. "on". Or {"$ref": "<handle>"} to write the text of that ref or chunk.
-            reason: Why the change is made, kept with the change so a later reader can see it, e.g. "duplicate of me12".
-            trust: The trust payload: origin on a write, or with mode "trust" the act (confidence, reason, expected_sha), e.g. {"origin": "generated"}.
-            writer: Who wrote it: a model id and/or a person, e.g. {"model": "claude-opus-5-5"}.
+            text: "on" or "off", e.g. "on".
 
         Returns:
             Confirmation of the switch state.

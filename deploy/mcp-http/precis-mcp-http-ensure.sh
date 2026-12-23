@@ -153,6 +153,7 @@ STATE_BACKEND="${STATE_DIR}/backend"
 
 MODE=ensure
 case "${1:-}" in
+    --check-jobs)     MODE=check_jobs ;;
     --config)         MODE=config ;;
     --recreate)       MODE=recreate ;;
     --restart)        MODE=restart ;;
@@ -161,7 +162,7 @@ case "${1:-}" in
     --recreate-proxy) MODE=recreate_proxy ;;
     --check-path)     MODE=check_path ;;
     "")               ;;
-    *)  echo "usage: $(basename "$0") [--config|--recreate|--restart|--status|--migrate|--recreate-proxy|--check-path PATH]" >&2
+    *)  echo "usage: $(basename "$0") [--config|--check-jobs|--recreate|--restart|--status|--migrate|--recreate-proxy|--check-path PATH]" >&2
         exit 2 ;;
 esac
 
@@ -183,6 +184,57 @@ if [ "$NAME" = precis-mcp-http ] && [ "${PRECIS_MCP_LIVE:-0}" != 1 ] \
     done
 fi
 
+# An opt-in session deployment is pinned independently of origin/prod.
+# The file is data, never shell. Remember activation separately so losing
+# the pins cannot silently switch a job-enabled session to default policy.
+JOBS_FILE="${STATE_DIR}/cluster-jobs"
+JOBS_REQUIRED="${STATE_DIR}/cluster-jobs.required"
+JOBS_SHA=""
+JOBS_ARGS=()
+jobs_refuse() { echo "precis-mcp: refusing cluster-jobs deployment: $*" >&2; exit 3; }
+load_jobs_profile() {
+    local src sha image extra common var
+    [ -f "$JOBS_FILE" ] && [ -r "$JOBS_FILE" ] || jobs_refuse "restore $JOBS_FILE"
+    {
+        IFS= read -r src && IFS= read -r sha && IFS= read -r image || jobs_refuse "expected three lines"
+        if IFS= read -r extra || [ -n "$extra" ]; then jobs_refuse "extra data in $JOBS_FILE"; fi
+    } < "$JOBS_FILE"
+    for var in PRECIS_MCP_SRC PRECIS_MCP_IMAGE PRECIS_MCP_WORKTREE PRECIS_MCP_RUN_CMD PRECIS_MCP_ENTRYPOINT; do
+        [ -z "${!var:-}" ] || jobs_refuse "conflicting override $var"
+    done
+    [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || jobs_refuse "expected immutable Docker image ID"
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || jobs_refuse "expected full Git commit"
+    [[ "$src" = /* && "$src" != *:* && -f "$src/.git" ]] || jobs_refuse "expected absolute linked worktree path"
+    common="$(git -C "$src" rev-parse --path-format=absolute --git-common-dir)" || jobs_refuse "cannot resolve source"
+    [ "$common" -ef "$REPO/.git" ] || jobs_refuse "source belongs to another checkout"
+    if git -C "$src" symbolic-ref -q HEAD >/dev/null || [ "$(git -C "$src" rev-parse HEAD)" != "$sha" ]; then
+        jobs_refuse "source must be detached at $sha"
+    fi
+    local changes
+    changes="$(git -C "$src" status --porcelain --untracked-files=normal)" || jobs_refuse "cannot check source"
+    [ -z "$changes" ] || jobs_refuse "source has local changes"
+    for var in PRECIS_MCP_TOKEN PRECIS_DATABASE_URL; do
+        [ -s "$STATE_DIR/secrets/$var" ] || jobs_refuse "missing provisioned $var"
+    done
+    SRC_REPO="$src"
+    SRC_REPO_FROM="$JOBS_FILE"
+    IMAGE="$image"
+    JOBS_SHA="$sha"
+    JOBS_ARGS=(
+        --label "precis.cluster_jobs=$sha"
+        -e PRECIS_CORE_KINDS=memory,gripe,todo
+        -e PRECIS_JOB_RUN=1 -e PRECIS_JOB_LLM_ONLY=1 -e PRECIS_AUTO_MIGRATE=0
+        -e "PRECIS_GIT_SHA=$sha" -e "PRECIS_GIT_SHA_SHORT=${sha:0:12}"
+        -e PRECIS_GIT_BRANCH=detached -e "PRECIS_GIT_DESCRIBE=${sha:0:12}" -e PRECIS_GIT_DIRTY=0
+    )
+}
+if [ "$MODE" = check_jobs ]; then
+    load_jobs_profile
+    docker image inspect "$IMAGE" >/dev/null 2>&1 || jobs_refuse "pinned image unavailable"
+    printf 'cluster-jobs %s at %s on %s\n' "$SRC_REPO" "$JOBS_SHA" "$IMAGE"
+    exit 0
+fi
+
 TOKEN_FILE="${SECRETS}/PRECIS_MCP_TOKEN"
 
 mint_token() {
@@ -202,7 +254,11 @@ client_config() {
 }
 
 if [ "$MODE" = config ]; then
-    mint_token
+    if [ -e "$JOBS_FILE" ] || [ -e "$JOBS_REQUIRED" ]; then
+        load_jobs_profile
+    else
+        mint_token
+    fi
     client_config
     exit 0
 fi
@@ -378,6 +434,11 @@ status_report() {
     # The checkout-in-use list a strays/second-copy cleanup MUST check before
     # deleting any checkout on this host (gr516960 ask 4): the canonical
     # marker, this run's resolution, and every backend's /src + /main mounts.
+    if [ -e "$JOBS_FILE" ] || [ -e "$JOBS_REQUIRED" ]; then
+        echo "cluster-jobs: $JOBS_FILE (validate with --check-jobs)"
+        SRC_REPO="$(head -1 "$JOBS_FILE" 2>/dev/null || echo missing)"
+        SRC_REPO_FROM="$JOBS_FILE"
+    fi
     echo "checkouts: marker ${STATE_DIR}/main-checkout -> $(cat "${STATE_DIR}/main-checkout" 2>/dev/null || echo '(none recorded)')"
     echo "checkouts: resolved ${REPO} (from ${REPO_FROM}); served src ${SRC_REPO} (from ${SRC_REPO_FROM})"
     local c
@@ -437,6 +498,15 @@ check_path_in_use() {
     if [ "$_CP_RESOLVED" = "/" ]; then
         printf '/: IN USE (root)\n'
         return 0
+    fi
+
+    # The pinned source must survive cleanup even when Docker is stopped.
+    if [ -f "$JOBS_FILE" ]; then
+        src="$(head -1 "$JOBS_FILE")"
+        if [ -n "$src" ] && _check_path_matches "$src"; then
+            printf 'in use: %s is the session worktree recorded in %s\n' "$src" "$JOBS_FILE"
+            reasons=$((reasons + 1))
+        fi
     fi
 
     # 1. Canonical-checkout markers: this server's own state dir plus any
@@ -640,6 +710,10 @@ fi
 # A non-canonical run must not even move the served clone: the guard goes
 # before follow_prod, under the lock, before any docker call.
 require_canonical_checkout
+if [ -e "$JOBS_FILE" ] || [ -L "$JOBS_FILE" ] || [ -e "$JOBS_REQUIRED" ]; then
+    load_jobs_profile
+    touch "$JOBS_REQUIRED"
+fi
 
 # An explicit checkout override that is missing (or not a checkout) is a
 # misconfig, never a fallback: substituting REPO would silently serve the
@@ -672,6 +746,7 @@ fi
 # the server's checkout watchdog then drains and restarts onto it. At most one
 # fetch a minute: twelve sessions starting together must not fetch twelve times.
 follow_prod() {
+    [ -z "$JOBS_SHA" ] || return 0
     [ "$SRC_REPO" != "$REPO" ] || return 0
     # A worktree server serves the tree as it is; moving it would detach the
     # developer's branch (worktree mode, header).
@@ -695,6 +770,7 @@ follow_prod() {
 follow_prod
 
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    [ -z "$JOBS_SHA" ] || jobs_refuse "pinned image unavailable"
     cat >&2 <<EOF
 precis-mcp: image '$IMAGE' not found. Build it (also needed after any
 dependency change in pyproject.toml — the image carries the venv, /app
@@ -714,8 +790,10 @@ if ! docker image inspect "$CADDY_IMAGE" >/dev/null 2>&1; then
     docker pull "$CADDY_IMAGE" >&2
 fi
 
-mint_token
-TOKEN="$(cat "$TOKEN_FILE")"
+if [ -z "$JOBS_SHA" ]; then
+    mint_token
+    TOKEN="$(cat "$TOKEN_FILE")"
+fi
 
 # The database node is cluster topology and this file is public: its name comes
 # from the environment or ${SECRETS}/PRECIS_MCP_DB_HOST, never from the repo.
@@ -738,8 +816,6 @@ if [ -z "$DB_IP" ]; then
     echo "precis-mcp: cannot resolve ${DB_HOST}'s Tailscale IP — is Tailscale up?" >&2
     exit 3
 fi
-
-DB_URL="$(sed "s#@host.docker.internal:#@${DB_HOST}:#" "${SECRETS}/PRECIS_DATABASE_URL")"
 
 # gr458350: secrets reach the container as files under /run/precis-secrets
 # (not /secrets: docker-entrypoint.sh exports every file there as env), never as -e
@@ -774,27 +850,35 @@ chmod g+ws "$SLICE_TOKEN_DIR"
 # virtiofs share are the file-handle load that panicked a dev machine on
 # 2026-10-02. Docker seeds an empty named volume from the image's copy.
 UV_CACHE_VOLUME="${NAME}-uv-cache"
-(
-    umask 077
-    rm -rf "$SECRETS_NEW"
-    mkdir -p "$SECRETS_OUT" "$SECRETS_NEW"
-    printf '%s\n' "$DB_URL" > "${SECRETS_NEW}/PRECIS_DATABASE_URL"
-    printf '%s\n' "$TOKEN" > "${SECRETS_NEW}/PRECIS_MCP_TOKEN"
-    for name in PERPLEXITY_API_KEY SEMANTIC_SCHOLAR_API_KEY WOLFRAM_APP_ID \
-                EPO_OPS_CLIENT_KEY EPO_OPS_CLIENT_SECRET; do
-        if [ -s "${SECRETS}/${name}" ]; then
-            cp "${SECRETS}/${name}" "${SECRETS_NEW}/${name}"
-        fi
-    done
-)
 dir_hash() {
     # Names and contents, so an added or removed key counts as a change.
     (cd "$1" && for f in *; do if [ -f "$f" ]; then printf '%s\0' "$f"; cat "$f"; fi; done) \
         | shasum -a 256 | cut -c1-16
 }
-SECRETS_HASH="$(dir_hash "$SECRETS_NEW")"
+if [ -n "$JOBS_SHA" ]; then
+    # Keep both colours on the explicitly provisioned session database.
+    SECRETS_HASH="$(dir_hash "$SECRETS_OUT")"
+    TOKEN="$SECRETS_HASH"
+else
+    DB_URL="$(sed "s#@host.docker.internal:#@${DB_HOST}:#" "${SECRETS}/PRECIS_DATABASE_URL")"
+    (
+        umask 077
+        rm -rf "$SECRETS_NEW"
+        mkdir -p "$SECRETS_OUT" "$SECRETS_NEW"
+        printf '%s\n' "$DB_URL" > "${SECRETS_NEW}/PRECIS_DATABASE_URL"
+        printf '%s\n' "$TOKEN" > "${SECRETS_NEW}/PRECIS_MCP_TOKEN"
+        for name in PERPLEXITY_API_KEY SEMANTIC_SCHOLAR_API_KEY WOLFRAM_APP_ID \
+                    EPO_OPS_CLIENT_KEY EPO_OPS_CLIENT_SECRET; do
+            if [ -s "${SECRETS}/${name}" ]; then
+                cp "${SECRETS}/${name}" "${SECRETS_NEW}/${name}"
+            fi
+        done
+    )
+    SECRETS_HASH="$(dir_hash "$SECRETS_NEW")"
+fi
 
 sync_secrets() {
+    [ -z "$JOBS_SHA" ] || return 0
     # Rewrite the mounted directory in place (it is a directory bind mount, so
     # new files and renames show up inside the running container).
     local f
@@ -1228,6 +1312,7 @@ RUN_ARGS=(
     -v "${UV_CACHE_VOLUME}:/home/precis/.cache/uv"
     ${EXTRA_MOUNTS[@]+"${EXTRA_MOUNTS[@]}"}
     "${ENVS[@]}"
+    ${JOBS_ARGS[@]+"${JOBS_ARGS[@]}"}
     --entrypoint "$ENTRYPOINT"
 )
 
@@ -1503,6 +1588,29 @@ prepare_logs() {
     docker logs "$1" 2>&1 | sed -n '/^precis-prepare:/p' >&2 || true
 }
 
+# A 401 alone cannot prove the candidate recognises prompt jobs or can
+# read the worker registry. Keep the current colour if either check fails.
+check_jobs_runtime() {
+    [ -n "$JOBS_SHA" ] || return 0
+    local PY_ROOT_CHECK_TIMEOUT=45
+    bounded_docker_exec "$1" /opt/venv/bin/python -c '
+from precis.runtime import build_runtime
+from precis.workers.job_types import get_job_type
+if get_job_type("llm_task") is None:
+    raise SystemExit(1)
+runtime = build_runtime(boot_writes=False)
+try:
+    body, error = runtime.dispatch_with_status("get", {"kind": "job", "id": "/workers"})
+    if error or not body:
+        raise SystemExit(1)
+finally:
+    if runtime.store:
+        runtime.store.close()
+' >/dev/null 2>&1 || {
+        note "cluster-jobs: $1 failed llm_task registration or worker registry read"
+        return 1
+    }
+}
 wait_backend_ready() {
     local name="$1" deadline code
     deadline=$(( $(date +%s) + READY_TIMEOUT ))
@@ -1517,6 +1625,7 @@ wait_backend_ready() {
         if [ "$code" = 401 ]; then
             prepare_logs "$name"
             check_python_root_mounts "$name"
+            check_jobs_runtime "$name" || return 1
             return 0
         fi
         sleep 1
@@ -1646,9 +1755,9 @@ if [ "$MODE" != recreate ] && running "$LNAME" && [ "$(label_of "$LNAME" precis.
         sync_secrets
         respawn_child || true
     elif [ "$MODE" = restart ]; then
-        rm -rf "$SECRETS_NEW"
+        [ -n "$JOBS_SHA" ] || rm -rf "$SECRETS_NEW"
         respawn_child
-    else
+    elif [ -z "$JOBS_SHA" ]; then
         rm -rf "$SECRETS_NEW"
     fi
     # A previous swap killed after the reload may have left the old colour up.

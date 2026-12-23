@@ -17,7 +17,6 @@ from precis.store._resource_slots_ops import reserve_resource_slots
 from precis.store.types import Tag
 from precis.testing import jobrun as fixtures
 from precis.utils import job_footprint
-from precis.utils.container_limits import KILLED_FOR_MEMORY
 from precis.utils.job_bubble import ORPHAN_RETRY_CAP, bubble_job_failure
 from precis.workers import run_state
 from precis.workers._mint import job_mint_marks, mint_background_job, mint_job_once
@@ -174,11 +173,14 @@ class TestRunSwap:
             (run.id, "job.event", "worker", {"text": "hello"})
         ]
         assert jobapi.footprints(conn, "swap-test") == []
-        assert jobrun.take(conn, run.id, worker_holder, timedelta(minutes=5))
+        taken = jobrun.take(conn, run.id, worker_holder, timedelta(minutes=5))
+        assert taken is not None
         monkeypatch.setattr(
             job_footprint, "take", lambda _: {"ru_maxrss_mb": 64, "cpu_s": 2}
         )
-        assert run_state.finish(store, run.id, "succeeded", conn=conn)
+        assert run_state.finish(
+            store, run.id, "succeeded", grant=taken.claim, conn=conn
+        )
         sample = jobapi.footprints(conn, "swap-test")
         assert len(sample) == 1
         assert (sample[0].job_type, sample[0].n, sample[0].p95) == ("swap-test", 1, 64)
@@ -306,7 +308,13 @@ class TestRunSwap:
         store.sync_host_resource_slots("maple", {"gpu": 1})
         run = _take(store, conn, worker_holder)
         if operation == "wake":
-            assert run_state.park(store, run.id, "waiting_children", conn=conn)
+            assert run_state.park(
+                store,
+                run.id,
+                run_state.Parking("waiting_children"),
+                grant=run.claim,
+                conn=conn,
+            )
         conn.commit()
         assert _free(store) == (1 if operation == "wake" else 0)
         due = int((datetime.now(UTC) + timedelta(minutes=3)).timestamp())
@@ -318,16 +326,19 @@ class TestRunSwap:
                     "failed",
                     error="test error",
                     summary="test summary",
+                    grant=run.claim,
                     conn=passed,
                 )
             elif operation == "give_back":
-                assert run_state.give_back(store, run.id, conn=passed)
+                assert run_state.give_back(store, run.id, grant=run.claim, conn=passed)
             elif operation == "park":
                 assert run_state.park(
                     store,
                     run.id,
-                    "waiting_time",
-                    wake={"kind": "at_time", "payload": {"ts": due}},
+                    run_state.Parking(
+                        "waiting_time", {"kind": "at_time", "payload": {"ts": due}}
+                    ),
+                    grant=run.claim,
                     conn=passed,
                 )
             elif operation == "wake":
@@ -357,7 +368,9 @@ class TestRunSwap:
                 assert (
                     run_state.cancel(store, run.id, conn=passed) == "cancel_requested"
                 )
-                assert run_state.finish(store, run.id, "cancelled", conn=passed)
+                assert run_state.finish(
+                    store, run.id, "cancelled", grant=run.claim, conn=passed
+                )
         conn.commit()
         row = _get(conn, run.id)
         assert (
@@ -399,7 +412,7 @@ class TestRunSwap:
         args = (
             ("succeeded",)
             if operation == "finish"
-            else (("parked",) if operation == "park" else ())
+            else ((run_state.Parking("parked"),) if operation == "park" else ())
         )
         assert transition(store, run.id, *args, conn=conn) is False
         assert _get(conn, run.id).reserved == run.reserved
@@ -421,7 +434,7 @@ class TestRunSwap:
         args = (
             ("failed",)
             if operation == "finish"
-            else (("parked",) if operation == "park" else ())
+            else ((run_state.Parking("parked"),) if operation == "park" else ())
         )
         with pytest.raises(RuntimeError, match="complete worker identity"):
             getattr(run_state, operation)(store, run.id, *args, conn=conn)
@@ -469,7 +482,12 @@ class TestRunSwap:
         assert _get(conn, run.id).reserved == run.reserved
         conn.commit()
         assert _free(store) == 0
-        assert common.yield_claim(store, run.id, meta_updates={"slice": 1}) is None
+        assert (
+            common.yield_claim(
+                store, run.id, meta_updates={"slice": 1}, grant=run.claim
+            )
+            is None
+        )
         row = _get(conn, run.id)
         assert (row.state, row.reserved, row.lease_until, row.data["slice"]) == (
             "yielded",
@@ -479,7 +497,7 @@ class TestRunSwap:
         )
         conn.commit()
         assert _free(store) == 1
-        assert common.yield_claim(store, run.id) == "yielded"
+        assert common.yield_claim(store, run.id, grant=run.claim) == "yielded"
 
     def test_park_until_clears_submit_intent(
         self,
@@ -509,6 +527,7 @@ class TestRunSwap:
             run.id,
             at,
             "pause",
+            grant=run.claim,
             submit_attempt="attempt",
             temporary_submit_pin=True,
         )
@@ -517,55 +536,6 @@ class TestRunSwap:
         assert row.due_at == datetime.fromtimestamp(int(at.timestamp()), UTC)
         assert row.target_host is None
         assert row.data == {"title": "test job", "pause_parks": 1}
-        conn.commit()
-        assert _free(store) == 1
-
-    def test_memory_kill_yields_then_parks(
-        self,
-        store: Store,
-        job_store_connection: psycopg.Connection[Any],
-        worker_holder: Holder,
-    ) -> None:
-        conn = job_store_connection
-        store.sync_host_resource_slots("maple", {"gpu": 1})
-        run = _take(
-            store, conn, worker_holder, meta_extra={"outcome": KILLED_FOR_MEMORY}
-        )
-        assert jobrun.handle_set(conn, run.id, worker_holder, {"id": "compute"})
-        assert common.handle_memory_kill(store, run.id, cap_mb=100, conn=conn)
-        row = _get(conn, run.id)
-        assert (row.state, row.reserved, row.lease_until, row.handle_open) == (
-            "yielded",
-            None,
-            None,
-            False,
-        )
-        assert row.data["killed_memory_flag"] is True
-        assert row.data["footprint_req"] == 150
-        assert len(row.data["killed_memory"]) == 1
-        assert "outcome" not in row.data
-        assert common.handle_memory_kill(store, run.id, conn=conn) is False
-        conn.commit()
-        assert _free(store) == 1
-        assert reserve_resource_slots(conn, worker_holder.host, {"gpu": 1})
-        assert jobrun.take(
-            conn,
-            run.id,
-            worker_holder,
-            timedelta(minutes=5),
-            reserved={"host": "maple", "slots": {"gpu": 1}},
-        )
-        common.set_meta(conn, run.id, outcome=KILLED_FOR_MEMORY)
-        assert common.handle_memory_kill(store, run.id, conn=conn)
-        row = _get(conn, run.id)
-        assert (row.state, row.reserved, row.data["park_reason"]) == (
-            "parked",
-            None,
-            "memory",
-        )
-        assert len(row.data["killed_memory"]) == 2
-        triage = jobapi.runs(conn, jobapi.Where(job_type="memory_triage"))
-        assert len(triage) == 1 and triage[0].params == {"job_id": run.id}
         conn.commit()
         assert _free(store) == 1
 
@@ -580,13 +550,47 @@ class TestRunSwap:
         parent = content.put("memory", title="parent")
         run = _take(store, conn, worker_holder, reserve=False, parent_id=parent.id)
         common.record_failure(
-            store, run.id, "failed test", gripe_rollback=None, conn=conn
+            store,
+            run.id,
+            "failed test",
+            gripe_rollback=None,
+            conn=conn,
+            grant=run.claim,
         )
         assert (_get(conn, run.id).state, _get(conn, run.id).error) == (
             "failed",
             "failed test",
         )
         assert "child-failed" in content.get(parent.id)[0].tags
+
+    @pytest.mark.parametrize("detail", ["head\x00tail", "head\ud83dtail"])
+    def test_failure_retains_the_tail_and_sanitizes_its_detail(
+        self,
+        store: Store,
+        job_store_connection: psycopg.Connection[Any],
+        worker_holder: Holder,
+        detail: str,
+    ) -> None:
+        conn = job_store_connection
+        run = _take(store, conn, worker_holder, reserve=False)
+        reason = "long detail " * 256 + "final failure"
+        common.record_failure(
+            store,
+            run.id,
+            reason,
+            gripe_rollback=None,
+            conn=conn,
+            grant=run.claim,
+            event_detail=detail,
+            failure_class="infra",
+        )
+        finished = _get(conn, run.id)
+        assert finished.state == "failed"
+        assert finished.error and finished.error.endswith("final failure")
+        assert finished.data["failure_class"] == "infra"
+        events = jobrun.history(conn, [run.id], names=["job.failure_detail"])
+        assert len(events) == 1
+        assert events[0].payload["text"] in {"head[NUL]tail", "head?tail"}
 
     def test_infra_bubble_is_bounded(
         self,

@@ -161,53 +161,11 @@ _FIX_HINT: dict[str, str] = {
 #: (2026-09-17, batch C of docs/backlog/skills-prose-cleanup.md). Batches
 #: D–F drain these; a lowered count is the only edit this table accepts.
 _ALLOWLIST: dict[str, dict[str, int]] = {
-    "adr": {
-        "components": 1,
-        "patent-claim": 1,
-        "patent-description": 1,
-        "patent-image-part": 2,
-        "patent-prior-art": 1,
-        "precis-addressing-help": 2,
-        "precis-auto-todo-help": 1,
-        "precis-automations": 1,
-        "precis-cad-help": 1,
-        "precis-component-help": 1,
-        "precis-figure-help": 2,
-        "precis-folder-help": 2,
-        "precis-lab-help": 2,
-        "precis-mermaid-help": 1,
-        "precis-paper-tag-axes": 2,
-        "precis-plan-help": 3,
-        "precis-proposal-help": 1,
-        "precis-protein-help": 5,
-        "precis-recurring-help": 1,
-        "precis-structure-help": 2,
-        "precis-taproot-backfill-help": 1,
-        "precis-taproot-help": 2,
-    },
-    # Emptied 2026-11-15: the backlog specs moved into graph memory (me568168),
-    # so every skill that named a docs/backlog path now names a handle.
+    "adr": {},
+    "alias_overrun": {"precis-status-help": 6},
     "backlog": {},
-    "operator": {
-        "precis-anki-help": 2,
-        "precis-auto-todo-help": 2,
-        "precis-doi-extract-help": 1,
-        "precis-files-help": 5,
-        "precis-finding-help": 1,
-        "precis-md-help": 1,
-        "precis-paper-help": 1,
-        "precis-patent-power": 9,
-        "precis-perplexity-help": 3,
-        "precis-provenance-help": 4,
-        "precis-python-help": 1,
-        "precis-recurring-help": 1,
-        "precis-wikipedia-help": 1,
-    },
+    "operator": {},
     "unfenced_verb": {},
-    "alias_overrun": {
-        "precis-anki-help": 1,
-        "precis-status-help": 6,
-    },
 }
 
 

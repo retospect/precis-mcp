@@ -157,8 +157,7 @@ def scan_skill_dir(
     """Walk ``root`` recursively for ``*.md`` files; return plans + failures.
 
     ``served_slugs`` are skills the corpus serves that are not files under
-    ``root`` (the precis-static guides, ``skill_common.static_guide_texts``):
-    valid ``[[wikilink]]`` targets, not scanned.
+    ``root``. A caller can include external guides as valid link targets.
 
     The scan is deterministic — files are processed in lexicographic
     order so failure messages are stable across runs. Declared

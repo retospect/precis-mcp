@@ -33,22 +33,25 @@ class Todo(Plugin):
         depth: int | None = None,
         limit: int | None = None,
         mark: Literal["read"] | None = "read",
+        max_fanout: int = 20,
+        working: bool = False,
+        before: str | int | None = None,
         offset: int = 0,
     ) -> str:
-        """Read handles; one handle with no view reads its depth-1 fisheye.
+        """Read one or more handles with a shared depth-1 fisheye.
 
-        The plain get of one handle is exactly view=fisheye with depth 1 (a
-        comment piece's own handle reads full). view=full is the record
-        alone. Explicit view, depth or limit win: depth or limit without a
-        view read the fisheye. A list of handles reads full. Declared open
-        listings (id="/open") take search's limit and offset.
+        Full shows only the focus. The default shows the newest visible log
+        entries and unique neighbors. Use before to page through older entries.
 
         Args:
             id: Existing record handle or numeric id; get/tag also accept ordered lists, e.g. "me12".
-            view: Omitted, one handle reads as the depth-1 fisheye; a list reads full. full is title plus exact text alone; meta is Record JSON, links lists edges, history is change JSON; fisheye composes depth/limit, e.g. "full". Accepted: full, summary, keywords, fisheye, meta, links, history.
+            view: Default is a shared depth-1 fisheye. full is title plus exact text alone; meta is Record JSON, links lists edges, history is change JSON; fisheye composes depth/limit, e.g. "full". Accepted: full, summary, keywords, fisheye, meta, links, history.
             depth: Fisheye hop depth, an integer from 1 to 3; default 1. Without a view it reads the fisheye, e.g. 1.
             limit: Positive fisheye neighbourhood cap (default 60; without a view it reads the fisheye); kinds declaring /open also use this as a page size from 1 to 100 (default 10); kinds keeping a body use it as the size of the body window, e.g. 10.
             mark: Read attention marker; null skips attention, e.g. "read". Accepted: read.
+            max_fanout: Show hubs with more than this many links without expanding them, e.g. 20.
+            working: Read your private draft for each focus, e.g. true. Defaults to committed text.
+            before: Show older visible log entries before this piece handle, e.g. "tc12".
             offset: Nonnegative page offset for id="/open"; kinds keeping a body also use it as the first piece (0-based) of the body window; default 0, e.g. 10.
 
         Returns:
@@ -65,6 +68,9 @@ class Todo(Plugin):
         call: Any,
         *,
         q: str | None = None,
+        sort: str | None = None,
+        root: int | str | None = None,
+        doable: bool = False,
         mode: str | None = "both",
         tags: list[str] | None = None,
         without: list[str] | None = None,
@@ -83,6 +89,9 @@ class Todo(Plugin):
 
         Args:
             q: Query text; absent, blank or * lists records, e.g. "migration".
+            sort: Sort lexical matches or listings by newest first, e.g. "recency".
+            root: Return reply handles under this action, e.g. "td12".
+            doable: Return open todo leaves with no active dependencies outside quarantine, e.g. true.
             mode: Words/meaning combination; spelling ignores case and surrounding whitespace. Meaning needs an embedder; both discloses lexical fallback, e.g. "both". Accepted: words, lexical, meaning, semantic, both, hybrid.
             tags: Tag names; creation merges kind and session defaults by namespace, e.g. ["SPACE:repo-dev"].
             without: Exclude records carrying these tag names, e.g. ["STATUS:closed"].
@@ -117,6 +126,7 @@ class Todo(Plugin):
         data: dict[str, Any] | None = None,
         link: str | int | None = None,
         rel: str | None = None,
+        links: list[dict[str, Any]] | None = None,
         id: str | int | None = None,
         parent_id: str | int | None = None,
     ) -> str:
@@ -130,6 +140,7 @@ class Todo(Plugin):
             data: Alias for meta; copied historical keys survive edits, e.g. {"hook": "Start here"}.
             link: One existing readable record to link on creation; never lazily creates targets, e.g. "me12".
             rel: Alias for relation on link; initial relation on put defaults to related-to, e.g. "cites".
+            links: Typed links added atomically alongside link, e.g. [{"target":"me12", "rel":"cites"}].
             id: Existing record to append to: a comment where the kind declares comments (tags and link apply to that record), or pieces at the end of its body where the kind keeps one, e.g. 12.
             parent_id: Existing live record of this kind, one you may write, to create the new record under as its structural parent (what tree and plan reads follow; not a graph link); not with id. One that is missing, of another kind, or not yours to see or write answers as absent; a retired one you may see answers Gone; one in a plan, live or closed, is refused (put the todo without parent_id and link it to the plan node); a parent 9 deep takes no child; more than one handle is refused, e.g. "td12".
 
@@ -156,6 +167,7 @@ class Todo(Plugin):
         new: str | None = None,
         find: str | None = None,
         expect: str | None = None,
+        parent: str | int | None = None,
     ) -> str:
         """Replace prose, retitle, merge permitted data or splice one exact anchor.
 
@@ -170,6 +182,7 @@ class Todo(Plugin):
             new: Replacement for old; empty text deletes the anchor, e.g. "revised claim".
             find: Exact unique anchor for mode=find-replace, replaced by text; cannot combine with old/new, e.g. "old claim".
             expect: Current SHA-256 hex hash from meta; stale edits refuse atomically, e.g. "<64 hex digits>".
+            parent: Move this todo under a live writable todo atomically with the edit. Requires expect. Only the factory may place work within an existing plan.
 
         Returns:
             Edited record handle and title; optimistic conflicts refuse.

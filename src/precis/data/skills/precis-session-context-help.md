@@ -15,7 +15,7 @@ tags: orientation, troubleshooting
 
 # precis-session-context-help — what this session is set up with
 
-Project prose lives in the memory mesh: find the project hub with `search {"t": "memory", "tags": ["project:<slug>"]}`, then read its navigation links. Write linked memories or the bound draft; file kinds are import/export only. `meta.workspace` is the export home. Compile/export a draft only when requested. See [[precis-memory-help]] and [[precis-draft-help]].
+Find the project memory with `search {"t":"memory","tags":["project:<slug>"]}` and follow its links. Use [[precis-memory-help]] to save durable results and [[precis-repo-dev-start-help]] for files.
 
 The cold-start banner reports what is live in this process; read it
 before assuming a kind is live or a tag is yours alone.
@@ -28,7 +28,7 @@ Look at the cold-start banner for the `Kinds:` line and, when a kind was
 gated out at boot, `Kinds unavailable:`:
 
 ```text
-Kinds: paper, memory, gripe, conv, ...
+Kinds: memory, todo, alert, seal, ...
 Kinds unavailable: math (missing WOLFRAM_APP_ID), patent (prohibited).
 ```
 
@@ -86,7 +86,7 @@ A deployment may define default tags. They merge into `tags=` on every
 ```
 
 Note-like kinds (merge applies) are the ones that hold your own notes and
-working records: `memory`, `gripe`, `todo`, `anki`, `conv`, `draft`, and
+working records: `memory`, `todo`, `anki`, `conv`, `draft`, and
 the file kinds `markdown`, `plaintext`, `tex`, among others.
 
 Not note-like (no merge): ingested or fetched kinds such as `paper`,
@@ -125,4 +125,4 @@ defaults identify deployment intent.
 - [[precis-startup-skills-help]] — the Pinned skills line
 - [[precis-kinds-disabled-help]] — kinds that are not live in this process
 - [[precis-tags]] — tag axis matrix, closed prefixes
-- [[precis-files-help]] — file-rooted kinds
+- [[precis-repo-dev-start-help]] — repository files

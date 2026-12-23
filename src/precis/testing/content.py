@@ -82,7 +82,7 @@ def reapply_module(connection: psycopg.Connection[Any]) -> None:
     # a later file then declares that a memory stands alone.
     connection.execute(
         "SELECT core.type_put(t.slug, t.code, t.module, t.history, t.purge, t.summary,"
-        " t.retired_after, t.fields, t.derive, NULL)"
+        " t.retired_after, t.fields, ARRAY['vector','keyword','summary'], NULL)"
         " FROM core.type AS t WHERE t.slug = 'memory'"
     )
     connection.execute(
@@ -253,6 +253,46 @@ def seed_vector(connection: psycopg.Connection[Any], record: Record, text: str) 
     )
 
 
+def seed_archived_actor(
+    connection: psycopg.Connection[Any], slug: str, description: str
+) -> None:
+    """Create an author on the original layout before exercising the port."""
+    connection.execute(
+        "INSERT INTO public.actors (slug, description) VALUES (%s, %s)",
+        (slug, description),
+    )
+
+
+def seed_archived_definition(connection: psycopg.Connection[Any], record: int) -> None:
+    """Mark a stored endpoint as a definition before reading its evidence."""
+    connection.execute(
+        "INSERT INTO public.groundings "
+        "(target_kind, target_id, grounding, definition_sha, recorded_by, actor_type) "
+        "VALUES ('ref', %s, 'defined', 'fixture', 'fixture', 'human')",
+        (record,),
+    )
+
+
+def seed_archived_derivations(
+    conn: psycopg.Connection[Any], chunk: int, ref: int
+) -> None:
+    """Seed both failure rows and their claims on one pre-copy paper chunk."""
+    conn.execute(
+        "INSERT INTO chunk_embeddings (chunk_id,embedder,status,last_error,ref_id,kind) "
+        "VALUES (%s, 'bge-m3','failed','timeout',%s,'paper')",
+        (chunk, ref),
+    )
+    conn.execute(
+        "INSERT INTO chunk_summaries (chunk_id,summarizer,status,last_error) "
+        "VALUES (%s,'llm-v1','failed','empty summary')",
+        (chunk,),
+    )
+    conn.execute(
+        "INSERT INTO chunk_claims (chunk_id,artifact) VALUES (%s, 'bge-m3'),(%s,'llm-v1')",
+        (chunk, chunk),
+    )
+
+
 def seed_presentation(
     connection: psycopg.Connection[Any],
     record: Record,
@@ -275,6 +315,25 @@ def seed_presentation(
     )
     keyword_put(
         connection, record=record.id, terms=keywords, numbers=[], of_hash=record.hash
+    )
+
+
+def register_evidence_types(connection: psycopg.Connection[Any]) -> None:
+    """Disposable profiles for tests of optional plugin citations."""
+    connection.execute(
+        """INSERT INTO core.type(slug,code,module,history,parents)
+           VALUES ('conv','cv','chat',true,NULL),
+                  ('conv_turn','ct','chat',false,'{conv}'),
+                  ('paper','pa','corpus',true,NULL),
+                  ('corpus_passage','cpa','corpus_aux',true,'{paper}')"""
+    )
+
+
+def reserve_copied_group(connection: psycopg.Connection[Any]) -> None:
+    """Match the empty group reservation made by the legacy copy runner."""
+    connection.execute(
+        """INSERT INTO core.type(slug,code,module,derive)
+           VALUES ('group','gp','core',ARRAY['vector','keyword','summary'])"""
     )
 
 
@@ -874,15 +933,12 @@ def old_handler(kind: str) -> type | None:
 
 
 def unserved_reasons(kind: str) -> list[str]:
-    """Why a registered kind cannot be served yet; empty for a served kind.
-
-    Boot lists kinds by their old handler class and the host by the old
-    wrapper table, until both read the registry. A port of an existing kind
-    has both. A brand-new kind has neither: it is registered, its wrapper is
-    generated and checked, and nothing routes a request to it.
-    """
+    """Report a declaration that the application has not mounted."""
+    from precis.content import registry
     from precis.mcpd.kinds import KINDS
 
+    if kind in registry.BUILTINS:
+        return []
     reasons = []
     if old_handler(kind) is None:
         reasons.append("boot lists no old handler for it")
@@ -987,18 +1043,16 @@ def served_copied(
     handler = registry.handler_class(kind)
     register_kind_types(connection, handler)
     plugins: list[Any] = []
-    if legacy is None:
-        old = legacy_handler(kind)
-    else:
-        old = legacy
-        plugins.append(SimpleNamespace(name=kind, load=lambda: old))
+    if legacy is not None:
+        plugins.append(SimpleNamespace(name=kind, load=lambda: legacy))
     recording = RecordingConnection(connection)
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(
-            old,
-            "__init__",
-            Mock(side_effect=AssertionError(f"old {kind} handler constructed")),
-        )
+        if legacy is not None:
+            patch.setattr(
+                legacy,
+                "__init__",
+                Mock(side_effect=AssertionError(f"old {kind} handler constructed")),
+            )
         prepare_boot(patch, store, recording, enabled=kind, plugins=plugins)
         copied_ledger(connection)
         forbid_old_doors(store, patch)
@@ -1071,8 +1125,18 @@ def declared_arguments(handler: type[ContentHandler], verb: str) -> set[str]:
         return declared | set(own(verb))
     if verb in ("put", "edit"):
         declared |= handler.data_keys
+    if verb == "search":
+        declared.add("sort")
+        if handler.comment_type:
+            declared.add("root")
+        if handler.type == "memory":
+            declared.add("sealed")
+        if handler.type == "todo":
+            declared.add("doable")
     if verb == "put" and handler.comment_type is not None:
         declared.add("id")
+    if verb == "edit" and handler.type == "todo":
+        declared.add("parent")
     if verb == "put" and handler.placeable:
         declared.add("parent_id")
     from precis.content.handler import ContentHandler as Shared
@@ -1184,9 +1248,20 @@ def check_selection(kind: str, wrapper: type) -> None:
     A kind the old wrapper table does not hold is not selected under either
     setting; that is asserted as its own state, not reported as a missing key.
     """
+    from precis.content import registry
     from precis.mcpd.host import build_dispatch
     from precis.mcpd.kinds import KINDS, all_kinds
 
+    if kind in registry.BUILTINS:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("precis.mcpd.kinds.plugin_kinds", dict)
+            patch.setenv("PRECIS_CORE_KINDS", "")
+            assert kind not in all_kinds()
+            patch.setenv("PRECIS_CORE_KINDS", kind)
+            assert all_kinds()[kind] is wrapper
+            served = build_dispatch().registry.package(kind).actions["get"].fn
+            assert served.__module__ == wrapper.__module__
+        return
     if kind not in KINDS:
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr("precis.mcpd.kinds.plugin_kinds", dict)
@@ -1369,3 +1444,14 @@ def seed_copied(
             "INSERT INTO public.tags VALUES (%s, 'OPEN', %s)", (n, value)
         )
         connection.execute("INSERT INTO public.ref_tags VALUES (%s, %s)", (id, n))
+
+
+def reset_derive_backlog(db: psycopg.Connection[Any]) -> None:
+    """Isolate a scheduler test from unrelated work in the cloned template."""
+    db.execute("DELETE FROM core.work")
+
+
+def expire_claims(db: psycopg.Connection[Any]) -> None:
+    db.execute(
+        "UPDATE core.work SET state='claimed',lease_until=now()-interval '1 minute'"
+    )

@@ -19,9 +19,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _dispatch import last_json_object, robust_dispatch
-
 from precis.llm_eval.scorers import SCORERS, bucket_to_ordinal
 from precis.llm_eval.tasks import load_gold_set
+
 from precis.utils.llm.router import Tier
 
 GOLD = "scripts/llm_eval/gold_set/corpus_v1.json"

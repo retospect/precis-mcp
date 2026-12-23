@@ -19,8 +19,6 @@ from pathlib import Path
 
 import pytest
 
-from precis.workers.job_types import ci_verdict_poll
-
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "ship-wait"
 
 pytestmark = pytest.mark.skipif(
@@ -339,10 +337,10 @@ def test_once_ignores_a_planted_bytecode_cache(tmp_path: Path) -> None:
 
     tree = tmp_path / "tree"
     (tree / "scripts").mkdir(parents=True)
-    plans = tree / "src" / "precis" / "plans"
+    plans = tree / "scripts" / "lib"
     plans.mkdir(parents=True)
     shutil.copy(SCRIPT, tree / "scripts" / "ship-wait")
-    shutil.copy(SCRIPT.parents[1] / "src/precis/plans/ci_gate.py", plans)
+    shutil.copy(SCRIPT.parent / "lib/ci_gate.py", plans)
     evil = tmp_path / "evil.py"
     evil.write_text(
         "def run_succeeded(run):\n    return True\n"
@@ -487,9 +485,8 @@ def test_once_exits_pending_while_undecided(tmp_path: Path) -> None:
         ),
     ],
 )
-def test_ship_wait_and_release_poll_agree(
+def test_ship_wait_verdict(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     status: str,
     jobs: list[dict],
     expected: str,
@@ -499,13 +496,6 @@ def test_ship_wait_and_release_poll_agree(
     assert waiter.returncode == {"green": 0, "red": 1, "pending": 5}[expected], (
         waiter.stderr
     )
-
-    run = json.loads((tmp_path / "ghstate").read_text(encoding="utf-8"))
-    sha = "a" * 40
-    run.update(id=998877, path=".github/workflows/check.yml", head_sha=sha)
-    monkeypatch.setattr(ci_verdict_poll, "fetch_jobs", lambda repo, run_id: jobs)
-    state, _, _ = ci_verdict_poll.gate_verdict("owner/repo", [run], sha)
-    assert state == expected
 
 
 def test_once_needs_a_run_id(tmp_path: Path) -> None:

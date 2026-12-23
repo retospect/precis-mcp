@@ -20,9 +20,9 @@ from precis import jobapi
 from precis import jobrun as api
 from precis.jobrun import lease, owner_hold
 from precis.testing import jobrun as _fixtures
+from precis.testing.content import ACTOR, register_type, registry_rows
 from precis.testing.jobrun import job_store_connection as job_store_connection
 from precis.testing.jobrun import seed_actor
-from tests.test_todocore_tick_writes import content as content
 
 job_database = _fixtures.job_database
 job_connection = _fixtures.job_connection
@@ -197,8 +197,12 @@ def test_a_held_running_run_with_an_open_handle_is_taken_to_watch_it(
     number, _ = api.put(
         job_connection, "example", "lane", "writer", parent=owner, thing=True
     )
-    assert api.take(job_connection, number, HOLDER, EXPIRED) is not None
+    assert api.take(job_connection, number, HOLDER, LEASE) is not None
     assert api.handle_set(job_connection, number, HOLDER, {"pid": 7})
+    _fixtures.seed_run_fields(
+        job_connection, number, lease_until=datetime(2000, 1, 1, tzinfo=UTC)
+    )
+    assert not api.handle_set(job_connection, number, HOLDER, {"pid": 8})
     run = api.get(job_connection, number)
     assert run is not None and run.record is not None
     owner_hold.hold(
@@ -557,6 +561,16 @@ def test_concurrent_takers_of_a_free_record_get_one_lease(
 
 
 # -- the copied layout ----------------------------------------------------------
+
+
+@pytest.fixture
+def content(content_db: psycopg.Connection[Any]) -> Content:
+    """Use the copied content tables without the old tick scheduler."""
+    registered = registry_rows(content_db)
+    for slug, code in (("todo", "td"), ("gripe", "gr")):
+        if slug not in registered:
+            register_type(content_db, type=slug, code=code)
+    return Content(content_db, actor=ACTOR)
 
 
 def test_on_the_copied_layout_a_held_todo_keeps_its_runs_and_a_served_wait_runs(

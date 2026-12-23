@@ -1,47 +1,4 @@
-"""``job_inproc`` executor — claim ONE bounded job and run it synchronously
-in the worker pass (§F cycle a, `me695459`
-§F).
-
-Sibling of ``claude_inproc``/``ssh_node``, but deliberately the
-thinnest of the three:
-
-* **No submit/poll.** An in-proc run can't be detached — the claiming
-  worker's pass rotation blocks for the run's duration, exactly like
-  ``claude_inproc``'s in-tree ``fix_gripe``/``plan_tick`` dispatch. Every
-  job_type on this lane MUST self-limit its own work (minutes, not hours —
-  ``embed_batch``'s ``params.limit`` is the first example).
-* **No kill hook.** Nothing to cancel mid-run once it's started —
-  ``meta.kill_requested`` is ``claude_docker``/``ssh_node`` territory
-  (they own a detached process/container they CAN signal).
-* **No coordinator semantics.** One job, one dispatch, one terminal
-  transition — no yield/resume, no fan-out.
-* **Source binding.** The dispatch runs under
-  :func:`precis.utils.inproc_context.tick_context` with
-  ``source=spec.name``, so ``filed_by.principal`` /
-  ``worker_comment_meta`` on the job's writes stamp
-  ``worker:<job_type>`` — never the ``worker:cli`` fallback.
-  ``gripe_dispatch``'s ci_watch door keys on exactly that
-  (``worker:ci_watch``).
-
-The one thing this lane exists FOR that ``claude_inproc`` doesn't offer:
-``respect_reserve=True`` — the box-heavy claim gate (§B-2) — and, via
-``claim_executor_jobs``'s reserve-at-claim (6c/6d), a job whose job_type
-declares ``requires`` (e.g. ``embed_batch`` → ``{"embedder": 1}``) reserves
-that slot in the claim transaction; the slot refunds on any terminal
-``set_status`` (crash-reclaimed too — see ``claim_executor_jobs``'s epoch/
-expiry arms). ``limit=1`` (one job per pass tick) keeps the pass rotation
-live even while a claimed job runs bounded-long: a fresh tick still gets a
-turn at the next job once this one finishes.
-
-Plugin dispatch only (mirrors ``claude_inproc``'s plugin branch): the
-job_type's ``dispatch(ctx, spec)`` does the work via the shared
-``DispatchContext``, then this executor drives the job to ``SUCCEEDED``
-unless the dispatcher already left it terminal (failed/cancelled) — reuses
-``claude_inproc._build_dispatch_context`` / ``_finalize_plugin_dispatch``
-rather than re-deriving them. A job_type with no ``dispatch`` (or an
-unknown ``job_type``) is a config error, not a retryable one — INFRA-failed
-immediately.
-"""
+"""Execute a bounded provider callback synchronously and settle its captured grant."""
 
 from __future__ import annotations
 
@@ -49,12 +6,12 @@ import functools
 import logging
 import os
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from precis import jobapi
-from precis.jobrows import lease as jobrow_lease
 from precis.utils import job_footprint
-from precis.workers import run_state
+from precis.workers import claim_holds, run_state
+from precis.workers.executors import _job_inproc_capabilities as _capabilities
 from precis.workers.executors._common import (
     FAILED as _FAILED,
 )
@@ -75,9 +32,6 @@ from precis.workers.executors._common import (
     current_status as _current_status,
 )
 from precis.workers.executors._common import (
-    poison_guard as _poison_guard,
-)
-from precis.workers.executors._common import (
     record_failure as _record_failure,
 )
 from precis.workers.executors._common import (
@@ -86,10 +40,7 @@ from precis.workers.executors._common import (
 from precis.workers.executors._common import (
     set_meta as _set_meta,
 )
-from precis.workers.executors._common import (
-    set_status as _set_status,
-)
-from precis.workers.executors.claude_inproc import (
+from precis.workers.executors._dispatch import (
     _build_dispatch_context,
     _finalize_plugin_dispatch,
 )
@@ -134,56 +85,31 @@ def _lease_seconds() -> int:
         return _DEFAULT_LEASE_S
 
 
+class ProcessCapabilities(NamedTuple):
+    """Missing local capabilities and types excluded before reading a job."""
+
+    missing: frozenset[str]
+    excluded: frozenset[str]
+
+
 @functools.cache
-def process_unclaimable_job_types() -> frozenset[str]:
-    """Job types THIS process cannot run, computed once per process
-    (gr623024).
-
-    The claim gate's host-level capability check reads ``resource_slots``,
-    keyed per HOST: when one worker process on a host has
-    ``PRECIS_SLICE_ROOT`` the host advertises ``repo_checkout`` and every
-    checkout-less ``job_inproc`` process beside it passes the gate, claims
-    ``release_poll`` and fails closed in ``run_slice.slice_root()``. The
-    process-local capabilities are probed here instead — only ``repo_checkout`` and
-    ``anki_sync`` differ between processes on one host (env-driven); the rest stay with
-    the host-level gate. A probe of ``None`` (unknown) excludes nothing. A
-    job_type whose ``requires`` / ``conditional_requires`` names a missing
-    capability is returned, to be excluded in the claim SQL so the row stays
-    queued for a capable process.
-    """
-    from precis.workers import capability_probe
-
-    missing: set[str] = set()
-    if capability_probe._probe_repo_checkout() == 0:
-        missing.add("repo_checkout")
-    try:
-        if capability_probe._probe_anki_sync() == 0:
-            missing.add("anki_sync")
-    except Exception:  # unknown config state excludes nothing
-        log.warning("job_inproc: anki_sync probe raised", exc_info=True)
+def process_capabilities() -> ProcessCapabilities:
+    """Check fixed process requirements once. Dynamic needs are checked per run."""
+    missing = _capabilities.probe_missing()
     if not missing:
-        return frozenset()
-    out: set[str] = set()
-    for name in known_job_types():
-        try:
-            spec = get_job_type(name)
-        except Exception:  # a broken plugin must not wedge the claim
-            log.warning("job_inproc: job_type %r failed to load", name, exc_info=True)
-            continue
-        if spec is None:
-            continue
-        needs = set(spec.requires)
-        if spec.conditional_requires is not None:
-            needs |= spec.conditional_requires({})
-        if needs & missing:
-            out.add(name)
-    if out:
-        log.info(
-            "job_inproc: no %s on this process; leaving %s queued for a capable one",
-            sorted(missing),
-            sorted(out),
-        )
-    return frozenset(out)
+        return ProcessCapabilities(frozenset(), frozenset())
+    out = _capabilities.excluded_job_types(missing, known_job_types(), get_job_type)
+    return ProcessCapabilities(missing, out)
+
+
+def process_unclaimable_job_types() -> frozenset[str]:
+    """Return the SQL exclusions for this process."""
+    return process_capabilities().excluded
+
+
+def conditional_process_ok(needs: frozenset[str]) -> bool:
+    """Check the selected program in this process as well as the host."""
+    return needs.isdisjoint(process_capabilities().missing)
 
 
 def renew_own_lease(store: Store, ref_id: int, meta: dict[str, Any]) -> bool:
@@ -215,25 +141,8 @@ def renew_own_lease(store: Store, ref_id: int, meta: dict[str, Any]) -> bool:
 
 
 def run_job_inproc_pass(store: Store, *, limit: int = 1) -> dict[str, int]:
-    """Process up to ``limit`` (default 1) job_inproc jobs.
-
-    Returns ``{claimed, ok, failed}`` for runner aggregation.
-    ``respect_reserve=True``: the box-heavy lane, gated by an operator
-    ``precis service reserve`` the same way ``ssh_node``/``claude_docker``
-    are (§B-2) — a reserved host claims nothing new here either.
-    ``reclaim_stale_running=True``: a worker restart mid-run means the
-    compute genuinely died (it ran inside THIS process), the same
-    "worker death = compute death" assumption ``claude_inproc`` runs
-    under — the epoch/expiry arms + ``poison_guard`` crash-loop cap apply
-    uniformly (§H).
-    ``check_job_type_requires=True``: the check-only per-host capability
-    gate (gr537770) — a job_type's declared host capabilities
-    (``paper_pull``'s upload leg needs ``upload_staging``) hold the row
-    queued on a host that doesn't advertise them, for one that does.
-    ``exclude_job_types`` is the additional per-PROCESS filter (gr623024,
-    :func:`process_unclaimable_job_types`): a sibling process's checkout
-    makes the host advertise ``repo_checkout`` for every process on it.
-    """
+    """Claim and execute bounded jobs with the host's available resources."""
+    run_state.settle_abandoned_cancels(store, _EXECUTOR_NAME)
     node = os.environ.get("PRECIS_NODE")
     release_only = os.environ.get("PRECIS_JOB_INPROC_RELEASE_ONLY") == "1"
     poisoned = 0
@@ -259,14 +168,6 @@ def run_job_inproc_pass(store: Store, *, limit: int = 1) -> dict[str, int]:
             # happened inside claim_executor_jobs (§H piece 3); this just
             # applies the cap's consequence, same as every other
             # reclaim_stale_running executor.
-            if not jobapi.on_run() and _poison_guard(store, conn, ref_id, meta):
-                poisoned += 1
-                continue
-            if not jobapi.on_run():
-                jobrow_lease.stamp_lease(
-                    conn, lease_seconds=_lease_seconds(), job_id=ref_id
-                )
-                _set_status(store, ref_id, _RUNNING, conn=conn)
             to_run.append((ref_id, title, meta))
         conn.commit()
 
@@ -276,33 +177,52 @@ def run_job_inproc_pass(store: Store, *, limit: int = 1) -> dict[str, int]:
         # Built once here (not re-derived downstream) — the single
         # (store, ref_id, title, meta) cluster this job needs, threaded
         # onward as one object rather than four positional args.
-        ctx = _build_dispatch_context(store, ref_id, title, meta)
+        ctx = _build_dispatch_context(
+            store, ref_id, title, meta, lease_seconds=_lease_seconds()
+        )
         try:
-            _run_one(ctx)
-            ok += 1
+            outcome = _run_one(ctx)
+            if outcome == "failed":
+                failed += 1
+            else:
+                ok += 1
         except Exception as exc:  # pragma: no cover — defensive
             failed += 1
             log.warning("job_inproc: job %d raised: %s", ref_id, exc, exc_info=True)
-            try:
-                with store.pool.connection() as conn:
-                    _append_chunk(
-                        store,
-                        ref_id,
-                        _JOB_EVENT_KIND,
-                        f"runner: uncaught exception: {exc!r}",
-                        conn=conn,
-                    )
-                    _set_meta(
-                        conn,
-                        ref_id,
-                        failure_class="infra",
-                    )
-                    run_state.finish(store, ref_id, _FAILED, error=repr(exc), conn=conn)
-                    conn.commit()
-            except Exception:  # pragma: no cover
-                log.warning("job_inproc: failed to record failure", exc_info=True)
+            if not _settle_uncaught(store, ref_id, meta, exc):
+                continue
         _fire_on_failed(store, ctx, meta)
     return {"claimed": len(rows), "ok": ok, "failed": failed}
+
+
+def _settle_uncaught(
+    store: Store, ref_id: int, meta: dict[str, Any], exc: Exception
+) -> bool:
+    """Record a dispatch crash as INFRA. Return False to skip ``on_failed``."""
+    try:
+        # The native finish must be a savepoint. Keep the failure
+        # event and classification atomic with the terminal refund.
+        with store.tx() as conn:
+            if not run_state.finish(
+                store,
+                ref_id,
+                _FAILED,
+                error=repr(exc),
+                grant=claim_holds.captured(meta),
+                conn=conn,
+            ):
+                return False
+            _append_chunk(
+                store,
+                ref_id,
+                _JOB_EVENT_KIND,
+                f"runner: uncaught exception: {exc!r}",
+                conn=conn,
+            )
+            _set_meta(conn, ref_id, failure_class="infra")
+    except Exception:  # pragma: no cover
+        log.warning("job_inproc: failed to record failure", exc_info=True)
+    return True
 
 
 def _fire_on_failed(store: Store, ctx: DispatchContext, meta: dict[str, Any]) -> None:
@@ -322,7 +242,17 @@ def _fire_on_failed(store: Store, ctx: DispatchContext, meta: dict[str, Any]) ->
         return
     try:
         with store.pool.connection() as conn:
-            if _current_status(conn, ctx.ref_id) != _FAILED:
+            grant = claim_holds.captured(meta)
+            if grant is not None:
+                run = jobapi.get(conn, ctx.ref_id)
+                if (
+                    run is None
+                    or run.state != _FAILED
+                    or run.claimed_by != grant.holder
+                    or run.claim_generation != grant.generation
+                ):
+                    return
+            elif _current_status(conn, ctx.ref_id) != _FAILED:
                 return
         spec.on_failed(ctx)
     except Exception:  # pragma: no cover — the hook must not kill the pass
@@ -355,7 +285,7 @@ def _log_done(
     )
 
 
-def _run_one(ctx: DispatchContext) -> None:
+def _run_one(ctx: DispatchContext) -> str:
     """Dispatch one claimed job — plugin ``dispatch`` only. job_inproc has
     no in-tree built-in switch (unlike ``claude_inproc``'s fix_gripe/
     plan_tick) and no legacy blocking-``dispatch``-vs-submit/poll split
@@ -368,6 +298,10 @@ def _run_one(ctx: DispatchContext) -> None:
     ``meta`` local names, so a mid-dispatch mutation (``renew_own_lease``
     stamping :data:`_LEASE_LOST_META_KEY`) is visible here regardless of
     which name reads it back."""
+    begin = run_state.begin(ctx.store, ctx.ref_id, claim_holds.captured(ctx.meta))
+    if begin != "run":
+        ctx.meta[_LEASE_LOST_META_KEY] = begin == "lost"
+        return "ok" if begin == "cancelled" else "failed"
     started = time.monotonic()
     # gr595536: bind this pass thread to the job so the footprint segment
     # baselines here and children this dispatch reaps attribute to it.
@@ -377,6 +311,7 @@ def _run_one(ctx: DispatchContext) -> None:
     finally:
         job_footprint.unbind()
     _log_done(ctx.meta.get("job_type"), ctx.ref_id, outcome, started, result)
+    return outcome
 
 
 def _dispatch_one(ctx: DispatchContext) -> tuple[str, Any]:
@@ -390,6 +325,7 @@ def _dispatch_one(ctx: DispatchContext) -> tuple[str, Any]:
             "missing meta.job_type",
             gripe_rollback=None,
             failure_class="infra",
+            grant=claim_holds.captured(meta),
         )
         return "failed", None
     spec = get_job_type(str(job_type_name))
@@ -400,6 +336,7 @@ def _dispatch_one(ctx: DispatchContext) -> tuple[str, Any]:
             f"unknown job_type {job_type_name!r}; known: {known_job_types()}",
             gripe_rollback=None,
             failure_class="infra",
+            grant=claim_holds.captured(meta),
         )
         return "failed", None
     if spec.dispatch is None:
@@ -410,6 +347,7 @@ def _dispatch_one(ctx: DispatchContext) -> tuple[str, Any]:
             "plugin dispatchers only",
             gripe_rollback=None,
             failure_class="infra",
+            grant=claim_holds.captured(meta),
         )
         return "failed", None
 
@@ -443,6 +381,8 @@ def _dispatch_one(ctx: DispatchContext) -> tuple[str, Any]:
     _finalize_plugin_dispatch(store, ref_id, ctx=ctx)
     with store.pool.connection() as conn:
         status = _current_status(conn, ref_id)
+    if status in {_RUNNING, None}:
+        return "failed", result
     return ("failed" if status == _FAILED else "ok"), result
 
 

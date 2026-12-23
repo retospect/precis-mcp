@@ -112,7 +112,6 @@ REFUSED = (
     "page",
     "status",
     "link",
-    "sort",
     "group_by",
     "agg",
     "closed_since",

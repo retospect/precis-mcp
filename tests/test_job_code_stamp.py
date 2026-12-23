@@ -1,23 +1,22 @@
-"""A job row says which build ran it (gr346951).
-
-``refs.meta`` on a claimed job carried lease_host/lease_process/
-lease_boot_id but no code version, so a session whose MCP container runs
-newer code than the cluster could not tell from the job that a re-run
-measured stale code. Every claim now stamps ``lease_code``
-(``<version>@<sha_short>``, the same collector precis-status uses), the
-job view renders it as ``ran_on:``, and the pcb enqueue reply says the
-job runs on the cluster's code, not the session's.
-"""
+"""Report the last execution host and build on an unrestricted job card."""
 
 from __future__ import annotations
 
 import re
+from dataclasses import asdict
+from datetime import timedelta
 
+import pytest
+
+from precis import jobrun
+from precis.content import gate
 from precis.dispatch import Hub
 from precis.handlers.job import JobHandler
 from precis.handlers.skill import code_stamp
-from precis.store import Store
-from precis.store.types import Tag
+from tests import test_unified_worker_admission as cases
+
+job_store_connection = cases.job_store_connection
+node = cases.node
 
 
 def test_code_stamp_is_version_at_sha_and_cached() -> None:
@@ -26,33 +25,29 @@ def test_code_stamp_is_version_at_sha_and_cached() -> None:
     assert code_stamp() is stamp
 
 
-def test_job_view_renders_ran_on_from_lease_meta(store: Store) -> None:
-    hub = Hub(store=store, embedder=None)
-    job = store.insert_ref(
-        kind="job",
-        slug=None,
-        title="placed",
-        meta={
-            "job_type": "pcb_place",
-            "executor": "job_inproc",
-            "lease_host": "maple",
-            "lease_code": "8.33.0@8e0099fc",
-        },
-    )
-    store.add_tag(job.id, Tag.closed("STATUS", "succeeded"), set_by="agent")
-    body = JobHandler(hub=hub).get(id=job.id).body
-    assert "ran_on: maple (code 8.33.0@8e0099fc)" in body
+@pytest.mark.db
+def test_job_view_renders_ran_on_from_lease_meta(node, hub: Hub) -> None:
+    conn, holder = node
+    number = cases._queue(conn, "coding", asdict(cases.CODE))
+    job = JobHandler(hub=hub)
+    conn.commit()
+    assert "ran_on:" not in job.get(id=number).body
+    grant = cases._one(conn, "coding", number)
+    cases._end(conn, number, grant)
+    conn.commit()
+    body = job.get(id=number).body
+    assert f"ran_on: {holder.host} (code {code_stamp()})" in body
+    with gate.credential(lambda kind, id: True):
+        narrow = job.get(id=number).body
+    assert "succeeded" in narrow
+    assert "ran_on:" not in narrow and code_stamp() not in narrow
 
 
-def test_job_view_flags_an_unstamped_pre_fix_row(store: Store) -> None:
-    """Rows claimed before this shipped have a host but no code — say so
-    rather than hide the line."""
-    hub = Hub(store=store, embedder=None)
-    job = store.insert_ref(
-        kind="job",
-        slug=None,
-        title="old",
-        meta={"job_type": "pcb_place", "lease_host": "maple"},
-    )
-    body = JobHandler(hub=hub).get(id=job.id).body
-    assert "ran_on: maple (code unstamped)" in body
+@pytest.mark.db
+def test_job_view_flags_an_unstamped_pre_fix_row(node, hub: Hub) -> None:
+    conn, holder = node
+    number = cases._queue(conn, "coding", asdict(cases.CODE))
+    assert jobrun.take(conn, number, holder, timedelta(minutes=5), code=None)
+    conn.commit()
+    body = JobHandler(hub=hub).get(id=number).body
+    assert f"ran_on: {holder.host} (code unstamped)" in body

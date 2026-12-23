@@ -189,6 +189,39 @@ precis-mcp-http-ensure.sh --recreate-proxy  # replace the proxy: a port gap, nam
   stop-to-bind of the proxy container (measured 0.3 s on the rig; colima's port
   forwarder can add seconds). The client gives up only after about 31 s.
 
+## Private prompt jobs
+
+A session that uses the prompt queue can opt in by placing a file called
+`cluster-jobs` in the same private state directory as `main-checkout`.
+Write exactly three newline-terminated lines and publish by atomic rename.
+
+1. Give the absolute path to a clean, detached worktree linked to the
+   canonical checkout. Keep this tree available for both colours.
+2. Give the full 40-character commit ID of that worktree.
+3. Give the local Docker image ID, including the `sha256:` prefix.
+
+The profile contains no credentials. Provision `secrets/PRECIS_DATABASE_URL`
+and `secrets/PRECIS_MCP_TOKEN` in the state directory before activation.
+Ensure keeps the mounted files intact. After rotating either file, run
+ensure again. Check the DB host mapping as for the ordinary service.
+
+Run the installed script with `--check-jobs` to validate the pins without
+changing the service, then run ordinary ensure. It enables the job kind
+with submissions restricted to `llm_task`, retains the memory, gripe and
+todo core kinds, and disables automatic migration. Before moving traffic,
+the candidate must answer the authentication probe, load the prompt
+handler and read the worker registry. A model outage does not block a
+session restart. The session can still show which workers are unavailable.
+
+The first ensure records `cluster-jobs.required`. Missing or invalid pins
+stop subsequent deploys. The served tree never follows `origin/prod`.
+`scripts/mcp-image-refresh` checks the same pins on a dry run and runs
+ensure on a normal refresh. A forced generic image build is refused.
+For an upgrade or rollback, publish the matching worktree, commit and
+image ID together, validate and run ensure. Keep the previous pair for
+rollback. Only remove both state files to return deliberately to the
+ordinary service and its default secret synchronization.
+
 ## Worktree servers (`scripts/wt-mcp`, dev-loop-scratch D1)
 
 A git worktree can run its own copy of this layout — `precis-wt-<tree>-proxy`

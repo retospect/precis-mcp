@@ -29,10 +29,10 @@ as a positive conclusion; never invent a source to fill a gap.
 
 | Goal | Skill |
 |---|---|
-| Trace an empirical claim | [[precis-cite-paper-help]] |
-| Check support and source identity | [[precis-check-source-help]] |
+| Trace an empirical claim | LEGACY guide `precis-cite-paper-help` |
+| Check support and source identity | LEGACY guide `precis-check-source-help` |
 | Reason over evidence | [[precis-argument-help]] |
-| Inspect a sourced number | [[precis-measure-help]] |
+| Inspect a sourced number | LEGACY guide `precis-measure-help` |
 
 ## See also
 

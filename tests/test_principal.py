@@ -1,16 +1,4 @@
-"""Write principal: ContextVar mechanics and where the stamp lands (td575705 G1).
-
-:mod:`precis.principal` is the server-set write identity — never
-caller-supplied. The unit legs cover the ContextVar (``worker:<source>``
-fallback, ``bind`` nesting/reset, ``worker_comment_meta`` explicitness),
-the ``for_slice``/``_parse_slice`` round-trip and the ``mcp.slice_scope``
-mode resolver. The dispatch legs write under a bound ``slice:…``
-principal (observe mode lets every write land) and assert it reaches
-every artifact: comment ``meta.principal``, ``ref_tags.principal``,
-``meta.filed_by.principal`` and ``revisions.writer.principal`` —
-create/edit/delete on a ref, and the link-removal revision (link INSERTs
-log no revision row; the principal shows on the edge's delete/update).
-"""
+"""Request principals, server-owned write attribution and Content history."""
 
 from __future__ import annotations
 
@@ -18,13 +6,18 @@ import logging
 from collections.abc import Iterator
 from typing import Any
 
+import psycopg
 import pytest
+from mcp_dispatch_pg import Content
 
 from precis import agentlog, principal, settings
+from precis.config import PrecisConfig
+from precis.content.kinds.todo import TodoHandler
 from precis.runtime import PrecisRuntime
 from precis.store import Store
+from precis.store.revision_context import revision_context
+from precis.testing.content import ACTOR, boot_copied, register_kind_types
 from precis.utils.inproc_context import TickContext, tick_context
-from tests.conftest import id_of
 
 
 @pytest.fixture(autouse=True)
@@ -33,34 +26,6 @@ def _clean() -> Iterator[None]:
     with tick_context(TickContext()):
         yield
     settings._warned.clear()
-
-
-def _mk_todo(runtime: PrecisRuntime, text: str, **kw: Any) -> int:
-    body, error = runtime.dispatch_with_status(
-        "put", {"kind": "todo", "text": text, **kw}
-    )
-    assert not error, body
-    return id_of(body)
-
-
-def _comment_meta(store: Store, todo_id: int) -> dict[str, Any]:
-    with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT meta FROM chunks WHERE ref_id = %s "
-            "AND chunk_kind = 'todo_comment' "
-            "ORDER BY chunk_id DESC LIMIT 1",
-            (todo_id,),
-        ).fetchone()
-    assert row is not None
-    return dict(row[0])
-
-
-def _newest_writer(store: Store, target_kind: str, target_id: int) -> dict[str, Any]:
-    revs = store.revisions_for(target_kind, target_id)
-    assert revs
-    writer = revs[-1].writer
-    assert writer is not None, f"no writer on {target_kind} {target_id}"
-    return dict(writer)
 
 
 # ── the ContextVar ──────────────────────────────────────────────────
@@ -157,119 +122,92 @@ def test_slice_scope_mode_default_set_and_bogus(
         settings.clear_setting("mcp.slice_scope", store=store)
 
 
-# ── where the stamp lands (observe mode: every write applies) ────────
+@pytest.fixture
+def served_tree(
+    store: Store, content_db: psycopg.Connection[Any], content: Content
+) -> Iterator[PrecisRuntime]:
+    register_kind_types(content_db, TodoHandler)
+    with (
+        boot_copied(store, content_db, enabled="memory,todo") as hub,
+        revision_context(actor=ACTOR),
+    ):
+        yield PrecisRuntime(config=PrecisConfig(), hub=hub)
 
 
-def test_principal_recorded_on_comment_tag_put_edit_delete_link(
-    runtime_with_store: PrecisRuntime, store: Store
+def test_legacy_slice_grant_cannot_append_to_a_copied_todo(
+    served_tree: PrecisRuntime, content: Content
 ) -> None:
-    rt = runtime_with_store
-    own = _mk_todo(rt, "the grant's todo")
-    a = _mk_todo(rt, "child a", parent_id=own)
-    b = _mk_todo(rt, "child b", parent_id=own)
-    bound = principal.for_slice(f"td{own}j9", "builder")
+    parent = content.put("todo", title="Root", text="Root")
+    grant = principal.for_slice(f"{parent.handle}j9", "builder")
+    with principal.bind(grant):
+        body, error = served_tree.dispatch_with_status(
+            "put", {"kind": "todo", "id": parent.handle, "text": "old grant"}
+        )
+    assert error and "[error:Denied] slice write grants" in body, body
+    assert content.find(types="todo_comment", under=parent.id) == []
+
+
+def test_native_writes_keep_request_author_and_bound_principal_separate(
+    served_tree: PrecisRuntime,
+    content: Content,
+) -> None:
+    parent = content.put("todo", title="Root", text="Root")
+    bound = "install"
+
+    def write(verb: str, kind: str, **kwargs: Any) -> str:
+        body, error = served_tree.dispatch_with_status(verb, {"kind": kind, **kwargs})
+        assert not error, body
+        assert principal.current() == bound
+        return body
+
     with principal.bind(bound):
-        # comment → chunks.meta.principal
-        body, error = rt.dispatch_with_status(
-            "put", {"kind": "todo", "id": own, "text": "progress note"}
-        )
-        assert not error, body
-        assert _comment_meta(store, own)["principal"] == bound
-        # tag → ref_tags.principal
-        body, error = rt.dispatch_with_status(
-            "tag", {"kind": "todo", "id": own, "add": ["slice-mark"]}
-        )
-        assert not error, body
-        with store.pool.connection() as conn:
-            rows = conn.execute(
-                "SELECT principal FROM ref_tags WHERE ref_id = %s", (own,)
-            ).fetchall()
-        assert bound in {r[0] for r in rows}
-        # put create → meta.filed_by.principal + revisions.writer.principal
-        # (memory is a covered kind — todo revisions only carry trust acts)
-        body, error = rt.dispatch_with_status(
-            "put", {"kind": "memory", "text": "made under the grant"}
-        )
-        assert not error, body
-        made = id_of(body)
-        ref = store.get_ref(kind="memory", id=made)
-        assert ref is not None
-        assert ref.meta["filed_by"]["principal"] == bound
-        assert _newest_writer(store, "ref", made)["principal"] == bound
-        # edit → the new revision's writer.principal
-        body, error = rt.dispatch_with_status(
-            "edit",
-            {"kind": "memory", "id": made, "mode": "append", "text": "more"},
-        )
-        assert not error, body
-        assert _newest_writer(store, "ref", made)["principal"] == bound
-        # link removal → the link row's 'deleted' revision writer.principal
-        body, error = rt.dispatch_with_status(
-            "link",
-            {
-                "kind": "todo",
-                "id": a,
-                "target": f"td{b}",
-                "mode": "add",
-                "rel": "blocked-by",
-            },
-        )
-        assert not error, body
-        with store.pool.connection() as conn:
-            link_row = conn.execute(
-                "SELECT link_id FROM links WHERE src_ref_id = %s "
-                "AND dst_ref_id = %s AND relation = 'blocked-by'",
-                (a, b),
-            ).fetchone()
-        assert link_row is not None
-        link_id = int(link_row[0])
-        body, error = rt.dispatch_with_status(
-            "link",
-            {
-                "kind": "todo",
-                "id": a,
-                "target": f"td{b}",
-                "mode": "remove",
-                "rel": "blocked-by",
-            },
-        )
-        assert not error, body
-        revs = store.revisions_for("link", link_id)
-        assert revs and revs[-1].event == "deleted"
-        assert _newest_writer(store, "link", link_id)["principal"] == bound
-        # delete → the ref's 'retired'/'deleted' revision writer.principal
-        body, error = rt.dispatch_with_status("delete", {"kind": "memory", "id": made})
-        assert not error, body
-        revs = store.revisions_for("ref", made)
-        assert revs[-1].event in ("retired", "deleted")
-        assert _newest_writer(store, "ref", made)["principal"] == bound
+        write("put", "todo", id=parent.handle, text="progress note")
+        comments = content.find(types="todo_comment", under=parent.id)
+        assert isinstance(comments, list) and len(comments) == 1
+        assert comments[0].text == "progress note" and comments[0].created_by == ACTOR
+        write("tag", "todo", id=parent.handle, add=["slice-mark"])
+        assert "slice-mark" in content.get(parent.id, mark=None)[0].tags
+        receipt = write("put", "memory", text="made under the grant")
+        handle = receipt.split()[1]
+        created = content.get(handle, mark=None)[0]
+        assert created.created_by == ACTOR
+        write("edit", "memory", id=handle, text="replacement")
+        assert content.get(handle, mark=None)[0].edited_by == ACTOR
+        edge = {"id": handle, "target": parent.handle, "rel": "cites"}
+        write("link", "memory", **edge)
+        assert content.links(created.id, types="cites")[0].dst == parent.id
+        write("link", "memory", remove=True, **edge)
+        assert content.links(created.id, types="cites") == []
+        write("delete", "memory", id=handle)
+        assert content.get(handle, mark=None, follow=False)[0].retired_at is not None
+        changes = content.history([created.id, parent.id, comments[0].id])
+        assert changes and {change.actor for change in changes} == {ACTOR}
+    assert principal.current() != bound
 
 
-def test_caller_meta_filed_by_is_refused(
-    runtime_with_store: PrecisRuntime,
+@pytest.mark.parametrize("claimed", ["filed_by", "principal", "writer"])
+def test_caller_cannot_supply_filing_metadata(
+    served_tree: PrecisRuntime, content: Content, claimed: str
 ) -> None:
-    """``meta.filed_by`` is server-owned filing provenance — a put naming
-    it is refused outright, same as a ``writer.principal`` claim."""
-    rt = runtime_with_store
-    body, error = rt.dispatch_with_status(
+    body, error = served_tree.dispatch_with_status(
         "put",
         {
             "kind": "todo",
-            "text": "forged origin",
-            "meta": {"filed_by": {"principal": "install", "actor": "reto"}},
+            "text": "untrusted origin",
+            claimed: {"principal": "install", "actor": "somebody"},
         },
     )
-    assert error
-    assert "filed_by" in body
+    assert error and claimed in body, body
+    assert content.find(types="todo") == []
 
 
-def test_unbound_write_is_a_worker(
-    runtime_with_store: PrecisRuntime, store: Store
+def test_unbound_write_uses_the_request_actor(
+    served_tree: PrecisRuntime, content: Content
 ) -> None:
-    body, error = runtime_with_store.dispatch_with_status(
+    assert principal.current().startswith("worker:")
+    body, error = served_tree.dispatch_with_status(
         "put", {"kind": "todo", "text": "no bound principal"}
     )
     assert not error, body
-    ref = store.get_ref(kind="todo", id=id_of(body))
-    assert ref is not None
-    assert ref.meta["filed_by"]["principal"].startswith("worker:")
+    record = content.get(body.split()[1], mark=None)[0]
+    assert record.created_by == ACTOR

@@ -39,7 +39,7 @@ def test_tool_table_covers_the_seven_verbs() -> None:
         ("dc9", "draft"),
         ("md3", "markdown"),
         ("mi3", "md"),
-        ("pw1", "pathway"),
+        ("pw1", None),  # The Pathway plugin supplies this code on LEGACY.
         (["pa1", "pc2"], "paper"),
         (("me1", "me2"), "memory"),
         (["pa1", "me2"], None),

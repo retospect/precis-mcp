@@ -15,6 +15,42 @@ def skill() -> SkillHandler:
     return SkillHandler(hub=Hub())
 
 
+@pytest.fixture
+def topic_examples(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hold title frequencies and sibling relationships fixed for ranking tests."""
+    _install_corpus(
+        monkeypatch,
+        {
+            "precis-toolpath-help": _md(
+                front="title: canonical call sequences", body="A toolpath"
+            ),
+            "precis-cite-paper-help": _md(
+                body="## How to cite a paper?\nAdd a citation."
+            ),
+            "precis-other-help": _md(body="A citation mentions how to cite a paper."),
+            "precis-taproot-help": _md(
+                front="title: Claim editing", body="Manage claims."
+            ),
+            "precis-taproot-hub-edit-help": _md(
+                front="title: Merge and repoint", body="Demote a claim."
+            ),
+            "precis-taproot-mint-help": _md(body="Make a claim."),
+            "precis-memory-help": _md(body="Write a record."),
+            "precis-anki-help": _md(front="title: Anki cloze", body="Add a card."),
+            "precis-cloze": _md(front="title: Anki cloze", body="Fill in the blanks."),
+            "precis-cad-help": _md(body="Draw solids."),
+            "precis-cad-units-help": _md(body="Units in mm."),
+            "precis-cad-model-help": _md(
+                body="Primitives shell hollow frame lattice pattern."
+            ),
+            "precis-job-help": _md(body="A failed job is marked child-failed-parked."),
+            "precis-job-check-help": _md(body="A failed job can be inspected."),
+            "precis-mermaid-help": _md(body="Draw the graph."),
+            "precis-mermaid": _md(body="Diagrams."),
+        },
+    )
+
+
 # ── tokenized matcher: word-overlap title boost (discoverability audit) ──
 #
 # Regression tests for the 2026-07 skill-search discoverability audit.
@@ -42,7 +78,7 @@ def _ranked_slugs(body: str) -> list[str]:
     ("query", "expected"),
     [
         ("add remove tags refs", {"precis-tags", "precis-tag-help"}),
-        ("typed links between refs", {"precis-link-help"}),
+        ("link two visible records", {"precis-link-help"}),
     ],
 )
 def test_tool_description_lookup_ranks_relevant_skill(
@@ -73,6 +109,7 @@ def _pinned_slugs(body: str) -> list[str]:
     return out
 
 
+@pytest.mark.usefixtures("topic_examples")
 def test_title_boost_matches_word_overlap_not_contiguous_phrase(
     skill: SkillHandler,
 ) -> None:
@@ -92,6 +129,7 @@ def test_title_boost_matches_word_overlap_not_contiguous_phrase(
     assert "precis-cite-paper-help" in top, top
 
 
+@pytest.mark.usefixtures("topic_examples")
 def test_title_boost_requires_identity_match_not_mere_mention(
     skill: SkillHandler,
 ) -> None:
@@ -142,29 +180,7 @@ def test_search_ranking_independent_of_corpus_order(
     assert "precis-memory-help" in forward[:3]
 
 
-# ── DF-aware rare-identity-token bypass (gr259665, narrowed gr575142) ──
-#
-# The 70%-coverage bar starves a long, multi-topic query even when one of
-# its words names a skill unambiguously (catalogue document frequency ==
-# 1) — a rare identity token bypasses the bar; a common one (DF > 1)
-# still needs it. Real-corpus note: the gripe's original repro query
-# ("taproot help merge repoint demote claim") was diagnosed against
-# ``precis-taproot-help`` as the expected top hit, but post the taproot
-# skill split (a08ba404) "merge"/"repoint" are ``precis-taproot-mint-
-# help``'s territory (DF(identity)['merge'] == 1, naming that skill, not
-# ``precis-taproot-help`` — none of ``precis-taproot-help``'s own matched
-# identity tokens {taproot, claim, help} have DF == 1: taproot names 3
-# sibling skills, help names 100+).
-#
-# gr575142 then demoted the bypass on long queries: a lone rare word in
-# a >``_RARE_PIN_MAX_QTOKENS``-token query no longer scores
-# ``_TITLE_MATCH_SCORE`` — the row still enters but ranks as plain word
-# overlap. For the repro query that means the family-root word "taproot"
-# pins ``precis-taproot-help`` to the top and
-# ``precis-taproot-hub-edit-help`` follows on its own word matches —
-# matching the *original* diagnosis after all.
-
-
+@pytest.mark.usefixtures("topic_examples")
 def test_title_boost_df1_token_bypasses_coverage_bar_for_taproot_family(
     skill: SkillHandler,
 ) -> None:
@@ -182,6 +198,7 @@ def test_title_boost_df1_token_bypasses_coverage_bar_for_taproot_family(
     assert "precis-taproot-hub-edit-help" in ranked[:5], ranked[:5]
 
 
+@pytest.mark.usefixtures("topic_examples")
 def test_title_boost_df1_bypass_demotes_below_strong_hit_on_long_query(
     skill: SkillHandler, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -224,6 +241,7 @@ def test_title_boost_df1_bypass_demotes_below_strong_hit_on_long_query(
     assert ranked[0] == "precis-taproot-hub-edit-help", ranked[:3]
 
 
+@pytest.mark.usefixtures("topic_examples")
 def test_title_boost_df1_token_pins_taproot_help_on_its_own_identity(
     skill: SkillHandler,
 ) -> None:
@@ -278,24 +296,11 @@ def test_title_boost_ubiquitous_token_alone_does_not_bypass_coverage_bar(
 # still pass because a different leg already forces the same outcome.
 
 
+@pytest.mark.usefixtures("topic_examples")
 def test_title_boost_df_exactly_one_bypasses_but_df_two_does_not(
     skill: SkillHandler,
 ) -> None:
-    """``rare_identity_hit`` must fire on catalogue identity-DF ==
-    *exactly* 1, not "not 1" or "exactly 2" — a mutant on either the
-    ``==`` or the ``1`` would make a DF==2 word bypass identically to a
-    genuine DF==1 word. "merge" is DF==1 (only
-    ``precis-taproot-hub-edit-help``'s title carries it); "anki" is
-    DF==2 (``precis-anki-help`` and ``precis-cloze`` both do). Both
-    queries pad the same way to well under the 70% coverage bar and
-    below the 2-word-match floor, so only the DF==1 bypass can explain
-    a difference in outcome.
-
-    The DF premises are asserted first: this test used to use "bounded"
-    (DF==1 on ``precis-search-help``) until ``soul-structure`` put the
-    word in its title and made it DF==2 — a catalogue edit, not a
-    search regression, so the premise check names that cause.
-    """
+    """Only the identity word that appears in one title bypasses the cutoff."""
     from precis.handlers import skill as skill_mod
 
     idents = {s: skill_mod._skill_title_tokens(s)[0] for s in skill_mod._list_skills()}
@@ -313,6 +318,7 @@ def test_title_boost_df_exactly_one_bypasses_but_df_two_does_not(
     assert _pinned_slugs(out.body) == [], out.body
 
 
+@pytest.mark.usefixtures("topic_examples")
 def test_title_boost_single_word_query_bypasses_bar_for_a_common_identity_word(
     skill: SkillHandler,
 ) -> None:
@@ -332,6 +338,7 @@ def test_title_boost_single_word_query_bypasses_bar_for_a_common_identity_word(
     }, out.body
 
 
+@pytest.mark.usefixtures("topic_examples")
 def test_title_boost_two_word_match_at_full_coverage_beats_one_word_match(
     skill: SkillHandler,
 ) -> None:
@@ -354,19 +361,6 @@ def test_title_boost_two_word_match_at_full_coverage_beats_one_word_match(
 
 
 # ── hyphenated compounds + family-root pin (skill-search audit 2026-10) ──
-#
-# The third skill-search review found two under-ranking shapes: a
-# hyphenated compound tokenised into generic parts ("child-failed-parked"
-# → child/failed/parked, so the skill literally documenting the term lost
-# to skills mentioning the parts), and a family-root word ("cad") shared
-# by sibling slugs so the DF==1 relief couldn't fire and the root skill
-# sank below a pile of section-word matches. The matcher now indexes the
-# unsplit compound alongside its parts (weighted above them in the
-# lexical leg and the title boost) and pins ``precis-<word>-help`` /
-# ``precis-<word>`` when a query token is a ≥2-member slug family's root
-# word.
-
-
 def test_content_tokens_emit_compound_and_parts() -> None:
     """A hyphenated run yields the unsplit compound AND its parts (each
     part under the usual ≥3-char/stopword rules)."""
@@ -381,6 +375,7 @@ def test_content_tokens_emit_compound_and_parts() -> None:
     assert "pass-dead" in tokens and {"pass", "dead"} <= tokens
 
 
+@pytest.mark.usefixtures("topic_examples")
 def test_family_root_slugs_only_pins_canonical_roots() -> None:
     """``_family_root_slugs`` requires ≥2 members and a canonical root
     slug — a group without ``precis-<word>-help``/``precis-<word>``
@@ -415,6 +410,7 @@ def test_family_root_slugs_only_pins_canonical_roots() -> None:
     assert "patent" not in roots  # only precis-* slugs form families
 
 
+@pytest.mark.usefixtures("topic_examples")
 def test_search_hyphenated_compound_finds_owning_skill(
     skill: SkillHandler,
 ) -> None:
@@ -425,6 +421,7 @@ def test_search_hyphenated_compound_finds_owning_skill(
     assert "precis-job-help" in ranked[:2], ranked[:5]
 
 
+@pytest.mark.usefixtures("topic_examples")
 def test_search_family_root_word_pins_root_skill(skill: SkillHandler) -> None:
     """Audit acceptance: ``cad`` heads the precis-cad-* family, so the
     root skill pins top-2 even though the word is shared by sibling
@@ -437,6 +434,7 @@ def test_search_family_root_word_pins_root_skill(skill: SkillHandler) -> None:
     assert "precis-cad-help" in ranked[:2], ranked[:5]
 
 
+@pytest.mark.usefixtures("topic_examples")
 def test_family_root_pin_is_the_root_only_never_siblings(
     skill: SkillHandler,
 ) -> None:

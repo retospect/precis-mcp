@@ -30,7 +30,7 @@ and continue bounded work when possible.
 | Goal | Skill |
 |---|---|
 | Inspect served build and health | [[precis-status-help]] |
-| Inspect fleet state | [[precis-fleet-help]] |
+| Inspect fleet state | LEGACY guide `precis-fleet-help` |
 | Inspect execution or failure | [[precis-job-help]] |
 
 ## See also

@@ -45,7 +45,6 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _common import open_store
-
 from precis.extract.alchem import (
     ALCHEM_TRIG_URL,
     AlchemPaper,

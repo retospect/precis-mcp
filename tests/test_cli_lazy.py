@@ -29,36 +29,20 @@ def _subparsers(parser: argparse.ArgumentParser) -> Any:
     return next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
 
 
-def _real_helps(cmds: tuple[Command, ...], jobs: bool) -> dict[str, str | None]:
+def _real_helps(cmds: tuple[Command, ...]) -> dict[str, str | None]:
     full = _subparsers(_build_parser(None))
-    if jobs:
-        full = _subparsers(full.choices["jobs"])
     helps = {a.dest: a.help for a in full._choices_actions}
     # A SUPPRESSed command has no choices_action; it is still registered.
     return {c.name: helps.get(c.name, argparse.SUPPRESS) for c in cmds}
 
 
-@pytest.mark.parametrize(
-    ("cmds", "jobs"),
-    [(registry.COMMANDS, False), (registry.JOB_COMMANDS, True)],
-    ids=["top-level", "jobs"],
-)
-def test_registry_help_matches_owning_module(
-    cmds: tuple[Command, ...], jobs: bool
-) -> None:
-    """Each registry row's help equals the ``help=`` its module registers."""
-    real = _real_helps(cmds, jobs)
-    assert {c.name: c.help for c in cmds} == real
+def test_registry_help_matches_owning_module() -> None:
+    """Compare every registry row to the actual arguments registered by its module."""
+    assert {c.name: c.help for c in registry.COMMANDS} == _real_helps(registry.COMMANDS)
 
 
 def test_top_level_help_identical_to_eager_tree() -> None:
     assert _build_parser(()).format_help() == _build_parser(None).format_help()
-
-
-def test_jobs_help_identical_to_eager_tree() -> None:
-    lazy = _subparsers(_build_parser(("jobs",))).choices["jobs"]
-    eager = _subparsers(_build_parser(None)).choices["jobs"]
-    assert lazy.format_help() == eager.format_help()
 
 
 _ALWAYS = {"precis.cli.main", "precis.cli.registry", "precis.cli._common"}
@@ -69,9 +53,7 @@ _ALWAYS = {"precis.cli.main", "precis.cli.registry", "precis.cli._common"}
     [
         (["--help"], None),
         (["serve", "--help"], None),
-        (["jobs", "--help"], None),
-        (["taproot", "--help"], "precis.cli.taproot"),
-        (["jobs", "kill", "--help"], "precis.cli.jobs_admin"),
+        *(([cmd.name, "--help"], cmd.module) for cmd in registry.COMMANDS),
     ],
 )
 def test_help_imports_only_the_owning_module(
@@ -101,6 +83,12 @@ def test_help_imports_only_the_owning_module(
     )
     loaded = set(run.stderr.strip().splitlines()[-1].split(","))
     expected = _ALWAYS | ({owner} if owner else set())
+    if owner == "precis.cli.worker":
+        expected.add("precis.cli._worker_passes")
+    assert run.returncode == 0 and "usage:" in run.stdout
+    assert (loaded & {c.module for c in registry.COMMANDS}) == (
+        {owner} if owner else set()
+    )
     assert loaded <= expected, sorted(loaded - expected)
 
 
@@ -238,7 +226,7 @@ def test_every_cli_parser_module_has_a_registry_row() -> None:
     edit to ``main.py`` was needed and showed up in review); the registry
     does not, so this pins it."""
     cli_dir = Path(registry.__file__).parent
-    rows = {c.module for c in (*registry.COMMANDS, *registry.JOB_COMMANDS)}
+    rows = {c.module for c in registry.COMMANDS}
     missing = []
     for path in sorted(cli_dir.glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))

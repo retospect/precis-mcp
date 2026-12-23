@@ -40,6 +40,7 @@ EXPECTED_PERSISTENT_KINDS = frozenset(
         "md",
         "orcid",
         "memory",
+        "seal",
         "oracle",
         "finding",
         "citation",
@@ -305,106 +306,24 @@ def test_plugin_codes_do_not_change_builtin_totality(
     assert set(hr.KIND_CODES) == EXPECTED_PERSISTENT_KINDS
 
 
-# --- precis_pathway's `pathway` handle code (precis.handle_codes entry
-# point, pyproject.toml) — simulated discovery so this doesn't depend on the
-# installed dist-info having picked up the pyproject.toml entry (and doesn't
-# pull in `autocatpath`; ``precis_pathway.handles`` is a plain dict module).
-
-
-def _fake_eps_from_module(monkeypatch: pytest.MonkeyPatch, mod: object) -> None:
-    import types
-
-    ep = types.SimpleNamespace(name="precis_pathway", load=lambda: mod)
-    monkeypatch.setattr(hr, "entry_points", lambda group: [ep])
-    monkeypatch.setattr(hr, "_plugins_loaded", False)
-    monkeypatch.setattr(hr, "_plugin_kind_codes", {})
-    monkeypatch.setattr(hr, "_plugin_chunk_codes", {})
-
-
-def test_pathway_handle_code_registers_formats_and_parses(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("kind", "code"),
+    [("pathway", "pw"), ("estimate", "es"), ("route", "rt"), ("protein", "pi")],
+)
+def test_optional_record_codes_require_their_provider(
+    monkeypatch: pytest.MonkeyPatch, kind: str, code: str
 ) -> None:
-    from precis_pathway import handles as pathway_handles
-
-    _fake_eps_from_module(monkeypatch, pathway_handles)
-
-    assert hr.code_for_kind("pathway") == "pw"
-    assert hr.format_handle("pathway", 12) == "pw12"
-    assert hr.parse("pw12") == ("pathway", False, 12)
-    assert hr.is_well_formed("pw12")
-    assert hr.kind_for_code("pw") == ("pathway", False)
-    # `pathway` is a plugin kind, not core — the built-in totality SSOT is
-    # unaffected by registering it.
-    assert "pathway" not in hr.KIND_CODES
-    assert set(hr.KIND_CODES) == EXPECTED_PERSISTENT_KINDS
-
-
-# --- precis_estimate's `estimate` handle code — same shape as pathway's,
-# above. `precis_estimate.handles` is a plain dict module (no mendeleev/
-# pymatgen/tblite import), so this doesn't need the `[estimate]` extra.
-
-
-def test_estimate_handle_code_registers_formats_and_parses(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from precis_estimate import handles as estimate_handles
-
-    _fake_eps_from_module(monkeypatch, estimate_handles)
-
-    assert hr.code_for_kind("estimate") == "es"
-    assert hr.format_handle("estimate", 12) == "es12"
-    assert hr.parse("es12") == ("estimate", False, 12)
-    assert hr.is_well_formed("es12")
-    assert hr.kind_for_code("es") == ("estimate", False)
-    # `estimate` is a plugin kind, not core — the built-in totality SSOT is
-    # unaffected by registering it.
-    assert "estimate" not in hr.KIND_CODES
-    assert set(hr.KIND_CODES) == EXPECTED_PERSISTENT_KINDS
-
-
-# --- precis_chem's `route` handle code (gr329871) — same shape as
-# pathway's/estimate's, above. `precis_chem.handles` is a plain dict module
-# (no rdkit/aizynth import), so this doesn't need the `[chem]` extra.
-
-
-def test_route_handle_code_registers_formats_and_parses(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from precis_chem import handles as chem_handles
-
-    _fake_eps_from_module(monkeypatch, chem_handles)
-
-    assert hr.code_for_kind("route") == "rt"
-    assert hr.format_handle("route", 12) == "rt12"
-    assert hr.parse("rt12") == ("route", False, 12)
-    assert hr.is_well_formed("rt12")
-    assert hr.kind_for_code("rt") == ("route", False)
-    # `route` is a plugin kind, not core — the built-in totality SSOT is
-    # unaffected by registering it.
-    assert "route" not in hr.KIND_CODES
-    assert set(hr.KIND_CODES) == EXPECTED_PERSISTENT_KINDS
-
-
-# --- precis_bio's `protein` handle code (gr329871) — same shape as
-# pathway's/estimate's, above. `precis_bio.handles` is a plain dict module
-# (no alphafold/torch import), so this doesn't need the `[bio]` extra.
-
-
-def test_protein_handle_code_registers_formats_and_parses(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from precis_bio import handles as bio_handles
-
-    _fake_eps_from_module(monkeypatch, bio_handles)
-
-    assert hr.code_for_kind("protein") == "pi"
-    assert hr.format_handle("protein", 12) == "pi12"
-    assert hr.parse("pi12") == ("protein", False, 12)
-    assert hr.is_well_formed("pi12")
-    assert hr.kind_for_code("pi") == ("protein", False)
-    # `protein` is a plugin kind, not core — the built-in totality SSOT is
-    # unaffected by registering it.
-    assert "protein" not in hr.KIND_CODES
+    _fake_eps(monkeypatch)
+    with pytest.raises(KeyError):
+        hr.kind_for_code(code)
+    _fake_eps(monkeypatch, records={kind: code})
+    handle = f"{code}12"
+    assert hr.code_for_kind(kind) == code
+    assert hr.format_handle(kind, 12) == handle
+    assert hr.parse(handle) == (kind, False, 12)
+    assert hr.is_well_formed(handle)
+    assert hr.kind_for_code(code) == (kind, False)
+    assert kind not in hr.KIND_CODES
     assert set(hr.KIND_CODES) == EXPECTED_PERSISTENT_KINDS
 
 

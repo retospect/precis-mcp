@@ -20,7 +20,9 @@ from typing import Any
 from precis.mcpd.calls import render
 
 GET = (
-    "Read: look something up, list, ask for help. Changes nothing. One JSON"
+    'Read one handle or mix kinds in order with {"id":["me1","td2"]}.'
+    ' The default includes one hop of unique neighbors. Use view="full" for focus text only.'
+    " One JSON"
     ' object: "path" is "<kind>/get", e.g. {"path": "memory/get", "id": "me1"};'
     " every other key is an argument. A path ending in ? is help and runs"
     ' nothing: "?" lists the kinds, "<kind>/?" the calls of a kind,'
@@ -30,9 +32,9 @@ GET = (
 
 SEARCH = (
     "Search one kind or several. Changes nothing. `q` is what to look for, in"
-    ' plain words; `t` is the kind ("memory"), several ("paper,patent") or left'
+    ' plain words; `t` is the kind ("memory"), several ("memory,todo") or left'
     " out for every kind; other keys narrow the search, e.g."
-    ' {"q": "tag a draft", "t": "skill"}; a core kind caps the hits with `limit`.'
+    ' {"q": "tag a memory", "t": "skill"}; a core kind caps the hits with `limit`.'
     ' {"path": "<kind>/search?"} shows the arguments of one kind\'s search,'
     ' {"path": "search?"} lists the kinds and the `mode` values each takes.'
     ' Several searches: {"calls": [{...}, {...}]}.'
@@ -50,7 +52,7 @@ CREATE = (
 
 DESTROY = (
     'Delete a ref or a region of one. "path" is "<kind>/delete", e.g.'
-    ' {"path": "gripe/delete", "id": "gr5"}. Some deletes cannot be undone: do'
+    ' {"path": "todo/delete", "id": "td5"}. Some deletes cannot be undone: do'
     ' it only when the person asked for it. Help: "<kind>/delete?" shows the'
     ' arguments and runs nothing. Several calls at once: {"calls": [{...},'
     " {...}]}."
@@ -64,7 +66,7 @@ _VOICE = render("get", "skill/get", id="precis-voice-chat-help")
 VOICE_GUIDANCE = f"Talking by voice? {_VOICE}."
 
 _HEAD = (
-    "precis: your notes, papers, tasks and more, as kinds. Four tools: get,"
+    "precis serves memory, tasks and jobs. The four tools are get,"
     " search, create, destroy. A call is one JSON object: "
     '"path" is "<kind>/<action>", every other key is an argument, e.g. '
     + render("get", "memory/get", id="me1")
@@ -74,8 +76,9 @@ _HEAD = (
 #: values per kind from the served declarations; a static text cannot know them
 _SEARCH_MODES = render("search", "search?")
 _MODES = f"Search `mode` values per kind: {_SEARCH_MODES}.\n"
-_ARITHMETIC = "Arithmetic: " + render("get", "calc/eval", q="2+3*4") + ".\n"
-_GRIPE = render("create", "gripe/put", text="<command + expected + actual>")
+_GRIPE = render(
+    "create", "todo/put", tags=["gripe"], text="<command + expected + actual>"
+)
 
 
 def skill_reason(verdicts: Mapping[str, Any] | None) -> str | None:
@@ -101,7 +104,6 @@ def instructions(verdicts: Mapping[str, Any] | None = None) -> str:
         return (
             _HEAD
             + _MODES
-            + _ARITHMETIC
             + "Gripe: "
             + _GRIPE
             + ", the moment a call misbehaves, no asking first. "
@@ -113,7 +115,6 @@ def instructions(verdicts: Mapping[str, Any] | None = None) -> str:
         + render("search", None, q="<your goal in your own words>", t="skill")
         + " finds the how-to guide.\n"
         + _MODES
-        + _ARITHMETIC
         + "Overview: "
         + render("get", "skill/get", id="precis-overview")
         + ". "
@@ -121,7 +122,9 @@ def instructions(verdicts: Mapping[str, Any] | None = None) -> str:
         + _GRIPE
         + ", the moment a call or a skill misbehaves, no asking first. "
         "Conduct: " + render("get", "skill/get", id="soul") + ". "
-        "Build/sha/DB: " + render("get", "skill/get", id="precis-status-help") + ".\n"
+        "Current build and database health "
+        + render("get", "skill/get", id="precis-status")
+        + ".\n"
         f"{VOICE_GUIDANCE}"
     )
 

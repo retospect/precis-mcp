@@ -1,27 +1,4 @@
-"""Artifact-level companion to test_wheel_packages_cover_src.py (gr451360).
-
-That test catches a *declared* packaging mismatch (a package under src/
-missing from `[tool.hatch.build.targets.wheel] packages`) by reading
-pyproject.toml — cheap and deterministic, but it can only be wrong about the
-declaration, never about what actually happens when the wheel is built and
-installed. This test runs ``scripts/wheel-smoke``, which builds the real
-wheel, installs it into a scratch venv, and imports ``precis_web.app`` (plus
-``precis_se`` and ``precis.dispatch``) from a cwd with no repo ``src/`` on
-``sys.path`` — the exact condition a worktree test run can never reproduce,
-and the one that let the 2026-09-26 outage (missing ``src/precis_surface``)
-through every test while it was still on main.
-
-On Linux, the installed wheel also runs a Pint conversion through the
-calculator precis serves (precis-static's ``calc``, run in-process)
-(gr840692); the script prints a marker for that branch and this test
-asserts it, so a Linux pass proves the conversion actually executed
-rather than passing with the branch silently skipped (gr841534).
-
-Slow (a real ``uv build`` + a real ``uv pip install`` against PyPI — 10s+),
-so it is excluded from ``--fast``/``--impacted`` and from the default ship
-gate; it runs pre-deploy (scripts/deploy) and whenever the full local suite
-runs slow tests.
-"""
+"""Verify the installed Memory, intake and worker surfaces in a fresh venv."""
 
 from __future__ import annotations
 
@@ -94,5 +71,4 @@ def test_wheel_smoke() -> None:
             f"--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}"
         )
     assert "wheel-smoke ok" in proc.stdout
-    if sys.platform == "linux":
-        assert "wheel-smoke: Pint conversion ok" in proc.stdout
+    assert "wheel-smoke: Memory, intake, job and worker imports ok" in proc.stdout

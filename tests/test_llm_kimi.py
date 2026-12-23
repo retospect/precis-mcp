@@ -14,8 +14,8 @@ from typing import Any
 
 import pytest
 
+import precis.utils.llm.local_client as summ
 import precis.utils.llm.router as router
-import precis.workers.llm_summarize as summ
 from precis import secrets
 from precis.utils.llm import kimi
 from precis.utils.llm.router import (

@@ -1,30 +1,4 @@
-"""Project-wide wrapper around ``claude -p`` for **agentic** worker calls.
-
-Peer to :mod:`precis.utils.claude_p`. Where ``claude_p`` is the one-shot
-JSON-out shape (no tools, no system prompt, parse the last JSON block from
-stdout), ``claude_agent`` is the multi-turn shape used by the dream pass and
-the structural/deep reviewers (MCP tools enabled, optional system prompt,
-side effects on the precis DB are the output — the final stdout text is
-logged for audit but isn't the "result").
-
-The wrapper adds: cost cap, wall-clock timeout, optional structured
-:func:`log_event` write to ``ref_events`` for per-host attribution,
-stub-friendly ``PRECIS_CLAUDE_BIN`` override (so tests don't need a real
-claude binary).
-
-Auth: by default inherits the calling user's auth (OAuth via ``~/.claude``,
-container-baked API key, whatever). Pass ``bare=True`` to add ``--bare`` so
-claude reads ``ANTHROPIC_API_KEY`` only — used by the ``fix_gripe`` job
-executor where OAuth state isn't reachable.
-
-Knobs (all overridable per call, project defaults via env):
-
-* ``PRECIS_CLAUDE_BIN``       — claude binary path (default ``claude``).
-* ``PRECIS_CLAUDE_AGENT_MODEL`` — default model (falls back to the router's
-  ``Tier.FRONTIER`` = ``claude-opus-5-5``).
-* ``PRECIS_CLAUDE_AGENT_MAX_USD`` — per-call cost cap (default ``2.00``).
-* ``PRECIS_CLAUDE_AGENT_TIMEOUT_S`` — wall-clock timeout (default ``600``).
-"""
+"""Local multi-turn client, stream decoding and tool attribution."""
 
 from __future__ import annotations
 
@@ -57,7 +31,6 @@ from precis.utils.friction_reflect import append_friction_footer
 
 if TYPE_CHECKING:
     from precis.store import Store
-    from precis.workers.executors.agent_container import Mount
 
 log = logging.getLogger(__name__)
 
@@ -141,16 +114,17 @@ class EnvelopeMcpError(ValueError):
 
 
 class ContainerRequiredError(RuntimeError):
-    """Raised by :func:`call_claude_agent` when ``require_container=True`` but
-    the container path is unavailable — disabled, probe-failed, or an infra
-    failure that would otherwise fall back in-process.
+    """The local transport cannot run a request for container execution."""
 
-    A fail-closed chokepoint for a caller (e.g. fix_gripe's full-privilege,
-    verbatim-gripe-text agent) that must never run unsandboxed without an
-    operator ack: refuse rather than silently falling back, at any point the
-    container turns out unavailable (pre-flight or mid-run), not just a
-    pre-flight check a caller might race past.
-    """
+
+def _check_transport(allow_container: bool, *, required: bool = False) -> None:
+    requested = os.environ.get("PRECIS_AGENT_CONTAINER", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    if required or (allow_container and requested):
+        raise ContainerRequiredError("This host has no container agent transport.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,8 +197,6 @@ def call_claude_agent(
     env_base: Mapping[str, str] | None = None,
     require_container: bool = False,
     allow_container: bool = True,
-    mounts: tuple[Mount, ...] = (),
-    workdir: str | None = None,
     require_mcp: tuple[str, ...] = (),
 ) -> AgentResult:
     """Run an agentic ``claude -p`` session and return the audit result.
@@ -269,10 +241,6 @@ def call_claude_agent(
             to thread runtime context a subprocess can't receive as an
             in-process ContextVar (``PRECIS_CURRENT_TODO``/``_MODEL``/
             ``PRECIS_WORKSPACE``/the agentlog id/``PRECIS_KINDS_DISABLED``).
-            In-process the whole overlay reaches the subprocess; the
-            container path forwards only the run-context allowlist
-            (``agent_container.RUN_CONTEXT_ENV_KEYS``) as ``--env`` — never
-            secrets, never the envelope-pinned keys.
         cwd: Working directory for the subprocess (threaded to
             :func:`run_claude`) — a CLAUDE.md-free neutral cwd avoids
             discovering an ambient project persona. ``None`` inherits the
@@ -284,18 +252,8 @@ def call_claude_agent(
             in this mode (the caller supplies its own auth, typically
             ``bare=True`` + a baked ``ANTHROPIC_API_KEY``); ``env_overlay``
             still applies on top. ``None`` builds from ``os.environ``.
-        require_container: When ``True``, the container path is REQUIRED —
-            if unavailable (disabled, capability probe fails, or a
-            containerized run dies at the infra level) raises
-            :class:`ContainerRequiredError` instead of silently falling
-            back in-process. Default ``False`` (container-preferred,
-            in-proc fallback always allowed).
-        mounts: Bind mounts
-            (:class:`~precis.workers.executors.agent_container.Mount`)
-            threaded to the container path only; ignored in-process.
-        workdir: Container ``-w`` working directory, threaded the same way
-            as ``mounts``; ignored in-process (``cwd`` covers that path).
-            ``None`` leaves the image's default workdir.
+        require_container: Refuse this request because the container transport is archived.
+        allow_container: Honor the installed container preference when set.
         require_mcp: MCP server names that must report ``connected`` before the
             prompt is sent (gr463517). Non-empty AND ``mcp_config`` set ⇒ the
             run is *gated*: launched with ``--input-format stream-json`` and no
@@ -358,130 +316,21 @@ def call_claude_agent(
         gated=gated,
         prompt_via_stdin=prompt_stdin,
     )
+    cwd_str = str(cwd) if cwd is not None else None
+    no_mcp_box = active_env is not None and active_env.builtin_tools is not None
+    if no_mcp_box and require_container:
+        raise EnvelopeMcpError("The fenced client cannot use a container transport.")
+    _check_transport(allow_container, required=require_container)
     proc_env = _prepare_agent_env(
         active_env=active_env, bare=bare, env_overlay=env_overlay, env_base=env_base
     )
-    cwd_str = str(cwd) if cwd is not None else None
-
-    # A ``builtin_tools`` envelope is an in-process-only box (td573740
-    # round 3): the container seam would rebase the empty inline
-    # ``--mcp-config`` onto the baked precis MCP
-    # (``agent_container._rebase_mcp_config``) and inject a DSN,
-    # silently re-opening it. A caller that requires the container
-    # can't be satisfied — refuse closed, never fall back to an
-    # unboxed host run.
-    no_mcp_box = active_env is not None and active_env.builtin_tools is not None
-    if no_mcp_box and require_container:
-        raise EnvelopeMcpError(
-            "call_claude_agent: require_container=True with a builtin_tools "
-            "envelope — a fenced run is in-process only (containerizing "
-            "would re-add the precis MCP and a DSN), refusing closed."
-        )
-
     started = time.monotonic()
     # ``stdin_devnull``: Claude Code reads stdin in non-interactive ``-p``
     # mode and waits up to 3s for data before proceeding; a CLI-spawned
     # worker's inherited stdin pipe can cause claude to read garbage/hang.
     # Direct ``-p`` callers want no stdin.
-    #
-    # Container executor: run the SAME claude -p in a throwaway container
-    # instead of in-process, isolated by the envelope's DB role + network
-    # tier. A foreground run whose stdout is captured exactly as the
-    # in-proc subprocess's, so the parsing below is unchanged. Off ⇒
-    # byte-identical. plan_tick (via router.route → ClaudeAgentProvider)
-    # and fix_gripe (via env_base/mounts/require_container) both route
-    # through this one chokepoint.
     run_argv = args
     run_binary = binary
-    from precis.workers.executors import agent_container as _container
-
-    # Opt-in (``PRECIS_AGENT_CONTAINER``) is necessary but NOT sufficient:
-    # gate on the verified-capability probe (runtime live ∧ image resident ∧
-    # auth token resolvable ∧ not health-latched). An opted-in host that
-    # can't actually containerize runs in-process — byte-identical —
-    # instead of failing every agentic pass on a box it can't launch.
-    # ``require_container`` flips that fallback into a hard refusal for a
-    # caller that can't tolerate running unsandboxed.
-    containerized = False
-    container_enabled = allow_container and _container.container_agent_enabled()
-    # Fenced runs never take the container path — skip the capability
-    # probe entirely so no ``_rebase_mcp_config``/DSN-injection branch
-    # can run for them.
-    container_ok = (
-        False
-        if no_mcp_box
-        else (container_enabled and _container.container_capability_ok())
-    )
-    if container_ok:
-        import uuid as _uuid
-
-        from precis import secrets as _secrets
-
-        # ``adopt_process_store`` scrubs ``PRECIS_DATABASE_URL`` from
-        # ``os.environ`` at worker boot so host ``claude -p`` spawns don't
-        # inherit the DSN — ``proc_env`` no longer carries it. The container
-        # is an isolation boundary that *does* need DB access: re-inject the
-        # captured DSN so ``--env PRECIS_DATABASE_URL`` carries it in
-        # (mirrors the OAuth re-injection above); without this the
-        # container's entrypoint aborts "PRECIS_DATABASE_URL not set".
-        #
-        # When the caller supplied ``env_base`` (a DB-isolated env) there is,
-        # by design, no DSN in ``proc_env`` to re-inject FROM — the
-        # adopted-DSN fallback must not paper over that isolation, so it's
-        # only consulted when the caller did NOT ask for env isolation.
-        _dsn = proc_env.get("PRECIS_DATABASE_URL")
-        if _dsn is None and env_base is None:
-            _dsn = _secrets.get_adopted_dsn()
-        if _dsn:
-            # The worker DSN is password-free by design (libpq fills it from
-            # the host's PGPASSFILE), but no pgpass exists inside the
-            # container: complete the password on the host before the DSN
-            # crosses the boundary, or an in-container call dies fe_sendauth.
-            _dsn = _secrets.complete_dsn_password(_dsn)
-            proc_env["PRECIS_DATABASE_URL"] = _dsn
-        from precis.workers import envelope as _envelope
-
-        # ``bare`` (API-key auth, no OAuth/keychain) implies the container's
-        # secret-by-key channel must request ANTHROPIC_API_KEY, not
-        # CLAUDE_CODE_OAUTH_TOKEN — else the container asks for a secret
-        # ``env_base``/``proc_env`` never carries and auth fails inside it.
-        container_mode = "api" if bare else _container.agent_run_mode()
-        run_argv = _container.containerize_claude_argv(
-            args,
-            active_env if active_env is not None else _envelope.Envelope(),
-            name=f"precis-agent-{_uuid.uuid4().hex[:12]}",
-            model=model or "",
-            dsn=_dsn,
-            mode=container_mode,
-            mounts=mounts,
-            workdir=workdir,
-            # A gated run feeds the prompt over stdin — and an oversized
-            # prompt rides raw stdin bytes — which ``docker run`` only
-            # forwards with ``-i``.
-            interactive=gated or prompt_stdin,
-            # gr537773: the overlay only reaches the host-side ``docker run``
-            # client; its allowlisted run-context keys are re-emitted as
-            # ``--env`` so the container's ``precis serve`` sees them.
-            run_context=env_overlay,
-        )
-        run_binary = run_argv[0]
-        containerized = True
-    else:
-        if container_enabled and not no_mcp_box:
-            # Opted in but this host can't be *verified* to run the container
-            # (no runtime / image / token, or the health latch is tripped
-            # after a recent infra failure).
-            _warn_container_incapable_once()
-        if require_container:
-            raise ContainerRequiredError(
-                "call_claude_agent: require_container=True but the container "
-                "path is unavailable on this host "
-                f"(container_agent_enabled={container_enabled}, "
-                "capability probe failed or health-latched) — refusing the "
-                "in-process fallback rather than running unsandboxed."
-            )
-        # Run in-process rather than failing every pass.
-
     # Exec-boundary check (td573740 round 3): however the final argv was
     # assembled, a fenced run's ``--mcp-config`` may only carry the inline
     # empty server map — a rewrite that re-added a server raises rather
@@ -534,50 +383,7 @@ def call_claude_agent(
             # a deterministic defect the IDENTICAL in-proc retry repeats, so
             # don't burn the fallback or the health latch on it (gr573328).
             raise
-        if containerized and _container_infra_failure(exc):
-            # The *container* failed to run (image missing, daemon unreachable,
-            # socket perm, OOM 137) — NOT a claude/model error inside it. Latch
-            # the host unhealthy so subsequent passes skip the container for
-            # ~10 min. (A container OOM exits 137 ≥128, which the router would
-            # otherwise mis-read as a signal 'interrupt' and *skip* — catching
-            # it here routes it to the fallback/refusal below, not the skip.)
-            _container.trip_container_unhealthy()
-            if require_container:
-                # This caller can't tolerate running unsandboxed — refuse
-                # rather than silently degrade to in-proc.
-                log.warning(
-                    "claude_agent: containerized run failed at the "
-                    "container-infra level (rc=%s) and require_container=True "
-                    "— refusing the in-process fallback",
-                    getattr(exc, "returncode", None),
-                )
-                raise ContainerRequiredError(
-                    "call_claude_agent: containerized run failed at the "
-                    f"container-infra level (rc={getattr(exc, 'returncode', None)}) "
-                    "and require_container=True — refusing the in-process "
-                    "fallback rather than running unsandboxed."
-                ) from exc
-            # Retry the SAME call in-process once: one bad box degrades to
-            # in-proc instead of dropping the pass.
-            log.warning(
-                "claude_agent: containerized run failed at the container-infra "
-                "level (rc=%s); latching host unhealthy and retrying in-process",
-                getattr(exc, "returncode", None),
-            )
-            res = _run_inproc_fallback(
-                binary,
-                args,
-                timeout_s,
-                proc_env,
-                cwd_str,
-                bootstrap_oauth=env_base is None,
-                prompt=prompt if (gated or prompt_stdin) else None,
-                require_mcp=require_mcp if gated else (),
-            )
-        else:
-            # A non-container failure (or a claude/model error inside the
-            # container): recover a resumable exhaustion or re-raise enriched.
-            res = _recover_exhaustion_or_raise(exc)
+        res = _recover_exhaustion_or_raise(exc)
     duration_s = time.monotonic() - started
 
     result = _build_agent_result(res, duration_s=duration_s)
@@ -633,21 +439,14 @@ async def call_claude_agent_async(
     :class:`AgentResult` via the same :func:`_build_agent_result`
     post-processing the sync path uses.
 
-    Container-executor support is deliberately OUT OF SCOPE here — this
-    always runs the in-process subprocess path, unlike the sync function's
-    container-or-in-proc branch. ``allow_container`` is still accepted, for
-    signature parity with the sync function, so a caller's container policy
-    (:attr:`~precis.utils.llm.router.LlmRequest.allow_agent_container`,
-    gr836304) threads through both transports: ``False`` is honored by
-    construction (there is no container branch to take), and ``True`` does
-    not opt into one here. The MCP readiness gate (``require_mcp``,
-    gr463517) is likewise sync-only: this twin never passes ``gated`` and
-    keeps the plain positional-prompt argv.
+    This is the local streaming client. An explicit request for the
+    retired container transport fails before launching a process.
 
     Raises:
         ClaudeAgentError: subprocess exited non-zero, timed out, or the
             binary was missing — same shape as :func:`call_claude_agent`.
     """
+    _check_transport(allow_container)
     # Same oversized-prompt transport as the sync path (gr573328): the
     # in-proc exec fails E2BIG on an argv element over the kernel limit,
     # so the prompt rides stdin instead.
@@ -1321,104 +1120,6 @@ def _recover_exhaustion_or_raise(exc: ClaudeAgentError) -> Any:
     return SimpleNamespace(stdout=exc.stdout or "", stderr=exc.stderr or "")
 
 
-def _run_inproc_fallback(
-    binary: str,
-    args: list[str],
-    timeout_s: float,
-    proc_env: dict[str, str],
-    cwd: str | None = None,
-    *,
-    bootstrap_oauth: bool = True,
-    prompt: str | None = None,
-    require_mcp: tuple[str, ...] = (),
-) -> Any:
-    """Retry the SAME agentic call in-process after a container-infra failure.
-
-    Runs the ORIGINAL host argv (``args``/``binary``, not the ``docker run``
-    wrapper), so a host whose container can't launch still completes the
-    pass. A ``ClaudeAgentError`` from the fallback is a real in-proc failure
-    and goes through the shared exhaustion-recovery/enrich path.
-
-    ``bootstrap_oauth`` threads the same isolation decision the primary run
-    made — an env-isolated caller's fallback must not have the worker's
-    real OAuth token re-injected here either.
-
-    ``prompt``/``require_mcp`` carry a *gated* call's readiness gate onto the
-    fallback: its ``args`` have no positional prompt, so it must run through
-    :func:`run_claude_gated` too, or the CLI would wait on stdin forever. A
-    ``prompt`` without ``require_mcp`` is the oversized-prompt shape
-    (gr573328): the argv has no positional, so the prompt rides raw stdin
-    bytes exactly as it did in the container.
-    """
-    try:
-        if prompt is not None and require_mcp:
-            return run_claude_gated(
-                args,
-                prompt=prompt,
-                require_mcp=require_mcp,
-                gate_deadline_s=MCP_GATE_DEADLINE_S,
-                binary=binary,
-                label="claude -p (agent · in-proc fallback)",
-                timeout_s=timeout_s,
-                error_cls=ClaudeAgentError,
-                env=proc_env,
-                cwd=cwd,
-                bootstrap_oauth=bootstrap_oauth,
-            )
-        return run_claude(
-            args,
-            binary=binary,
-            label="claude -p (agent · in-proc fallback)",
-            timeout_s=timeout_s,
-            error_cls=ClaudeAgentError,
-            env=proc_env,
-            stdin_devnull=prompt is None,
-            stdin_data=prompt.encode("utf-8") if prompt is not None else None,
-            cwd=cwd,
-            bootstrap_oauth=bootstrap_oauth,
-        )
-    except ClaudeAgentError as exc:
-        return _recover_exhaustion_or_raise(exc)
-
-
-#: Substrings in a failed ``docker/podman run``'s output that mean the
-#: *container* couldn't run (vs. claude failing inside it). Lower-cased
-#: substring match over stderr+stdout. OOM is caught by the 137 exit code below,
-#: not a marker.
-_CONTAINER_INFRA_MARKERS = (
-    "cannot connect to the docker daemon",
-    "cannot connect to podman",
-    "is the docker daemon running",
-    "no such image",
-    "unable to find image",
-    "manifest unknown",
-    "image not known",
-    "permission denied",
-    "dial unix",
-    "connection refused",
-)
-
-
-def _container_infra_failure(exc: ClaudeAgentError) -> bool:
-    """Whether a containerized run's error is the *container* failing to run
-    (image missing, daemon unreachable, socket perm, OOM) rather than a
-    claude/model error inside it.
-
-    Exit 137 = OOM/SIGKILLed (``docker run`` forwards the container's exit
-    code); other infra failures surface a known runtime message. Deliberately
-    narrow — a false positive costs only one in-proc retry, a false negative
-    would hide a real failure behind a pointless retry — so this matches
-    specific signatures, never any non-zero exit.
-    """
-    rc = getattr(exc, "returncode", None)
-    if rc == 137:  # container OOM / SIGKILL (128 + 9)
-        return True
-    blob = (
-        (getattr(exc, "stderr", "") or "") + "\n" + (getattr(exc, "stdout", "") or "")
-    ).lower()
-    return any(m in blob for m in _CONTAINER_INFRA_MARKERS)
-
-
 def _assert_fenced_argv(argv: Sequence[str]) -> None:
     """Verify a fenced (``builtin_tools``) run's final argv before exec.
 
@@ -1460,25 +1161,6 @@ def _assert_fenced_argv(argv: Sequence[str]) -> None:
             "MCP server the envelope forbids (or a flag that doesn't "
             "guard the empty map)."
         )
-
-
-#: Warn only once per process when opted-in-but-incapable (avoid per-pass spam).
-_warned_container_incapable = False
-
-
-def _warn_container_incapable_once() -> None:
-    """Log (once per process) that ``PRECIS_AGENT_CONTAINER`` is set but this
-    host can't be verified to run the container, so passes run in-process."""
-    global _warned_container_incapable
-    if _warned_container_incapable:
-        return
-    _warned_container_incapable = True
-    log.warning(
-        "claude_agent: PRECIS_AGENT_CONTAINER is set but this host can't be "
-        "verified to run the agent container (runtime/image/token missing, or "
-        "the health latch is tripped) — running agentic passes in-process. "
-        "Warns once per process; /factory shows the host as degraded."
-    )
 
 
 # claude emits "turns: N" on stderr in some output formats; best-effort.

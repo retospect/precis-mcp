@@ -97,6 +97,7 @@ def audit(
         grounding_failures,
         ungrounded_cited_numbers,
     )
+
     from precis.store import Tag
 
     tag = Tag.closed("AUDIT", AUDIT_VALUE)

@@ -1,24 +1,8 @@
-"""``precis doctor`` — read-only install verification, one engine for two surfaces.
+"""Read-only checks for the installed memory and factory host.
 
-Each check returns a :class:`Check`: ``ok`` when the install is healthy,
-``fail`` when something the setup path owns is broken (counts toward the
-CLI's non-zero exit), ``warn`` for everything in between — an optional
-extra not installed, a worker that has not run yet, a provider secret
-nobody configured. The CLI (``precis.cli.doctor``) prints one line per
-check and exits non-zero when any ``fail`` is present; the web
-``/status`` Setup tab renders the same table for admins.
-
-Nothing here writes. The one DB-touching heavy check — the kinds sweep —
-runs :func:`precis.dispatch.boot` under ``PRECIS_MCP_READ_ONLY=1`` so the
-boot-time kinds upsert and the oracle/checklist sync threads stay off,
-exactly as they do against a read-replica DSN.
-
-Secrets are never printed: the vault check goes through
-:func:`precis.secrets.list_secrets` (masked inventory) and pepper /
-provider checks resolve to booleans via ``is_available`` /
-``resolve_pepper`` — presence, never values. ``--probe`` (CLI only) runs
-the :mod:`precis.secret_status` provider probes, whose ``CheckResult``
-contract already guarantees safe-to-render detail strings.
+The database checks use the configured store. Bootstrap runs read-only.
+The vault check reports counts only. The optional roles check reads
+the existing PostgreSQL catalog.
 """
 
 from __future__ import annotations
@@ -27,7 +11,6 @@ import logging
 import os
 import platform
 import re
-import socket
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -39,19 +22,6 @@ from precis.utils.db import with_tcp_keepalive
 if TYPE_CHECKING:
     from precis.config import PrecisConfig
     from precis.store import Store
-
-
-@dataclass(frozen=True, slots=True)
-class WebTarget:
-    """The ``(host, port)`` the web check probes — duck-typed.
-
-    Core ``precis`` code must not import ``precis_web`` (layering), so
-    the ``/status`` route passes its ``WebConfig`` in and the CLI falls
-    back to reading the same two env vars itself.
-    """
-
-    host: str = "127.0.0.1"
-    port: int = 9100
 
 
 log = logging.getLogger(__name__)
@@ -77,8 +47,7 @@ class Check:
     next: str = ""
 
 
-#: The four Postgres roles ``precis setup --roles`` creates
-#: (multi-user-overhaul.md); ``doctor --roles`` asserts they exist.
+# Optional roles checks apply only to installations that use tiered roles.
 _TIERED_DB_ROLES: tuple[str, ...] = (
     "agent_ro",
     "agent_rw",
@@ -99,9 +68,7 @@ _MIN_PYTHON: tuple[int, int] = (3, 12)
 #: flagged for a beat that is merely late.
 _HEARTBEAT_STALE_S = 900
 
-#: Connect deadline for the DSN and the TCP/HTTP probes (web port,
-#: remote embedder). Doctor is an interactive command; a dark endpoint
-#: must fail fast, not hang the report.
+# Keep database and remote embedder diagnostics bounded.
 _PROBE_TIMEOUT_S = 5.0
 
 
@@ -127,7 +94,7 @@ def _guard(fn, *args: Any, **kwargs: Any) -> Check:
             name=name.removeprefix("_check_"),
             level=FAIL,
             detail=f"check failed: {type(exc).__name__}: {short[:160]}",
-            next="precis setup",
+            next="check the vault configuration with the database owner",
         )
 
 
@@ -210,7 +177,7 @@ def _check_dsn(dsn: str | None) -> Check:
             "database",
             FAIL,
             "no PRECIS_DATABASE_URL configured",
-            next="precis setup (or set PRECIS_DATABASE_URL)",
+            next="set PRECIS_DATABASE_URL",
         )
     import psycopg
 
@@ -225,7 +192,7 @@ def _check_dsn(dsn: str | None) -> Check:
             "database",
             FAIL,
             f"connect failed: {type(exc).__name__}: {short[:160]}",
-            next="precis setup (or fix PRECIS_DATABASE_URL)",
+            next="check PRECIS_DATABASE_URL and database availability",
         )
     return Check("database", OK, "connected")
 
@@ -240,7 +207,7 @@ def _check_extensions(store: Store) -> Check:
             "extensions",
             FAIL,
             "missing: " + ", ".join(missing),
-            next="precis setup (or CREATE EXTENSION " + ", ".join(missing) + ")",
+            next="review required PostgreSQL extensions with the database owner",
         )
     return Check("extensions", OK, ", ".join(_REQUIRED_EXTENSIONS))
 
@@ -277,7 +244,7 @@ def _check_vault(store: Store) -> Check:
             "vault",
             FAIL,
             f"vault.list() failed: {type(exc).__name__} — vault._key provisioned?",
-            next="precis setup",
+            next="check the vault configuration with the database owner",
         )
     return Check(
         "vault", OK, f"{len(entries)} entr{'y' if len(entries) == 1 else 'ies'}"
@@ -292,8 +259,7 @@ def _check_pepper(store: Store) -> Check:
     return Check(
         "pepper",
         WARN,
-        "no PRECIS_WEB_PASSWORD_PEPPER — new accounts hash unpeppered "
-        "(scrypt-v1); precis users add mints one",
+        "PRECIS_WEB_PASSWORD_PEPPER is unconfigured",
     )
 
 
@@ -303,8 +269,8 @@ def _check_roster(store: Store) -> Check:
         return Check(
             "roster",
             FAIL,
-            "no web users — every page is a 503",
-            next="precis users add <login> --abbrev <ab>",
+            "no accounts available for user sessions",
+            next="check the account roster on the original installation",
         )
     # Multi-user S3 adds the role column + the "at least one enabled
     # admin" half of this check; before it lands every account is
@@ -346,7 +312,7 @@ def _check_embedder(cfg: PrecisConfig) -> Check:
             "embedder",
             FAIL,
             "bge-m3 weights not in the HF cache — first embed would fetch ~2 GB",
-            next="precis setup --embedder bge-m3",
+            next="check the local bge-m3 model cache",
         )
     if name == "remote":
         url = getattr(cfg, "embedder_url", None)
@@ -450,86 +416,8 @@ def _check_heartbeat(store: Store) -> Check:
     )
 
 
-def _default_web_target() -> WebTarget:
-    """Env-derived web target when ``precis_web`` can't be imported."""
-    host = os.environ.get("PRECIS_WEB_HOST", "127.0.0.1")
-    try:
-        port = int(os.environ.get("PRECIS_WEB_PORT", "9100"))
-    except ValueError:
-        port = 9100
-    return WebTarget(host=host, port=port)
-
-
-def _check_web(web: Any) -> Check:
-    """Configured ``precis web`` port: listening, free, or squatted on."""
-    import httpx
-
-    from precis.utils.http import call_with_backoff
-
-    host, port = web.host, web.port
-    probe_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
-
-    def _get() -> httpx.Response:
-        return httpx.get(
-            f"http://{probe_host}:{port}/healthz", timeout=_PROBE_TIMEOUT_S
-        )
-
-    try:
-        resp = call_with_backoff(_get, service="doctor-probe")
-        if resp.status_code == 200:
-            return Check("web", OK, f"precis web listening on {host}:{port}")
-    except Exception:
-        pass
-    try:
-        with socket.socket() as s:
-            s.bind((probe_host, port))
-    except OSError as exc:
-        return Check(
-            "web",
-            FAIL,
-            f"{host}:{port} held by another process ({exc.strerror or exc})",
-            next="pick a free PRECIS_WEB_PORT",
-        )
-    return Check("web", OK, f"{host}:{port} free (precis web not running)")
-
-
-def _check_secrets(store: Store, *, probe: bool) -> Check:
-    """Presence-only by default; ``--probe`` runs the provider probes.
-
-    Only names are reported — a missing name is a configuration fact,
-    not a secret value.
-    """
-    from precis import secret_status
-    from precis.secrets import is_available
-
-    present = [
-        s.name for s in secret_status.KNOWN_SECRETS if is_available(s.name, store=store)
-    ]
-    total = len(secret_status.KNOWN_SECRETS)
-    detail = f"{len(present)}/{total} provider secrets configured"
-    missing = [s.name for s in secret_status.KNOWN_SECRETS if s.name not in present]
-    level = OK if not missing else WARN
-    if missing:
-        detail += " (absent: " + ", ".join(missing) + ")"
-
-    if probe and present:
-        import asyncio
-
-        results = asyncio.run(secret_status.run_checks(store))
-        bad = {g: r for g, r in results.items() if r.state == "bad"}
-        unknown = {g: r for g, r in results.items() if r.state == "unknown"}
-        detail += f"; probes: {len(results) - len(bad) - len(unknown)} ok"
-        if bad:
-            level = WARN
-            detail += ", rejected: " + ", ".join(sorted(bad))
-        if unknown:
-            detail += ", unverified: " + ", ".join(sorted(unknown))
-    return Check("secrets", level, detail)
-
-
 def _check_roles(store: Store) -> Check:
-    """Assert the four tiered DB roles exist (deployments that ran
-    ``precis setup --roles`` or the ansible postgres role)."""
+    """Check that the configured tiered roles exist."""
     with store.pool.connection() as conn:
         rows = conn.execute(
             "SELECT rolname FROM pg_roles WHERE rolname = ANY(%s)",
@@ -542,7 +430,7 @@ def _check_roles(store: Store) -> Check:
             "roles",
             FAIL,
             "missing DB roles: " + ", ".join(missing),
-            next="precis setup --roles",
+            next="check this installation's tiered roles with its database owner",
         )
     return Check("roles", OK, ", ".join(_TIERED_DB_ROLES))
 
@@ -555,27 +443,17 @@ def run_checks(
     cfg: PrecisConfig | None = None,
     dsn: str | None = None,
     store: Store | None = None,
-    web: Any = None,
     roles: bool = False,
-    probe: bool = False,
 ) -> list[Check]:
     """Run every doctor check, in report order.
 
-    ``store`` is the caller's already-connected store (the ``/status``
-    route passes its runtime's); when ``None`` the engine opens and
-    closes its own from ``dsn``/``PRECIS_DATABASE_URL``. A DB-dependent
-    check against an unreachable or unconfigured DSN reports ``fail``
-    with "skipped — database unavailable" rather than vanishing from
-    the report.
+    Pass a store to reuse a connection pool. A failed connection leaves
+    dependent diagnostics in the report with a reason for skipping them.
     """
     if cfg is None:
         from precis.config import load_config
 
         cfg = load_config()
-    if web is None:
-        # Core must not import precis_web (layering); the /status route
-        # passes its own WebConfig, the CLI derives host/port from env.
-        web = _default_web_target()
     if dsn is None:
         dsn = getattr(store, "dsn", None) or cfg.database_url
 
@@ -632,11 +510,6 @@ def run_checks(
     checks.append(_guard(_check_embedder, cfg))
     checks.append(_guard(_check_kinds, store, cfg))
     checks.append(_db(_check_heartbeat))
-    checks.append(_guard(_check_web, web))
-    if store is not None:
-        checks.append(_guard(_check_secrets, store, probe=probe))
-    else:
-        checks.append(Check("secrets", FAIL, "skipped — database unavailable"))
     if roles:
         checks.append(_db(_check_roles))
 
@@ -655,7 +528,6 @@ __all__ = [
     "OK",
     "WARN",
     "Check",
-    "WebTarget",
     "has_failures",
     "run_checks",
 ]

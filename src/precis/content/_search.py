@@ -12,8 +12,9 @@ the library's (mcp-dispatch-pg), the fallback the host door's (gr8887968).
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass, fields
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import psycopg
@@ -48,6 +49,8 @@ def _bound(value: str | datetime | None, name: str) -> datetime | None:
     if value is None:
         return None
     try:
+        if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,4}d", value):
+            return datetime.now(UTC) - timedelta(days=int(value[:-1]))
         at = datetime.fromisoformat(value) if isinstance(value, str) else value
         if not isinstance(at, datetime):
             raise ValueError(name)
@@ -94,6 +97,10 @@ def _handle(
 @dataclass
 class _Query:
     q: str | None = None
+    sort: str | None = None
+    root: int | str | None = None
+    sealed: str | None = None
+    doable: bool = False
     mode: str | None = "both"
     tags: list[str] | None = None
     without: list[str] | None = None
@@ -111,6 +118,18 @@ class _Query:
     def validate(
         self, handler: ContentHandler, *, max_limit: int = 100
     ) -> tuple[str, str]:
+        if self.sort not in (None, "recency"):
+            raise BadInput("Invalid sort", next="use sort=recency or omit sort")
+        if self.root is not None and (
+            not handler.comment_type or self.under is not None
+        ):
+            raise BadInput(
+                "root requires an action hub", next="use root alone on todo or conv"
+            )
+        if self.sealed is not None and handler.type != "memory":
+            raise BadInput("sealed requires memory", next="use t=memory")
+        if type(self.doable) is not bool or (self.doable and handler.type != "todo"):
+            raise BadInput("doable requires todo", next="use t=todo, doable=true")
         spelling = self.mode.strip().lower() if isinstance(self.mode, str) else None
         if (
             self.mode is not None
@@ -145,7 +164,7 @@ class _Query:
             raise BadInput(
                 "count requires true, false or a namespace", next="pass count=true"
             )
-        if self.count and self.q is not None:
+        if self.count and self.q is not None and self.sealed is None:
             raise BadInput(
                 "q with count is not available: Content counts ignore q",
                 next="omit q to count the filtered records",
@@ -168,6 +187,8 @@ class _Query:
         }
         arguments.update(t=kind, offset=self.offset + self.limit)
         arguments.pop("count")
+        if not self.doable:
+            arguments.pop("doable")
         call = "search " + json.dumps(
             arguments,
             ensure_ascii=False,
@@ -213,10 +234,68 @@ def _select(
         under = _handle(handler, content, query.under, "under")
         parent = _handle(handler, content, query.parent, "parent")
 
+        kinds = [handler.type]
+        who = handler._principal()
+
+        def filter_ids(ids: list[int]) -> None:
+            nonlocal among
+            among = ids if among is None else sorted(set(ids).intersection(among))
+
+        if query.root is not None:
+            under = _handle(handler, content, query.root, "root")
+            assert under is not None and handler.comment_type
+            root = content.get(under, follow=False, mark=None)
+            if not root or root[0].type != handler.type or root[0].retired_at:
+                raise BadInput("Invalid root", next="pass a live action handle")
+            kinds = [handler.comment_type]
+        elif query.q and handler.comment_type and not query.doable:
+            kinds.append(handler.comment_type)
+        if query.sealed is not None:
+            from precis.content.seals import matches
+
+            filter_ids(matches(content._connection, query.sealed))
+        if query.doable:
+            from precis.content.daily import doable_ids
+
+            filter_ids(doable_ids(content._connection))
+        request = query.q
+        if request and (query.sort == "recency" or query.count):
+            if mode == "meaning":
+                raise BadInput(
+                    "Recency and counts require lexical matching", next="use mode=words"
+                )
+            from precis.docstore.core import lexical_ids
+
+            filter_ids(lexical_ids(content, kinds, request))
+            request = None
+        if who.credential or handler.type == "seal" or handler.owner_private:
+            # Apply the host's additional credential and root verdicts before
+            # ranking or counting. SQL still enforces the group/viewer scope.
+            visible: list[int] = []
+            offset = 0
+            while True:
+                batch = content.find(
+                    types=kinds,
+                    under=under,
+                    among=among,
+                    view="keywords",
+                    limit=1000,
+                    offset=offset,
+                )
+                assert isinstance(batch, list)
+                masks = gate.check_read(who, batch, door=handler)
+                visible.extend(
+                    row.id for row, mask in zip(batch, masks, strict=True) if not mask
+                )
+                if len(batch) < 1000:
+                    break
+                offset += len(batch)
+            among = visible
+
         def find(by: str) -> list[Record] | int | dict[str, int]:
             return content.find(
-                types=handler.type,
-                q=query.q,
+                types=kinds[0] if len(kinds) == 1 else kinds,
+                q=request,
                 by=by,
                 view="keywords" if view == "index" else view,
                 tags=query.tags or (),
@@ -231,6 +310,7 @@ def _select(
                 limit=min(1000, query.limit + extra),
                 offset=query.offset,
                 count=query.count,
+                order="created" if query.sort else None,
             )
 
         try:
@@ -348,7 +428,11 @@ def search_hits(handler: ContentHandler, **arguments: Any) -> list[SearchHit]:
                     counts[key] = counts.get(key, 0) + 1
     return [
         SearchHit(
-            score=row.rank if row.rank is not None else 0.0,
+            score=row.created_at.timestamp()
+            if clean.get("sort") == "recency"
+            else row.rank
+            if row.rank is not None
+            else 0.0,
             kind=handler.type,
             title=row.title or "",
             preview="\n".join(

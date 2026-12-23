@@ -397,6 +397,7 @@ def refresh_snapshot(
     *,
     binary: str | None = None,
     timeout_s: float = 30.0,
+    vault_only: bool = False,
 ) -> tuple[QuotaSnapshot | None, RefreshOutcome]:
     """Shell out to ``claude -p "say ok" ...`` and persist the snapshot.
 
@@ -417,6 +418,20 @@ def refresh_snapshot(
     no-op gracefully but auth is still OK).
     """
     cmd_binary = binary or os.environ.get("PRECIS_CLAUDE_BIN", "claude")
+    env = None
+    if vault_only:
+        from precis.secrets import VaultSecretUnavailable, require_vault_secret
+        from precis.utils.claude_oauth import ENV_VAR
+
+        try:
+            token = require_vault_secret(ENV_VAR, store=store)
+        except VaultSecretUnavailable:
+            log.warning("claude_quota: vault credential unavailable")
+            return None, RefreshOutcome.UNAVAILABLE
+        # A worker must never charge another account through an ambient API key.
+        keep = ("HOME", "PATH", "LANG", "LC_ALL", "TZ", "TMPDIR")
+        env = {k: os.environ[k] for k in keep if k in os.environ}
+        env[ENV_VAR] = token
     # run_claude is the chokepoint: it copies the env, disarms session
     # hooks, bootstraps the OAuth token (the 2026-07-12 incident — a
     # launchd daemon's ``claude -p`` otherwise falls back to stale
@@ -440,6 +455,8 @@ def refresh_snapshot(
             label="claude -p (quota probe)",
             timeout_s=timeout_s,
             error_cls=ClaudeProcessError,
+            env=env,
+            bootstrap_oauth=not vault_only,
         )
     except ClaudeProcessError as exc:
         if exc.returncode is None:
@@ -448,10 +465,9 @@ def refresh_snapshot(
             return None, RefreshOutcome.UNAVAILABLE
         auth = _looks_like_auth_failure(exc.stdout, exc.stderr)
         log.warning(
-            "claude_quota: claude -p exited %d (auth_failure=%s stderr=%s)",
+            "claude_quota: claude -p exited %d (auth_failure=%s)",
             exc.returncode,
             auth,
-            (exc.stderr or "").strip()[:200],
         )
         return None, (
             RefreshOutcome.AUTH_FAILED if auth else RefreshOutcome.UNAVAILABLE
@@ -482,7 +498,7 @@ def refresh_snapshot(
     # clear the shared auth alert (``workers.quota_check`` resolves the
     # alert on either). Classify the run as AUTH_FAILED before accepting
     # those outcomes.
-    if not token_resolvable():
+    if not vault_only and not token_resolvable():
         log.warning(
             "claude_quota: claude -p exited 0 but no OAuth token resolves on "
             "this host — the reply is a fallback credential's, not the "

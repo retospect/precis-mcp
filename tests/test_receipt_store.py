@@ -1,8 +1,6 @@
 """``read_receipts`` — durable owner-keyed exact-read receipts (gr660588).
 
-The store mixin behind ``runtime.handle_deref``'s durable path: a
-``text={'$ref': handle}`` receipt keyed on the authenticated owner so it
-survives an MCP restart and works under ``stateless_http``.
+The stored owner and expiry survive a session or transport change.
 """
 
 from __future__ import annotations

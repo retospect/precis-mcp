@@ -155,6 +155,27 @@ def parse_usage_json(payload: Any, now: datetime) -> list[WindowReading]:
                 now=now,
             )
 
+    # Current API reports fractional usage by window. The code-only share
+    # is part of the monthly total and cannot stand in for that total.
+    usages = payload.get("usages")
+    if isinstance(usages, Mapping):
+        for key, window in (("limit_month_total", "month"), ("limit_5h", "5h")):
+            bucket = usages.get(key)
+            if not isinstance(bucket, Mapping):
+                continue
+            used = _num(bucket.get("used_ratio"))
+            if used is None or not 0 <= used <= 1:
+                continue
+            found[window] = reading(
+                "kimi",
+                window,
+                left_percent=round((1 - used) * 100, 8),
+                resets_at=_iso_utc(bucket.get("reset_time")),
+                source=API_SOURCE,
+                measured_at=now,
+                now=now,
+            )
+
     out: list[WindowReading] = []
     for w in ("5h", "month"):
         out.append(found.get(w) or unknown("kimi", w, API_SOURCE, API_FAILED))

@@ -34,8 +34,6 @@ import re
 from importlib.metadata import entry_points
 from typing import Final
 
-from precis.utils.static_plugins import DIRECT
-
 log = logging.getLogger(__name__)
 
 CODE_LEN = 2
@@ -98,6 +96,7 @@ KIND_CODES: dict[str, str] = {
     "fleet": "fl",
     "message": "ms",
     "gripe": "gr",
+    "seal": "sl",
     # system / meta
     "skill": "sk",
     "tag": "tg",
@@ -289,10 +288,6 @@ CODELESS_KINDS: Final[tuple[str, ...]] = (
     "gtd",
 )
 
-# Whole precis-static packages have no handler or ref, but domains and skills
-# still name them. The dispatch wrapper inventory uses the same names.
-STATIC_SERVED: Final = frozenset(DIRECT)
-
 #: Codes whose body is the row's decimal primary key and which
 #: :func:`parse` can decode to a ``(kind, is_chunk, pk)`` triple —
 #: every record code except the file-backed / other-table kinds, plus
@@ -389,7 +384,7 @@ def is_known_kind(kind: str) -> bool:
     kinds with no shared handle code) and dispatch-only static packages. Validators must use
     this rather than the raw :data:`KIND_CODES` module dict, which is
     built-ins only and excludes codeless kinds entirely."""
-    return kind in _kind_codes() or kind in CODELESS_KINDS or kind in STATIC_SERVED
+    return kind in _kind_codes() or kind in CODELESS_KINDS
 
 
 def _chunk_codes() -> dict[str, str]:

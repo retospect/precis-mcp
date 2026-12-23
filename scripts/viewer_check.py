@@ -111,8 +111,9 @@ def _seed_bound_components(hub: Any, ops: list[dict[str, Any]]) -> list[str]:
     prod shows 2). A slug no packaged series covers (``wheel-20in-
     assembly``, ``saddle-bicycle``) stays a dangling binding, which is a
     legal state and matches what a store that lacks it would do."""
-    from precis import component_series
     from precis.handlers.component import ComponentHandler
+
+    from precis import component_series
 
     series = component_series.load_series()
     slugs = {
@@ -135,11 +136,11 @@ def _seed_bound_components(hub: Any, ops: list[dict[str, Any]]) -> list[str]:
 
 
 def seed(ops_path: str, slug: str) -> None:
+    from precis.handlers.cad import CadHandler
     from precis_se.handler import SeHandler
     from psycopg_pool import ConnectionPool
 
     from precis.dispatch import boot
-    from precis.handlers.cad import CadHandler
     from precis.store import Store
 
     payload = json.loads(pathlib.Path(ops_path).read_text(encoding="utf-8"))

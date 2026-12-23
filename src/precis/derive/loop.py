@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -18,6 +18,7 @@ from precis.config import load_config
 from precis.derive import compute
 from precis.derive.compute import Context, ModelClient, Source
 from precis.derive.policy import for_type
+from precis.derive.summary_generate import SummaryInterrupted
 from precis.embedder import (
     Embedder,
     EmbedderNotConfigured,
@@ -30,14 +31,14 @@ from precis.utils.llm.router import DispatchClient, DispatchError
 from precis.utils.numerics import extract_numerics_wide
 
 log = logging.getLogger(__name__)
-ARTIFACTS = ("vector", "keyword", "summary")
+ARTIFACTS = ("vector", "keyword", "summary", "summary_vector")
 LEASE = timedelta(minutes=5)
 Counts = dict[str, dict[str, int]]
 
 
 def _validate(artifacts: Sequence[str], batch: int, lease: timedelta) -> None:
     if not artifacts or set(artifacts) - set(ARTIFACTS):
-        raise ValueError("Choose vector, keyword or summary")
+        raise ValueError("Choose vector, keyword, summary or summary_vector")
     if batch < 1 or lease.total_seconds() <= 0:
         raise ValueError("Pass a positive batch size and lease")
 
@@ -115,6 +116,8 @@ def _heartbeat(pool: Pool, claims: list[Work], lease: timedelta) -> Iterator[Non
 
 
 def _retry_at(error: Exception) -> datetime | None:
+    if isinstance(error, SummaryInterrupted):
+        return datetime.now(UTC)
     if isinstance(error, EmbedderUnavailable | EmbedderNotConfigured):
         return datetime.now(UTC) + timedelta(seconds=60)
     if isinstance(error, DispatchError) and (
@@ -124,7 +127,7 @@ def _retry_at(error: Exception) -> datetime | None:
     return None
 
 
-def _backend() -> Embedder:
+def configured_embedder() -> Embedder:
     # The backend owns truncation, normalization, transport retries and capacity.
     return make_embedder_from_config(load_config(), dim=1024)
 
@@ -136,12 +139,19 @@ def drain_once(
     batch: int = 32,
     lease: timedelta = LEASE,
     stop: Event | None = None,
+    expired: Callable[[], bool] | None = None,
     embed: Embedder | None = None,
     model: ModelClient | None = None,
 ) -> Counts:
     """Drain one bounded round per artifact; injected clients never use a network."""
     _validate(artifacts, batch, lease)
     stop = stop if stop is not None else Event()
+
+    def stopping() -> bool:
+        if expired and expired():
+            stop.set()
+        return stop.is_set()
+
     counts: Counts = {}
     vectors: dict[tuple[int, bytes, str], list[float]] = {}
     for artifact in dict.fromkeys(artifacts):
@@ -149,14 +159,14 @@ def drain_once(
             ("claimed", "ok", "skipped", "stale", "retry", "parked", "lost"), 0
         )
         counts[artifact] = outcomes
-        if stop.is_set():
+        if stopping():
             continue
         with pool.own() as connection:
             claims = work_claim(connection, artifact, pool.holder, batch, lease)
         outcomes["claimed"] = len(claims)
         with _heartbeat(pool, claims, lease):
             for claim in claims:
-                if stop.is_set():
+                if stopping():
                     break
                 try:
                     with pool.own() as connection:
@@ -171,9 +181,21 @@ def drain_once(
                             and not _no_index(row)
                             and policy.eligible(artifact, row.text or "")
                         )
+                        summary_text = None
+                        if (
+                            eligible
+                            and row is not None
+                            and artifact == "summary_vector"
+                        ):
+                            from precis.docstore.core import current_summary
+
+                            summary_text = current_summary(content, row)
+                            eligible = bool(summary_text)
                         context = (
                             _context(content, row)
-                            if eligible and row is not None and artifact != "vector"
+                            if eligible
+                            and row is not None
+                            and artifact not in ("vector", "summary_vector")
                             else Context()
                         )
                     values: dict[str, Any] = {}
@@ -183,8 +205,24 @@ def drain_once(
                         source = Source(
                             row.title or "", row.text or "", row.type, row.hash
                         )
-                        if artifact in ("vector", "keyword"):
-                            backend = embed if embed is not None else _backend()
+                        if artifact == "summary_vector":
+                            assert summary_text
+                            if embed is None:
+                                embed = configured_embedder()
+                            result_vector = compute.vector(
+                                Source("", summary_text, row.type, row.hash),
+                                policy,
+                                embed,
+                            )
+                            values.update(
+                                vector=result_vector,
+                                embedder=embed.model,
+                                part="summary",
+                            )
+                        elif artifact in ("vector", "keyword"):
+                            if embed is None:
+                                embed = configured_embedder()
+                            backend = embed
                             cache_key = (row.id, row.hash, backend.model)
                             body = vectors.get(cache_key)
                             if body is None:
@@ -226,9 +264,12 @@ def drain_once(
                                 )
                             )
                             result_summary = compute.summary(
-                                source, context, policy, client
+                                source, context, policy, client, stopped=stopping
                             )
-                            values.update(summary=result_summary, kind="llm-v1")
+                            values.update(
+                                summary=result_summary,
+                                kind="short" if policy.summary_bytes else "llm-v1",
+                            )
                     with pool.own() as connection:
                         # Follow Content's record-before-work lock order so edits
                         # cannot invalidate ownership between derive and done.
@@ -265,13 +306,18 @@ def drain_once(
                         vectors[cache_key] = values["vector"]
                     outcomes[outcome] += 1
                 except Exception as error:
-                    # The failure is recorded on the claim (retry or park) and logged.
-                    log.warning(
-                        "derive: %s failed for record %s",
-                        artifact,
-                        claim.record,
-                        exc_info=True,
-                    )
+                    if isinstance(error, SummaryInterrupted):
+                        stop.set()
+                        log.info(
+                            "derive: stopped before repairing record %s", claim.record
+                        )
+                    else:
+                        log.warning(
+                            "derive: %s failed for record %s",
+                            artifact,
+                            claim.record,
+                            exc_info=True,
+                        )
                     retry = _retry_at(error)
                     with pool.own() as connection:
                         failed = work_fail(

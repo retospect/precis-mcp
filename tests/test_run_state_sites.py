@@ -1,4 +1,4 @@
-"""Direct status writes have an exact per-file ceiling."""
+"""Every worker-held transition goes through the run state API."""
 
 from __future__ import annotations
 
@@ -23,37 +23,13 @@ def _status_call_count(source: str) -> int:
     return count
 
 
-_COUNTS = {
-    "src/precis/workers/asks_triage.py": 1,
-    "src/precis/workers/chase.py": 12,
-    "src/precis/workers/executors/_common.py": 1,
-    "src/precis/workers/executors/claude_docker.py": 2,
-    "src/precis/workers/executors/claude_inproc.py": 5,
-    "src/precis/workers/executors/coordinator.py": 1,
-    "src/precis/workers/executors/devin_api.py": 2,
-    "src/precis/workers/executors/job_inproc.py": 1,
-    "src/precis/workers/executors/ssh_node.py": 1,
-    "src/precis/workers/run_state.py": 6,
-}
-
-
-def test_direct_status_write_counts_match_the_table() -> None:
+def test_executors_use_run_transitions_instead_of_direct_status_writes() -> None:
     root = Path(__file__).resolve().parents[1]
     actual = {}
     for path in sorted((root / "src/precis").rglob("*.py")):
         count = _status_call_count(path.read_text(encoding="utf-8"))
         if count:
             actual[path.relative_to(root).as_posix()] = count
-    mismatches = []
-    for name in sorted(actual.keys() | _COUNTS.keys()):
-        found, allowed = actual.get(name, 0), _COUNTS.get(name, 0)
-        if found > allowed:
-            mismatches.append(f"{name}: count {found} exceeds table {allowed}")
-        elif found < allowed:
-            mismatches.append(
-                f"{name}: count {found} is below table {allowed}; lower the table"
-            )
-    assert not mismatches, (
-        "\n".join(mismatches)
-        + "\nCall precis.workers.run_state for worker-held run transitions."
+    assert not actual, (
+        f"Use precis.workers.run_state for worker-held run transitions. Direct status writes found in {actual}"
     )

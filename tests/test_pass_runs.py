@@ -15,6 +15,7 @@ from precis.testing import jobrun as fixtures
 from precis.workers import claim_gates, claim_pause, pass_runs, state_runs
 from precis.workers.claim_runs import Limits
 from precis.workers.pass_runs import Passed, claim_for_pass
+from precis_jobrun import slots
 from tests.test_jobrun_claim import _policy
 
 job_database = fixtures.job_database
@@ -79,7 +80,6 @@ def _claim(connection: psycopg.Connection[Any], **changes: Any) -> Passed:
         check_requires=False,
         reclaim=True,
         reclaim_counts=False,
-        build_holds=dict,
         predicted_rss=lambda job_type, size_name, size_value, min_samples: None,
         actor="writer",
     )
@@ -157,11 +157,14 @@ def test_pause_modes_call_only_the_named_readers_and_exclude_their_runs(
         (records, pause != "none"),
         (parents, pause == "record_and_parent"),
     ):
-        assert reader.call_count == int(enabled)
-        if enabled:
-            supplied_connection, runs = reader.call_args.args
+        batches = [[record, parent]] if enabled else []
+        if enabled and not dead and expected:
+            batches.extend([number] for number in expected)
+        assert reader.call_count == len(batches)
+        for observed, ids in zip(reader.call_args_list, batches, strict=True):
+            supplied_connection, runs = observed.args
             assert supplied_connection is connection
-            assert [run.id for run in runs] == [record, parent]
+            assert [run.id for run in runs] == ids
     for number in {record, parent} - set(expected):
         run = _get(connection, number)
         assert run.state == ("running" if dead else "queued")
@@ -185,13 +188,19 @@ def test_reclaim_at_cap_fails_refunds_and_records_the_ended_run(
         reserved=old,
         data={"keep": True},
     )
-    reserve, release = Mock(return_value=True), Mock()
+    # Use actual slot rows for the fit and order checks. Spy on the writes
+    # to retain the one-debit and two-refund assertions across both hosts.
+    connection.execute(
+        "INSERT INTO resource_slots (host,resource,capacity,free) VALUES "
+        "('cedar','gpu',1,0),('maple','gpu',1,1)"
+    )
+    reserve = Mock(wraps=slots.reserve_resource_slots)
+    release = Mock(wraps=slots.release_resource_slots)
     monkeypatch.setattr(
         claim_gates, "_advertised_by_host", lambda connection: {"maple": {"gpu"}}
     )
-    monkeypatch.setattr(claim_gates, "reserve_resource_slots", reserve)
-    monkeypatch.setattr(claim_gates, "release_resource_slots", release)
-    monkeypatch.setattr(state_runs, "release_resource_slots", release)
+    monkeypatch.setattr(slots, "reserve_resource_slots", reserve)
+    monkeypatch.setattr(slots, "release_resource_slots", release)
     result = _claim(connection, cap=cap, actor="editor")
     assert result.runs == []
     stored = _get(connection, number)
@@ -209,6 +218,9 @@ def test_reclaim_at_cap_fails_refunds_and_records_the_ended_run(
         call(connection, "cedar", {"gpu": 1}),
         call(connection, "maple", {"gpu": 1}),
     ]
+    assert connection.execute(
+        "SELECT host,free FROM resource_slots ORDER BY host"
+    ).fetchall() == [("cedar", 1), ("maple", 1)]
     events = jobrun.history(connection, [number], names=("job.poisoned",))
     assert len(events) == 1
     assert events[0].actor == "editor" and events[0].payload == {"reason": reason}
@@ -264,8 +276,16 @@ def test_a_refused_poison_finish_goes_to_neither_result_list(
         "runner: reached 1 run attempts (crash-loop guard; "
         "last reclaim: lease expiry) — failing"
     )
-    finish.assert_called_once_with(connection, number, HOLDER, "failed", error=reason)
+    finish.assert_called_once_with(
+        connection, number, jobrun.Claim(number, HOLDER, 2), "failed", error=reason
+    )
     begin.assert_not_called()
+    # A refusal does not establish a terminal failure. A later owner must
+    # not inherit a failure record for a transition that did not happen.
+    held = _get(connection, number)
+    assert held.state == "running"
+    assert "failure_class" not in (held.data or {})
+    assert jobrun.history(connection, [number], names=["job.poisoned"]) == []
 
 
 def test_fresh_runs_do_not_enter_the_poison_guard(

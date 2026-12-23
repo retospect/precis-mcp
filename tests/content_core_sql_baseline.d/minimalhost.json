@@ -1,0 +1,11 @@
+{
+  "source": {
+    "src/precis/todocore/schedule.py": -1
+  },
+  "tests": {
+    "tests/test_auto_check_core.py": -1,
+    "tests/test_content_callers.py": -1,
+    "tests/test_schedule_core.py": -1,
+    "tests/test_todocore_tick_writes.py": -1
+  }
+}

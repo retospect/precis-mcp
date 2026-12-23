@@ -49,7 +49,7 @@ ref — no drift risk.
 Search-result rows no longer carry indented `excerpt @ ~N` sub-lines
 (removed with F20). Citation-grade source quotes come from
 `kind='citation'` refs, never from a discovery-layer excerpt — see
-[`precis-citation-help`](../../src/precis/data/skills/precis-citation-help.md).
+`precis-citation-help` on the `LEGACY` branch.
 
 ## Write-side policy (worker invocation)
 

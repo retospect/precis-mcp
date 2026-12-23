@@ -466,7 +466,7 @@ def _report() -> Any:
 def _args(**kw: Any) -> argparse.Namespace:
     base: dict[str, Any] = dict(
         json=False,
-        record=False,
+        toon=False,
         live=False,
         include_all=False,
         billing=None,
@@ -769,28 +769,12 @@ def test_serving_without_rows_or_database_says_so_never_blank() -> None:
 # ── review 1 reproductions ──────────────────────────────────────────────
 
 
-def test_a_later_touch_does_not_revive_an_expired_codex_window(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_later_touch_does_not_revive_an_expired_codex_window(tmp_path: Path) -> None:
     """Review 1.1: 97% used, reset an hour ago, file touched after the reset."""
     _rollout(tmp_path, _token_count(_week(97.0, NOW - timedelta(hours=1))), mtime=NOW)
     (r,) = CodexProbe(tmp_path).read(NOW)
     assert r.percent_left is None and "window ended" in (r.reason or "")
-    calls: list[Any] = []
-    monkeypatch.setattr(
-        view,
-        "_pools",
-        lambda s: view.PoolBook({"llm:codex:weekly": _pool("llm:codex:weekly")}),
-    )
-
-    def spy(*a: Any, **k: Any) -> bool:
-        calls.append(a)
-        return True
-
-    monkeypatch.setattr(view, "record_pool_report", spy)
-    data = view.collect(_empty_store(), now=NOW, probes=[CodexProbe(tmp_path)])
-    assert view.record(_empty_store(), data).recorded == ()
-    assert calls == []
+    assert view.fold_readings(view.PoolBook({}), [r], NOW) == {}
 
 
 def test_the_view_paces_a_reading_as_the_ledger_would(
@@ -874,88 +858,25 @@ def test_codex_reads_only_the_newest_rollout(tmp_path: Path) -> None:
     assert all(r.percent_left is None and r.reason == codex.NO_LIMITS for r in got)
 
 
-def _noted_view(percent: float = 60.0) -> Any:
-    reading = WindowReading(
-        "codex", "week", percent, NOW + timedelta(days=2), "codex rollout", NOW
-    )
-    return reading
-
-
-def test_a_failed_pool_write_is_kept_per_pool_and_exits_nonzero(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_load_refuses_to_write_and_does_not_open_a_store(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Review 1.5: a denied update printed ``failed`` and exited 0."""
-    monkeypatch.setattr(
-        view,
-        "_pools",
-        lambda s: view.PoolBook(
-            {
-                "llm:codex:weekly": _pool("llm:codex:weekly"),
-                "llm:claude-sub:5h": _pool("llm:claude-sub:5h"),
-            }
-        ),
-    )
+    import sys
 
-    def deny(store: Any, key: str, **kw: Any) -> bool:
-        if key == "llm:codex:weekly":
-            raise PermissionError("denied")
-        return True
+    from precis.cli.main import main
 
-    monkeypatch.setattr(view, "record_pool_report", deny)
-    claude = WindowReading(
-        "claude", "5h", 50.0, NOW + timedelta(hours=1), "claude_quota_snapshot", NOW
-    )
-    monkeypatch.setattr(
-        view,
-        "default_probes",
-        lambda s: [_Fixed("codex", _noted_view()), _Fixed("claude", claude)],
-    )
-    store = _empty_store()
-    monkeypatch.setattr(load_cli, "_open_store", lambda url: store)
-    args = _args(json=True, record=True)
+    def unexpected(*args: Any) -> None:
+        pytest.fail("the read-only command opened a store for --record")
+
+    monkeypatch.setattr(load_cli, "_open_store", unexpected)
+    monkeypatch.setattr(sys, "argv", ["precis", "load", "--record"])
     with pytest.raises(SystemExit) as exc:
-        load_cli.run(args)
-    assert exc.value.code == 1
-    out = json.loads(capsys.readouterr().out)
-    got = {r["key"]: (r["outcome"], r["failed"]) for r in out["recorded"]}
-    assert got == {
-        "llm:codex:weekly": ("failed (PermissionError)", True),
-        "llm:claude-sub:5h": ("recorded", False),
-    }
-
-
-def test_a_failed_pool_lookup_is_not_reported_as_a_missing_row() -> None:
-    """Review 1.5: an unreadable ledger is a failure, not ``no pool row``."""
-    data = view.collect(None, now=NOW, probes=[_Fixed("codex", _noted_view())])
-    done = view.record(_failing_store(psycopg.OperationalError("down")), data).recorded
-    assert [(r.key, r.failed) for r in done] == [("llm:codex:weekly", True)]
-    assert "pool lookup (OperationalError)" in done[0].outcome
-    assert "no pool row" not in done[0].outcome
-
-
-# ── review 2 reproductions: one parse boundary ──────────────────────────
-
-
-def _spy_record(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    calls: list[str] = []
-
-    def spy(store: Any, key: str, **kw: Any) -> bool:
-        calls.append(key)
-        return True
-
-    monkeypatch.setattr(view, "record_pool_report", spy)
-    return calls
-
-
-def _all_pools(monkeypatch: pytest.MonkeyPatch) -> None:
-    keys = set(view.POOL_KEYS.values())
-    monkeypatch.setattr(
-        view, "_pools", lambda s: view.PoolBook({k: _pool(k) for k in keys})
-    )
+        main()
+    assert exc.value.code == 2
 
 
 def test_a_thirty_day_codex_window_never_reaches_the_weekly_pool(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """Review 2.1: 43200 minutes at 96% used was named ``week`` and recorded."""
     month = {
@@ -966,11 +887,7 @@ def test_a_thirty_day_codex_window_never_reaches_the_weekly_pool(
     _rollout(tmp_path, _token_count(month))
     (r,) = CodexProbe(tmp_path).read(NOW)
     assert r.window == "43200m" and r.percent_left == 4.0
-    _all_pools(monkeypatch)
-    calls = _spy_record(monkeypatch)
-    data = view.collect(_empty_store(), now=NOW, probes=[CodexProbe(tmp_path)])
-    assert view.record(_empty_store(), data).recorded == ()
-    assert calls == []
+    assert view.fold_readings(view.PoolBook({}), [r], NOW) == {}
 
 
 @pytest.mark.parametrize(
@@ -998,7 +915,7 @@ def test_codex_names_only_the_two_exact_window_lengths(
 
 
 def test_an_invalid_reset_time_refuses_the_window_and_keeps_the_sibling(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """Review 2.2: ``resets_at="garbage"`` at 96% used became recordable."""
     bad = {"used_percent": 96.0, "window_minutes": 10_080, "resets_at": "garbage"}
@@ -1017,11 +934,10 @@ def test_an_invalid_reset_time_refuses_the_window_and_keeps_the_sibling(
         "seven_day": {"used_percentage": 20.0, "resets_at": "2026-12-12T00:00:00Z"},
     }
     store = _Snapshot(SimpleNamespace(ts=NOW, data={"windows": snap}))
-    _all_pools(monkeypatch)
-    calls = _spy_record(monkeypatch)
-    data = view.collect(_empty_store(), now=NOW, probes=[ClaudeProbe(store)])
-    view.record(_empty_store(), data)
-    assert calls == ["llm:claude-sub:7d"]
+    readings = ClaudeProbe(store).read(NOW)
+    folded = view.fold_readings(view.PoolBook({}), readings, NOW)
+    assert set(folded) == {"llm:claude-sub:7d"}
+    assert folded["llm:claude-sub:7d"].remaining_reported == 80.0
 
 
 def test_an_absent_reset_time_is_still_allowed() -> None:
@@ -1244,13 +1160,6 @@ def test_programming_errors_surface_from_probes_and_ledger_paths(
     with pytest.raises(AttributeError):
         view._pools(SimpleNamespace())
 
-    # Wrong record_pool_report signature surfaces as TypeError.
-    _all_pools(monkeypatch)
-    monkeypatch.setattr(view, "record_pool_report", lambda only_one: True)
-    data = view.collect(None, now=NOW, probes=[_Fixed("codex", _noted_view())])
-    with pytest.raises(TypeError):
-        view.record(_empty_store(), data)
-
     # _open_store does not swallow RuntimeError from Store.connect.
     from precis import store as store_mod
 
@@ -1301,10 +1210,10 @@ def test_hosts_handles_malformed_heartbeat_metadata() -> None:
 
 
 def test_codex_uses_event_timestamp_not_mtime_and_preserves_newer_ledger_report(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """Finding 3: a 09:00 token_count in a file touched at 12:00 is dated 09:00
-    and cannot overwrite an 11:00 ledger observation through record()."""
+    and cannot supersede an 11:00 ledger observation."""
     reset = NOW + timedelta(days=3)
     nine_am = NOW - timedelta(hours=3)
     eleven_am = NOW - timedelta(hours=1)
@@ -1316,43 +1225,20 @@ def test_codex_uses_event_timestamp_not_mtime_and_preserves_newer_ledger_report(
     (r,) = CodexProbe(tmp_path).read(NOW)
     assert r.measured_at == nine_am and r.percent_left == 20.0
 
-    ledger_state: dict[str, Any] = {"reported_at": eleven_am, "used": 45.0}
-
-    def fake_record(store: Any, key: str, **kw: Any) -> bool:
-        if kw["reported_at"] < ledger_state["reported_at"]:
-            return False
-        ledger_state["reported_at"] = kw["reported_at"]
-        ledger_state["used"] = kw["used"]
-        return True
-
-    _all_pools(monkeypatch)
-    monkeypatch.setattr(view, "record_pool_report", fake_record)
-    data = view.collect(_empty_store(), now=NOW, probes=[CodexProbe(tmp_path)])
-    done = view.record(_empty_store(), data).recorded
-    assert [(x.key, x.outcome, x.failed) for x in done] == [
-        ("llm:codex:weekly", "ignored: older report", False)
-    ]
-    assert ledger_state == {"reported_at": eleven_am, "used": 45.0}
+    stored = _pool("llm:codex:weekly", reported_at=eleven_am, used_reported=45.0)
+    book = view.PoolBook({stored.provider: stored})
+    assert view.fold_readings(book, [r], NOW)[stored.provider] is stored
 
 
-def test_codex_undated_event_does_not_supersede_dated_report(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Finding 3: an undated token_count event carries measured_at=None and is
-    skipped by record() rather than superseding a dated ledger report."""
+def test_codex_undated_event_does_not_supersede_dated_report(tmp_path: Path) -> None:
+    """An undated token count must leave a dated ledger report alone."""
     reset = NOW + timedelta(days=3)
     _rollout(tmp_path, _token_count(_week(80.0, reset), timestamp=None), mtime=NOW)
     (r,) = CodexProbe(tmp_path).read(NOW)
     assert r.percent_left == 20.0 and r.measured_at is None
-
-    _all_pools(monkeypatch)
-    calls = _spy_record(monkeypatch)
-    data = view.collect(_empty_store(), now=NOW, probes=[CodexProbe(tmp_path)])
-    done = view.record(_empty_store(), data).recorded
-    assert [(x.key, x.outcome, x.failed) for x in done] == [
-        ("llm:codex:weekly", "skipped: undated reading", False)
-    ]
-    assert calls == []
+    stored = _pool("llm:codex:weekly", reported_at=NOW)
+    book = view.PoolBook({stored.provider: stored})
+    assert view.fold_readings(book, [r], NOW)[stored.provider] is stored
 
 
 def test_overflowing_json_integer_is_rejected_without_discarding_siblings(
@@ -1601,3 +1487,57 @@ def test_to_toon_renders_two_tables_and_agy_env_keeps_ssh_client() -> None:
     assert "local · gpu-node-1 1r/0q 25%kv" in toon
     assert "claude -p --model fable" in toon
     assert "gpu-node-1\t1\t0\t25%\t0.50\t42%\t1\t12s ago" in toon
+
+
+@pytest.mark.db
+def test_load_reads_shipped_pools_and_overlay_on_a_read_only_connection(
+    store: Any,
+    content_db: psycopg.Connection[Any],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The observer can use the deployed ledger without a migration or a grant."""
+    import sys
+
+    from psycopg.conninfo import make_conninfo
+
+    from precis.cli.main import main
+    from precis.load.overlay_store import seed_overlay
+    from precis.store.migrate import packaged_migrator
+    from precis.testing.content import ACTOR
+
+    # Match the release source, including the gate scoped only to Fable.
+    assert content_db.execute(
+        "SELECT checksum FROM public._migrations WHERE version = %s",
+        ("0387_model_availability_pools",),
+    ).fetchall() == [
+        ("6d527b7886d9225ea4bc4b686c9b02bc580a312410d986b86afffcceddfa7852",)
+    ]
+    seed_overlay(content_db, actor=ACTOR)
+    content_db.commit()
+    assert packaged_migrator(store.dsn, use_baseline=False).apply_all() == []
+
+    def unexpected(*args: Any) -> None:
+        pytest.fail("a cached report must never launch probes")
+
+    monkeypatch.setattr(view, "default_probes", unexpected)
+    dsn = make_conninfo(store.dsn, options="-c default_transaction_read_only=on")
+    argv = ["precis", "load", "--database-url", dsn]
+    monkeypatch.setattr(sys, "argv", [*argv, "--json", "--all"])
+    capsys.readouterr()
+    main()
+    report = json.loads(capsys.readouterr().out)
+    assert report["readings"] == report["recorded"] == []
+    availability = report["availability"]
+    assert availability["overlay_error"] is None
+    rows = availability["rows"]
+    assert any(r["billing"] == "metered" for r in rows)
+    fable = next(r for r in rows if r["key"] == "claude-fable-5-2@claude_p/claude-sub")
+    assert fable["run"] == "claude -p --model fable"
+    assert fable["context_window"] == 1_000_000
+    assert not fable["missing_pools"]
+    monkeypatch.setattr(sys, "argv", [*argv, "--toon"])
+    main()
+    toon = capsys.readouterr().out
+    assert "claude -p --model fable" in toon
+    assert "overlay_error" not in toon

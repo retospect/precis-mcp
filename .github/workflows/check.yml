@@ -192,15 +192,7 @@ jobs:
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      # gr530285: dependabot merged pyproject-only bumps with no uv.lock
-      # regen; the gate's env sync then re-resolved on the spot and died
-      # fetching the private catpath git source (credentials exist only in
-      # the local keychain / image build). `uv lock --check` fails when
-      # pyproject.toml and uv.lock disagree; it lives in `plan` so a stale
-      # lock skips the whole shard fan-out via needs.plan. `--offline` is
-      # the no-credentials guarantee: an in-sync lock checks with zero
-      # fetches (verified against a cold cache), and a stale one exits red
-      # at the would-be catpath fetch instead of prompting for a Username.
+      # Verify the locked environment before scheduling test shards.
       - run: uv lock --check --offline
       - id: shape
         env:
@@ -331,19 +323,8 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      # `--all-extras`, not the bare env: mypy needs every optional dep
-      # importable or it reports `import-not-found` for fastapi/markupsafe
-      # (the [web] extra) and flips the `type: ignore`s guarding the asa
-      # bridge to `unused-ignore`. This matches the ship gate, whose dev
-      # image installs `uv sync --all-extras` — note `--extra all` is NOT
-      # the same set (`asa` is deliberately outside `[all]`).
-      # `catalyst`/`catalyst-gpu` are subtracted: their `autocatpath` is a
-      # private-repo git source ([tool.uv.sources]; auth exists only in the
-      # local keychain and the image build's gh_token secret), so an
-      # unauthenticated runner can't fetch it. mypy stays sound without it
-      # via the `autocatpath.*` ignore_missing_imports override; real-type
-      # coverage still happens in the ship gate's dev image.
-      - run: uv run --all-extras --no-extra catalyst --no-extra catalyst-gpu mypy src tests
+      # Type-check with the same development dependencies as the ship gate.
+      - run: uv run --group dev mypy src tests
       # Import contracts moved here from the --quick pre-qland lint
       # (Reto 2026-10-30: --quick is ruff + secret scan only).
       - run: uv run lint-imports
@@ -418,7 +399,7 @@ jobs:
       - run: |
           mapfile -t ids < <(jq -r '.[]' <<<"$FAILED_IDS")
           printf 'failed-first: %s\n' "${ids[@]}"
-          P=(uv run --all-extras --no-extra catalyst --no-extra catalyst-gpu pytest)
+          P=(uv run --group dev pytest)
           if ! "${P[@]}" --collect-only -q "${ids[@]}" >/dev/null 2>&1; then
             echo "failed-first: ids no longer collect — deferring to the matrix"
             exit 0
@@ -531,7 +512,7 @@ jobs:
           # failure); sorted keeps each subtree contiguous.
           mapfile -t files < <(jq -r --arg k "${{ matrix.shard }}" '.[$k][]' <<<"$GATE_FAST_FILES")
           echo "gate-fast shard ${{ matrix.shard }}: collecting ${#files[@]} files"
-          P=(uv run --all-extras --no-extra catalyst --no-extra catalyst-gpu pytest -m "not nightly")
+          P=(uv run --group dev pytest -m "not nightly")
           "${P[@]}" "${files[@]}" --junitxml=junit.xml
         env:
           GATE_FAST_FILES: ${{ needs.plan.outputs.gate_fast_files }}
@@ -721,7 +702,7 @@ jobs:
       - run: |
           mapfile -t files < <(jq -r --arg k "${{ matrix.shard }}" '.[$k][]' <<<"$SHARD_FILES")
           echo "shard ${{ matrix.shard }}: collecting ${#files[@]} files"
-          P=(uv run --all-extras --no-extra catalyst --no-extra catalyst-gpu pytest --shard ${{ matrix.shard }}/${{ needs.plan.outputs.shards }}${{ needs.plan.outputs.full != 'true' && ' -m "not nightly"' || '' }})
+          P=(uv run --group dev pytest --shard ${{ matrix.shard }}/${{ needs.plan.outputs.shards }}${{ needs.plan.outputs.full != 'true' && ' -m "not nightly"' || '' }})
           "${P[@]}" "${files[@]}" --junitxml=junit.xml
         env:
           SHARD_FILES: ${{ needs.plan.outputs.shard_files }}
@@ -775,7 +756,7 @@ jobs:
       - run: |
           uv tool install 'shellcheck-py==0.11.0.1'
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - run: uv run --all-extras --no-extra catalyst --no-extra catalyst-gpu pytest --shard ${{ matrix.shard }}/4 -m 'not db and not slow'
+      - run: uv run --group dev pytest --shard ${{ matrix.shard }}/4 -m 'not db and not slow'
 
   # Nightly per-test coverage DB — the measured tier for
   # scripts/impacted-tests (ship --checked / test --selected / gate-fast).
@@ -890,7 +871,7 @@ jobs:
           echo "coverage-db shard ${SHARD}/${TOTAL_SHARDS}: collecting ${#files[@]} files"
           rm -f "$PRECIS_COVERAGE_OUTCOME_FILE"
           rc=0
-          uv run --all-extras --no-extra catalyst --no-extra catalyst-gpu \
+          uv run --group dev \
             pytest -v --shard "${SHARD}/${TOTAL_SHARDS}" \
             -m 'not no_cov and not nightly' --cov=src --cov-context=test --cov-report= \
             --durations=25 --junitxml=coverage-junit.xml "${files[@]}" || rc=$?
@@ -1082,7 +1063,7 @@ jobs:
       # and the platform-gated ones (marker-pdf, tblite) carry their own
       # environment markers.
       - run: >-
-          uv run --all-extras --no-extra catalyst --no-extra catalyst-gpu
+          uv run --group dev
           pytest --shard ${{ matrix.shard }}/2 -v --durations=25 --junitxml=macos-junit.xml
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

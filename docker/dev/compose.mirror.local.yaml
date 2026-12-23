@@ -81,37 +81,11 @@ services:
       context: ../..
       dockerfile: docker/Dockerfile
       target: dev
-      # Python 3.13 here, NOT the Dockerfile's 3.12 default (gr458726). The
-      # ship gate (check.yml) is 3.13-only, so a local gate on 3.12 tested a
-      # version main is not gated on and a full green /go said nothing about
-      # it. Scoped to this dev/gate build on Reto's 2026-10-01 ruling: the
-      # deployed runtime, agent and code-task images keep the Dockerfile
-      # default, because moving those is a fleet Python upgrade (rebuild on
-      # every host, torch/marker re-resolved, a torch change = full re-embed).
-      # The digest is the multi-arch index for python:3.13-slim-bookworm;
-      # mirror.gcr.io serves the same digest, so the mirror fallback holds.
+      # Match the release gate's Python version and dependency group.
       args:
         PYTHON_IMAGE: mirror.gcr.io/library/python
         PYTHON_DIGEST: sha256:2325bb286ec344af3e5898cc224b5844e2707ac6e26b1632516fd3edc84a5e26
-        # Same as compose.yaml: this build is the PRIVATE dev/agent image —
-        # restore the catalyst extras the Dockerfile default subtracts for
-        # the credential-less public GHCR build. autocatpath fetches
-        # through the gh_token secret below.
-        PRECIS_DEPS_EXTRAS: --all-extras
-      # Seed the models stage from the local :premodels tag so a dep bump
-      # doesn't cascade into a ~3.8 GB model re-bake (models sits downstream
-      # of deps). scripts/build-image guarantees the tag exists before
-      # building; without this the Dockerfile's `FROM scratch AS premodels`
-      # placeholder wins and bake-models.py refetches everything.
-      additional_contexts:
-        premodels: docker-image://precis-mcp:premodels
-      # GitHub token for the autocatpath layer — the catpath repo is
-      # private, so an unauthenticated `git fetch` inside the build fails.
-      # scripts/build-image exports GH_TOKEN (from `gh auth token`); a
-      # BuildKit secret never lands in an image layer. Empty is fine when
-      # the repo is reachable anonymously.
-      secrets:
-        - gh_token
+        PRECIS_DEPS_EXTRAS: --group dev
     working_dir: /app
     # One runaway gate/dev container OOMs inside its own cgroup (exit 137,
     # reported by scripts/test|ship via gate_oom_note) instead of the VM
@@ -208,7 +182,3 @@ volumes:
   # project from the worktree — so sibling worktrees get their own gate cache
   # and can never corrupt each other's mypy state.
   gate-cache:
-
-secrets:
-  gh_token:
-    environment: GH_TOKEN

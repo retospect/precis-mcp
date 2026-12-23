@@ -12,12 +12,9 @@ Fixture and helpers: ``tests/test_core_gate_pipeline.py``.
 
 from __future__ import annotations
 
-import subprocess
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -28,7 +25,6 @@ from mcp_dispatch_pg import Content
 
 from precis.content import copied_layout_kinds, gate, registry
 from precis.content.handler import ContentHandler
-from precis.content.kinds.gripe import GripeHandler
 from precis.content.kinds.todo import TodoHandler
 from precis.errors import BadInput, Denied, Gone, NotFound
 from precis.mcpd.host import get_host
@@ -36,7 +32,8 @@ from precis.testing.content import ACTOR, register_type, registry_rows
 from precis.testing.db import connection_dsn
 from precis.todocore import plan
 from precis.utils.db import with_tcp_keepalive
-from precis.workers.job_types import land_slice, plan_dispatch, run_slice
+from tests._issue_fixture import IssueFixture
+from tests._issue_fixture import issue_registry as issue_registry
 from tests.test_core_gate_pipeline import (
     HIDDEN,
     LedgerHandler,
@@ -88,12 +85,12 @@ def test_the_system_writer_retires_and_restores_a_comment(
     body = writer.delete(id=named).body
     assert gone.handle in body and root.handle in body and "restore" in body, body
     assert not _live(core, gone) and _live(core, kept) and _live(core, root)
-    shown, _ = _call(core, "get", {"kind": kind, "id": root.id, "view": "full"})
+    shown, _ = _call(core, "get", {"kind": kind, "id": root.id, "view": "fisheye"})
     assert HIDDEN not in shown and kept.handle in shown, shown
 
     assert "Restored" in writer.delete(id=named, restore=True).body
     assert _live(core, gone)
-    shown, _ = _call(core, "get", {"kind": kind, "id": root.id, "view": "full"})
+    shown, _ = _call(core, "get", {"kind": kind, "id": root.id, "view": "fisheye"})
     assert HIDDEN in shown, shown
 
 
@@ -328,55 +325,24 @@ def test_a_refused_retire_leaves_the_rewritten_brief(
     rebuild back into a re-land of the old branch."""
     todo = core.content.put("todo", title="slice", text="build it")
     brief = core.content.put("todo_comment", text="brief: rebuild on X", under=todo.id)
-    store = SimpleNamespace(pool=core.pool)
-    since = brief.created_at - timedelta(seconds=1)
-    assert plan_dispatch._brief_rewritten(store, todo.id, since) is True
     said = _attempt(core, "todo", brief)
-    assert plan_dispatch._brief_rewritten(store, todo.id, since) is True
+    retained = core.content.get(brief.id, follow=False)[0]
+    assert retained.retired_at is None and retained.text == brief.text
     _refused("todo", said)
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_refused_retire_leaves_the_moot_verdict(
-    core: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, kind: str
+def test_a_refused_retire_keeps_the_failure_evidence(
+    core: SimpleNamespace, kind: str
 ) -> None:
-    """Gemini F2: hiding the comment, on the plan's gripe or on the slice's
-    todo, that names a still-red test let the moot fallback certify the
-    claim and close the slice."""
-    gripe = core.content.put("gripe", title="red", text="tests/test_green.py fails")
-    todo = core.content.put("todo", title="fix", text="make it green")
+    parent = core.content.put(kind, title="Fix regression", text="Failure report")
     red = core.content.put(
-        f"{kind}_comment",
-        text="and tests/test_red.py still fails",
-        under=gripe.id if kind == "gripe" else todo.id,
+        f"{kind}_comment", text="tests/test_red.py still fails", under=parent.id
     )
-    monkeypatch.setattr(run_slice.compute_launch, "check", lambda: None)
-    monkeypatch.setattr(run_slice, "_plan_root", lambda store, todo_id: todo.id)
-    monkeypatch.setattr(land_slice, "_plan_gripe", lambda store, tag: gripe.id)
-    monkeypatch.setattr(run_slice, "_plan_chain_ids", lambda *a: {todo.id})
-    monkeypatch.setattr(run_slice, "_open_tag_values", lambda *a: [])
-    monkeypatch.setattr(run_slice, "_fetch_main", lambda *a, **k: None)
-    monkeypatch.setattr(
-        run_slice,
-        "_git",
-        lambda args, cwd, **kw: subprocess.CompletedProcess(args, 0, "unrelated", ""),
-    )
-    monkeypatch.setattr(
-        run_slice,
-        "_tests_green_on_main",
-        lambda tree, tests, base, *, store=None: "tests/test_red.py" not in tests,
-    )
-    store = SimpleNamespace(pool=core.pool)
-
-    def verdict() -> Any:
-        return run_slice._verified_moot(
-            store, Path("."), "moot: abcdef1 fixed already", todo.id
-        )
-
-    assert verdict() is None
     said = _attempt(core, kind, red)
-    assert verdict() is None
     _refused(kind, said)
+    retained = core.content.get(red.id, follow=False)[0]
+    assert retained.retired_at is None and retained.text == red.text
 
 
 # ------------------------------------------------ the race with the root
@@ -408,7 +374,7 @@ def committed(
         )
 
     # The system writer is the handler's flag, not its actor.
-    writer = GripeHandler(SimpleNamespace(connection=connect), actor=ACTOR)
+    writer = IssueFixture(SimpleNamespace(connection=connect), actor=ACTOR)
     writer._system = True
     with ThreadPoolExecutor(max_workers=1) as other:
         yield SimpleNamespace(
@@ -526,7 +492,7 @@ def test_the_public_destroy_with_a_comment_number_names_the_correction(
     assert f'create {{"path": "{kind}/put", "id": 470905' in part.text, part.text
 
 
-@pytest.mark.parametrize("cls", [GripeHandler, TodoHandler])
+@pytest.mark.parametrize("cls", [IssueFixture, TodoHandler])
 @pytest.mark.parametrize("restore", [False, True])
 def test_the_direct_door_names_the_public_correction(
     monkeypatch: pytest.MonkeyPatch, cls: type[ContentHandler], restore: bool
@@ -557,4 +523,4 @@ def test_every_kind_with_comments_says_whether_they_are_evidence() -> None:
         and "comments_are_evidence" not in vars(cls)
     )
     assert undeclared == []
-    assert GripeHandler.comments_are_evidence and TodoHandler.comments_are_evidence
+    assert IssueFixture.comments_are_evidence and TodoHandler.comments_are_evidence

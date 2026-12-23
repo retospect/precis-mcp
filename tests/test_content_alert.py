@@ -35,7 +35,6 @@ from precis.content.handler import ConnectionSource
 from precis.content.kinds.alert import (
     ACKED,
     NAME_SCHEME,
-    PAGE,
     RESOLVED,
     SEEN,
     AlertHandler,
@@ -328,16 +327,18 @@ def test_a_copied_open_alert_is_adopted_by_its_next_sighting(
     store: Store, content: Content, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The copy carried open alerts without the name: the next raise finds
-    them by tag and data, names them, and moves their detail into the text."""
+    them by tag and data and names them after backfill."""
     copied = content.put(
         "alert",
         title="disk / at 97%",
+        text="3 GB free",
         data={
             "alert_source": "disk_check",
             "fingerprint": "host-a:/",
             "severity": "warn",
             "detail": "3 GB free",
             "seen_count": 4,
+            "rule_id": alert_ids.rule_id("disk_check", "host-a:/"),
         },
         tags=["alert-state:open", "alert-source:disk_check", "severity:warn"],
     )
@@ -353,7 +354,7 @@ def test_a_copied_open_alert_is_adopted_by_its_next_sighting(
     assert _raise(store) == (copied.id, False)
     row = _one(content, copied.id)
     assert row.text == "3 GB free"
-    assert isinstance(row.data, dict) and "detail" not in row.data
+    assert row.hash == copied.hash
     assert _state(row, SEEN, "count") == 5
     assert len(_alerts(content)) == 1
 
@@ -383,42 +384,24 @@ def test_raise_links_its_subject(store: Store, content: Content) -> None:
     assert is_new and other is not None
 
 
-def test_an_undelivered_page_is_record_state_until_a_sighting_sends_it(
+def test_opening_attempts_chat_once_even_on_failure(
     store: Store,
     content: Content,
-    content_db: psycopg.Connection[Any],
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
 ) -> None:
-    """On core the pending page lives on the alert record, as state."""
-    spool = tmp_path / "spool"
-    monkeypatch.setenv(alerts.OPS_ALERT_TARGET_ENV, "discord/1/2")
-    monkeypatch.setenv(alerts.OPS_SPOOL_DIR_ENV, str(spool))
-    # The message kind is not on core: a copied database spools every page.
-    monkeypatch.setattr(alerts, "stood_down", lambda s: True)
-
-    def nursery_pass() -> int:
-        alert_id, is_new = _raise(store, severity="critical")
-        if is_new:
-            alerts.notify_critical_alert(
-                store, "disk full", "3 GB", fingerprint="host-a:/"
-            )
-        assert alert_id is not None
-        return alert_id
-
-    alert_id = nursery_pass()
-    page = _one(content, alert_id).state[PAGE]
-    assert isinstance(page, dict) and page["title"] == "🚨 disk full"
-    hash_before = _one(content, alert_id).hash
-    spool.mkdir()
-    nursery_pass()
-    assert PAGE not in _one(content, alert_id).state
-    assert _one(content, alert_id).hash == hash_before
-    assert len(list(spool.glob("*.json"))) == 1
-    stamps = state_stamps(content_db, alert_id)
-    nursery_pass()
-    assert len(list(spool.glob("*.json"))) == 1
-    assert state_stamps(content_db, alert_id) == stamps
+    notify = Mock(side_effect=OSError("chat offline"))
+    plugin = Mock()
+    plugin.load.return_value = notify
+    monkeypatch.setattr(alerts, "entry_points", lambda **kw: [plugin])
+    key, opened = _raise(store)
+    assert opened and key
+    original = _one(content, key).hash
+    for _ in range(50):
+        assert _raise(store) == (key, False)
+    assert _one(content, key).hash == original
+    notify.assert_called_once()
+    assert "3 GB free" in notify.call_args.kwargs["text"]
+    assert alerts.list_open_alerts(store)[0]["ref_id"] == key
 
 
 def test_the_release_page_spools_a_real_file_on_a_copied_database(
@@ -429,14 +412,15 @@ def test_the_release_page_spools_a_real_file_on_a_copied_database(
 ) -> None:
     """Finding 8: no mocked queue. A copied database (the real stood_down
     over a copy ledger that says copied) puts the page on the spool."""
-    from precis.workers.job_types import plan_dispatch as tick
-
     monkeypatch.setattr(alerts, "stood_down", REAL_STOOD_DOWN)
     monkeypatch.setattr(api, "is_copied", lambda s: True)
     monkeypatch.setenv(alerts.OPS_ALERT_TARGET_ENV, "discord/1/2")
     monkeypatch.setenv(alerts.OPS_SPOOL_DIR_ENV, str(tmp_path))
-    tick._page_release_hold(
-        store, cast(Any, SimpleNamespace(id=1)), 2, "waiting", "release"
+    alerts.queue_ops_message(
+        store,
+        "coordinator ask td2 holds release",
+        "Waiting for td2",
+        reason="release-hold td2",
     )
     (drop,) = list(tmp_path.glob("*.json"))
     data = json.loads(drop.read_text(encoding="utf-8"))
@@ -745,36 +729,52 @@ def test_quiet_resolve_rechecks_a_sighting_made_after_its_scan(
     assert "alert-state:open" in row.tags
 
 
-def test_a_pending_core_page_is_claimed_by_one_worker(
+@pytest.mark.parametrize(
+    ("add", "remove"),
+    [
+        (["alert-state:resolved", "ack:2h"], []),
+        (["alert-state:resolved", "alert-state:open"], []),
+        (["ack:2h", "ack:5m"], []),
+        (["ack:5m"], ["ack"]),
+        ([], ["alert-state:resolved"]),
+    ],
+)
+def test_bad_lifecycle_never_mutates(
     store: Store,
-    content_db: psycopg.Connection[Any],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    content: Content,
+    runtime: PrecisRuntime,
+    add: list[str],
+    remove: list[str],
 ) -> None:
-    """Review B3: while another transaction holds the alert, a retry skips
-    it; once released, one retry sends it and later ones find nothing."""
-    connect = _committed_core(store, content_db, monkeypatch)
-    monkeypatch.setattr(alerts, "stood_down", lambda s: True)
-    spool = tmp_path / "spool"
-    monkeypatch.setenv(alerts.OPS_ALERT_TARGET_ENV, "discord/1/2")
-    monkeypatch.setenv(alerts.OPS_SPOOL_DIR_ENV, str(spool))
-    alert_id, _ = _raise(store, severity="critical")
-    assert alert_id is not None
-    alerts.notify_critical_alert(store, "disk full", fingerprint="host-a:/")
-    assert PAGE in Content(content_db, actor=ACTOR).get(alert_id)[0].state
-    spool.mkdir()
-    other = connect()
-    try:
-        Content(other, actor=ACTOR).lock([alert_id], wait=True)
-        assert alerts.deliver_pending_pages(store) == 0
-        assert list(spool.glob("*.json")) == []
-    finally:
-        other.rollback()
-        other.close()
-    assert alerts.deliver_pending_pages(store) == 1
-    assert alerts.deliver_pending_pages(store) == 0
-    assert len(list(spool.glob("*.json"))) == 1
-    assert PAGE not in Content(content_db, actor=ACTOR).get(alert_id)[0].state
+    key, _ = _raise(store)
+    assert key
+    original = _one(content, key)
+    _, failed = runtime.dispatch_with_status(
+        "tag", {"kind": "alert", "id": key, "add": add, "remove": remove}
+    )
+    assert failed and _one(content, key).state == original.state
+    assert _one(content, key).tags == original.tags
+
+
+def test_unack_rollback_and_detail(
+    store: Store, content: Content, runtime: PrecisRuntime
+) -> None:
+    a, _ = _raise(store)
+    b, _ = _raise(store, fingerprint="host-b:/")
+    assert a and b
+    for handle in (a, "/open", "disk_check/host-a:/"):
+        body, failed = runtime.dispatch_with_status(
+            "get", {"kind": "alert", "id": handle}
+        )
+        assert not failed and "3 GB free" in body
+    alerts.resolve_alert(store, b)
+    runtime.dispatch_with_status("tag", {"kind": "alert", "id": a, "add": ["ack:1h"]})
+    _, failed = runtime.dispatch_with_status(
+        "tag", {"kind": "alert", "id": [a, b], "remove": ["ack"]}
+    )
+    assert failed and ACKED in _one(content, a).state
+    runtime.dispatch_with_status("tag", {"kind": "alert", "id": a, "remove": ["ack"]})
+    assert ACKED not in _one(content, a).state
 
 
 def test_concurrent_raises_of_one_condition_make_one_record(
@@ -795,3 +795,33 @@ def test_concurrent_raises_of_one_condition_make_one_record(
     assert sum(is_new for _, is_new in results) == 1
     assert len({alert_id for alert_id, _ in results}) == 1
     assert Content(content_db, actor=ACTOR).find(types="alert", count=True) == 1
+
+
+def test_daily_backfill_copies_verbatim_and_preserves_existing_payload(
+    content_db: psycopg.Connection[Any], content: Content
+) -> None:
+    script = (
+        Path(__file__).parents[1] / "scripts" / "backfill-daily-work.sql"
+    ).read_text(encoding="utf-8")
+    # Keep the fixture rollback in charge of the transaction.
+    sql = script.split("BEGIN;", 1)[1].rsplit("COMMIT;", 1)[0]
+    detail = "First line\r\nNext line\n  Indented Ω"
+    data: dict[str, Any] = {"detail": detail, "severity": "warn"}
+    original = content.put("alert", title="Test", data=data)
+    reference = content.put("alert", title="Test", data=data, text=detail)
+    untouched = [
+        content.put("alert", title="Keep", text="Newer text", data=data),
+        content.put("alert", title="Empty", data={"detail": ""}),
+        content.put("alert", title="Null", data={"detail": None}),
+        content.put("alert", title="Structured", data={"detail": ["lines"]}),
+        content.put("memory", title="Other type", data=data),
+    ]
+    for _ in range(2):
+        content_db.execute(sql)
+        row = _one(content, original.id)
+        assert row.text == detail and row.data == original.data
+        assert row.hash == reference.hash
+        for item in untouched:
+            assert _one(content, item.id).hash == item.hash
+    hits = content.find(types="alert", q="Indented", by="words")
+    assert isinstance(hits, list) and original.id in {r.id for r in hits}

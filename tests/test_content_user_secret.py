@@ -23,11 +23,12 @@ from mcp_dispatch_pg import Content
 import precis.content as api
 from precis.content import gate, registry
 from precis.content.handler import ConnectionSource, ContentHandler
-from precis.content.kinds.gripe import GripeHandler
 from precis.content.user_secret import is_user_secret, refuse_user_secret
 from precis.errors import BadInput
 from precis.testing.content import ACTOR, register_type, registry_rows
 from precis.testing.jobrun import seed_actor
+from tests._issue_fixture import IssueFixture
+from tests._issue_fixture import issue_registry as issue_registry
 
 #: Spellings every door accepts as a tag name's shape: refused by the rule.
 _SPELLINGS = (
@@ -282,13 +283,13 @@ def test_no_door_of_a_kind_adds_a_user_secret_tag(
 def test_the_system_writer_stores_nothing(
     content_db: psycopg.Connection[Any], name: str
 ) -> None:
-    door, _ = _door(content_db, GripeHandler)
+    door, _ = _door(content_db, IssueFixture)
     # Production's copy holds the system actor; this minimal fixture does not.
     seed_actor(content_db, "system")
-    before = (_stored_secret_tags(content_db), _records(content_db, GripeHandler))
+    before = (_stored_secret_tags(content_db), _records(content_db, IssueFixture))
     with pytest.raises(BadInput, match=_REFUSED):
         door.put_system("a digest", title="digest", tags=["topic:fine", name])
-    assert (_stored_secret_tags(content_db), _records(content_db, GripeHandler)) == (
+    assert (_stored_secret_tags(content_db), _records(content_db, IssueFixture)) == (
         before
     )
     # The same writer still stores an ordinary record.
@@ -305,8 +306,8 @@ def test_a_refused_gripe_put_logs_none_of_its_prose(
 ) -> None:
     """Gripe logs every put's payload before the gate; a log line outlives the
     rollback, so a secret put is refused before it (new record and comment)."""
-    assert GripeHandler.log_puts
-    door, content = _door(content_db, GripeHandler)
+    assert IssueFixture.log_puts
+    door, content = _door(content_db, IssueFixture)
     parent = content.put("gripe", title="parent", text="parent", tags=["STATUS:open"])
     caplog.set_level(logging.DEBUG)
     with pytest.raises(BadInput, match=_REFUSED):

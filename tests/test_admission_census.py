@@ -4,11 +4,8 @@ The heartbeat census (:func:`precis.workers.heartbeat._admission_census`)
 folds ``ps``/``docker`` output into over-threshold load, matches it to
 live ``resource_slot_holds`` local holder pids / running-job handles and
 container names / init-managed services, and publishes
-``meta.unadmitted`` (+``beats``), ``admitted_
-mem_mb``/``used_mem_mb`` and ``meta.footprint_drift`` on
-``host_heartbeat``. Nursery's ``unadmitted-load`` fires only once an
-entry has persisted two beats; ``footprint-drift`` covers host drift and
-the ``job_footprint_summary`` p95/p50 spread.
+``meta.unadmitted``, ``admitted_mem_mb``, ``used_mem_mb`` and footprint drift on
+``host_heartbeat``.
 """
 
 from __future__ import annotations
@@ -16,19 +13,25 @@ from __future__ import annotations
 import platform
 import socket
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from precis import jobapi, jobrun
 from precis.store import Store
 from precis.store._resource_slots_ops import insert_slot_hold
-from precis.store.types import Tag
-from precis.workers import capability_probe, nursery
+from precis.testing import jobrun as fixtures
+from precis.workers import capability_probe
 from precis.workers import heartbeat as hb
 
 pytestmark = pytest.mark.db
+
+
+job_store_connection = fixtures.job_store_connection
+job_run_enabled = fixtures.job_run_enabled
 
 
 def _row(
@@ -89,20 +92,25 @@ def _stub_census_io(
 def _mint_running_job(
     store, host, *, handle=None, container=None, params=None, lease_host=None
 ):
-    meta = {
-        "executor": "ssh_node",
-        "job_type": "fake",
-        "lease_host": lease_host or host,
-    }
-    if handle:
-        meta["compute_handle"] = handle
-    if container:
-        meta["container"] = container
-    if params:
-        meta["params"] = params
-    ref = store.insert_ref(kind="job", slug=None, title="j", meta=meta)
-    store.add_tag(ref.id, Tag.parse_strict("STATUS:running"), set_by="agent")
-    return int(ref.id)
+    with store.pool.connection() as conn:
+        fixtures.seed_actor(conn, "writer")
+        fixtures.seed_actor(conn, jobapi.WORKER_ACTOR)
+        number, created = jobrun.put(
+            conn,
+            "fake",
+            "ssh_node",
+            "writer",
+            params=params,
+            target_host=host,
+            data={"container": container} if container else None,
+        )
+        assert created
+        owner = jobrun.Holder(lease_host or host, "worker", "boot")
+        assert jobrun.take(conn, number, owner, timedelta(minutes=5))
+        if handle:
+            assert jobrun.handle_set(conn, number, owner, handle)
+        conn.commit()
+        return number
 
 
 def _mint_hold(store, host, units, holder, *, holder_identity=None):
@@ -344,8 +352,12 @@ def test_census_matches_hold_pid(store, monkeypatch):
     assert meta["admitted_mem_mb"] == 2048
 
 
-def test_census_matches_running_job_handles(store, monkeypatch):
+@pytest.mark.usefixtures("job_run_enabled")
+@pytest.mark.parametrize("enabled", [True, False])
+def test_census_matches_running_job_handles(store, monkeypatch, enabled):
     host = "census-h4"
+    if not enabled:
+        monkeypatch.delenv("PRECIS_JOB_RUN", raising=False)
     _mint_running_job(store, host, handle={"pid": 940, "pgid": 940})
     _stub_census_io(
         monkeypatch,
@@ -483,6 +495,7 @@ def test_census_admits_descendants_of_a_named_job_child(store, monkeypatch):
     assert meta["unadmitted"] == []
 
 
+@pytest.mark.usefixtures("job_run_enabled")
 def test_census_admits_descendant_groups_of_a_job_launch(store, monkeypatch):
     """gr822654: an agent CLI runs each tool command in its own process
     group — a fresh session, even — so a heavy ``bash``/``uv`` exec inside
@@ -610,6 +623,7 @@ def test_census_holder_host_column_decides(store, monkeypatch):
     assert keys == {"pgid:930"}
 
 
+@pytest.mark.usefixtures("job_run_enabled")
 def test_census_builder_identity_shares_host_admissions(store, monkeypatch):
     """gr829137: a ``<host>-<user>`` builder identity's census reads the
     whole machine's admission ledger — the deploy identity's holds and
@@ -633,6 +647,7 @@ def test_census_builder_identity_shares_host_admissions(store, monkeypatch):
     assert meta["admitted_mem_mb"] == 2048
 
 
+@pytest.mark.usefixtures("job_run_enabled")
 def test_census_deploy_identity_shares_builder_admissions(store, monkeypatch):
     """gr829137, the reverse direction: the deploy identity's census
     reads its ``<host>-<user>`` branch too — a sibling builder's holds
@@ -733,6 +748,7 @@ def test_census_service_holder_name_keeps_inner_colons(store, monkeypatch):
     assert [s["name"] for s in meta["worker_services"]] == ["we:ird"]
 
 
+@pytest.mark.usefixtures("job_run_enabled")
 def test_census_matches_job_container_and_flags_strays(store, monkeypatch):
     host = "census-h5"
     _mint_running_job(store, host, container="precis-job-1")
@@ -799,6 +815,7 @@ def test_census_container_attributed_by_hold_pid(store, monkeypatch):
     assert hb._admission_census(store, host)["unadmitted"] == []
 
 
+@pytest.mark.usefixtures("job_run_enabled")
 def test_census_container_attributed_by_job_handle(store, monkeypatch):
     """A running job's ``compute_handle`` pid inside the container also
     attributes it."""
@@ -821,6 +838,7 @@ def test_census_container_attributed_by_job_handle(store, monkeypatch):
     assert hb._admission_census(store, host)["unadmitted"] == []
 
 
+@pytest.mark.usefixtures("job_run_enabled")
 def test_census_container_attributed_by_job_name(store, monkeypatch):
     """``sandbox-<job_ref_id>`` (claude_docker's ``container_name``) names
     the job row itself — resolves to its running job even when
@@ -853,6 +871,7 @@ def test_census_container_attributed_by_job_name(store, monkeypatch):
     assert {e["key"] for e in meta["unadmitted"]} == {"container:stack-db-1"}
 
 
+@pytest.mark.usefixtures("job_run_enabled")
 def test_census_container_attributed_by_subject_ref(store, monkeypatch):
     """The compute launchers name their container after the *subject*
     ref, never the job (gr657246 review — matching ``precis-job-<id>``
@@ -934,10 +953,14 @@ def test_census_container_below_threshold_not_flagged(store, monkeypatch):
     assert {e["key"] for e in meta["unadmitted"]} == {"container:hot"}
 
 
-def test_census_container_matches_on_execution_host(store, monkeypatch):
+@pytest.mark.usefixtures("job_run_enabled")
+@pytest.mark.parametrize("enabled", [True, False])
+def test_census_container_matches_on_execution_host(store, monkeypatch, enabled):
     """Claimed on ``claimer`` but launched on ``target_node``: the
     container is admitted on the target, never flagged-or-matched on the
     claimant; the claimant's pid handle stays on the claimant."""
+    if not enabled:
+        monkeypatch.delenv("PRECIS_JOB_RUN", raising=False)
     target, claimer = "census-tgt", "census-clm"
     sid = 2**31 + 9
     _mint_running_job(
@@ -1336,124 +1359,6 @@ def test_census_skips_a_binary_run_receipt(
 def test_census_ps_failure_writes_nothing(store, monkeypatch):
     monkeypatch.setattr(hb, "_collect_process_rows", lambda: None)
     assert hb._admission_census(store, "census-h9") == {}
-
-
-# ── nursery: unadmitted-load ──────────────────────────────────────────
-
-
-def _beat_unadmitted(store, host, entries):
-    store.record_heartbeat(host, meta={"unadmitted": entries})
-
-
-def test_unadmitted_load_fires_on_second_beat(store):
-    one = [{"key": "pgid:1", "comm": "a", "rss_mb": 800, "cpu": 0, "beats": 1}]
-    two = [{"key": "pgid:1", "comm": "a", "rss_mb": 800, "cpu": 0, "beats": 2}]
-    _beat_unadmitted(store, "nur-h1", one)
-    assert nursery._detect_unadmitted_load(store) == []
-    _beat_unadmitted(store, "nur-h1", two)
-    out = nursery._detect_unadmitted_load(store)
-    (s,) = [s for s in out if s.fingerprint_key == "unadmitted-load:nur-h1"]
-    assert s.category == "unadmitted-load" and "nur-h1" in s.title
-
-
-def test_unadmitted_load_detail_names_container_and_resident_key(store):
-    """gr824464: an image-only alert left the operator unable to say which
-    container to stop or declare; the detail names it and its key."""
-    entries = [
-        {
-            "key": "container:pg-scratch",
-            "comm": "pgvector/pgvector:pg17",
-            "rss_mb": 880.1,
-            "cpu": 0.0,
-            "beats": 3,
-            "container": "pg-scratch",
-        },
-        {
-            "key": "pgid:42",
-            "comm": "python3",
-            "rss_mb": 600,
-            "cpu": 0,
-            "beats": 2,
-            "pgid": 42,
-        },
-    ]
-    _beat_unadmitted(store, "nur-h3", entries)
-    out = nursery._detect_unadmitted_load(store)
-    (s,) = [s for s in out if s.fingerprint_key == "unadmitted-load:nur-h3"]
-    assert "container pg-scratch (pgvector/pgvector:pg17) mem=880.1MB" in s.detail
-    assert "python3 (pgid 42) mem=600MB" in s.detail
-    assert "census.resident.nur-h3:*:pg-scratch" in s.detail
-
-
-def test_unadmitted_load_ignores_stale_rows(store):
-    entries = [{"key": "pgid:1", "comm": "a", "rss_mb": 800, "cpu": 0, "beats": 5}]
-    _beat_unadmitted(store, "nur-h2", entries)
-    with store.pool.connection() as conn:
-        conn.execute(
-            "UPDATE host_heartbeat SET ts = now() - interval '30 minutes' "
-            "WHERE host = 'nur-h2'"
-        )
-    out = nursery._detect_unadmitted_load(store)
-    assert not [s for s in out if "nur-h2" in (s.fingerprint_key or "")]
-
-
-# ── nursery: footprint-drift ──────────────────────────────────────────
-
-
-def test_footprint_drift_host_arm(store, monkeypatch):
-    monkeypatch.setattr(store, "job_footprint_summary", lambda days=None: [])
-    store.record_heartbeat(
-        "nur-h3",
-        meta={
-            "footprint_drift": [
-                {"key": "pgid:1", "comm": "x", "admitted_mb": 100, "measured_mb": 500.0}
-            ]
-        },
-    )
-    out = nursery._detect_footprint_drift(store)
-    (s,) = [s for s in out if s.fingerprint_key == "footprint-drift:host:nur-h3"]
-    assert "nur-h3" in s.title
-
-
-def test_footprint_drift_spread_arm(store, monkeypatch):
-    summary = [
-        {
-            "job_type": "fat",
-            "size_name": None,
-            "size_value": None,
-            "n": 30,
-            "rss_p50_mb": 100.0,
-            "rss_p95_mb": 900.0,
-            "cpu_p50_s": 1.0,
-            "cpu_p95_s": 2.0,
-        },
-        {
-            "job_type": "thin",
-            "size_name": None,
-            "size_value": None,
-            "n": 30,
-            "rss_p50_mb": 100.0,
-            "rss_p95_mb": 150.0,
-            "cpu_p50_s": 1.0,
-            "cpu_p95_s": 2.0,
-        },
-        {
-            "job_type": "rare",
-            "size_name": None,
-            "size_value": None,
-            "n": 5,
-            "rss_p50_mb": 10.0,
-            "rss_p95_mb": 900.0,
-            "cpu_p50_s": 1.0,
-            "cpu_p95_s": 2.0,
-        },
-    ]
-    monkeypatch.setattr(store, "job_footprint_summary", lambda days=None: summary)
-    out = nursery._detect_footprint_drift(store)
-    keys = {s.fingerprint_key for s in out}
-    assert "footprint-drift:spread:fat" in keys
-    assert "footprint-drift:spread:thin" not in keys  # ratio 1.5
-    assert "footprint-drift:spread:rare" not in keys  # n < 20
 
 
 def test_leaderless_group_has_no_owner() -> None:

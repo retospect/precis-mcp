@@ -42,12 +42,13 @@ def _run(
     )
     assert created
     if state != "queued":
-        assert jobrun.take(connection, number, HOLDER, LEASE) is not None
+        taken = jobrun.take(connection, number, HOLDER, LEASE)
+        assert taken is not None
         if state in jobrun.TERMINAL:
-            assert state_runs.finish(connection, number, HOLDER, state) is not None
+            assert state_runs.finish(connection, number, taken.claim, state) is not None
         elif state != "running":
             assert state_runs.park(
-                connection, number, HOLDER, state, wake=wake, due_at=due_at
+                connection, number, taken.claim, state, wake=wake, due_at=due_at
             )
     return _get(connection, number)
 

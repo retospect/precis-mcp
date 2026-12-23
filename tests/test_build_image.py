@@ -1,17 +1,4 @@
-"""scripts/build-image safety — gr544137.
-
-Two builds that ran out of disk at the final unpack left ``precis-dev:latest``
-on a half-unpacked image and the last good one untagged, breaking every fresh
-gate container. ``scripts/build-image`` now refuses below a free-disk floor,
-builds to a temp tag, smoke-runs ``import autocatpath`` in it and retags
-``:latest`` only on success. These tests run the shipped bash against a fake
-``docker`` on PATH that records its calls, so no real image is built,
-tagged or removed.
-
-The second half pins the preflight cache key in ``scripts/test``: it must
-change when ``uv.lock`` does, so lock-pin drift is checked again instead of
-hiding behind a stamp.
-"""
+"""Exercise build, smoke checks, failure paths and retagging with a fake Docker."""
 
 from __future__ import annotations
 
@@ -92,11 +79,8 @@ def _stage(tmp_path: Path) -> tuple[Path, Path, Path]:
     (tree / "scripts" / "lib").mkdir(parents=True)
     shutil.copy2(REPO / "scripts" / "build-image", tree / "scripts" / "build-image")
     for lib in (
-        "autocatpath-wheel.sh",
         "dev-image-hash.sh",
         "docker-disk.sh",
-        "git-network.sh",
-        "git_network.py",
     ):
         shutil.copy2(REPO / "scripts" / "lib" / lib, tree / "scripts" / "lib" / lib)
     (tree / "docker").mkdir()
@@ -120,7 +104,6 @@ def _stage(tmp_path: Path) -> tuple[Path, Path, Path]:
     docker = fakebin / "docker"
     docker.write_text(_FAKE_DOCKER, encoding="utf-8")
     docker.chmod(0o755)
-    _shim(fakebin, "gh", "exit 1")
     if shutil.which("shasum") is None:
         _shim(fakebin, "shasum", 'exec sha256sum "$@"')
     if shutil.which("hostname") is None:
@@ -148,7 +131,6 @@ def _run_build(
         PATH=f"{fakebin}{os.pathsep}{os.environ['PATH']}",
         FAKE_DOCKER_LOG=str(log),
         PRECIS_COMPOSE=str(compose),
-        GH_TOKEN="not-a-token",
     )
     env.update(extra_env or {})
     proc = subprocess.run(
@@ -169,17 +151,13 @@ def _calls(log: list[str], verb: str) -> list[str]:
 
 
 def test_passing_smoke_retags_latest_from_the_temp_tag(tmp_path: Path) -> None:
-    commit = "a" * 40
-    lock_text = (
-        '[[package]]\nname = "autocatpath"\n'
-        f'source = {{ git = "https://example.invalid/engine#{commit}" }}\n'
-    )
+    lock_text = '[[package]]\nname = "precis-mcp"\nversion = "9.0.1"\n'
     proc, log = _run_build(tmp_path, lock_text=lock_text)
     assert proc.returncode == 0, proc.stderr
     builds = _calls(log, "compose")
     build = next(line for line in builds if " build " in line)
     assert "override.yaml" in build
-    assert f"--build-arg AUTOCATPATH_REV={commit} " in build
+    assert "AUTOCATPATH" not in build and "GH_TOKEN" not in build
     lock_sha = hashlib.sha256(lock_text.encode("utf-8")).hexdigest()
     df_sha = hashlib.sha256(b"FROM scratch\n").hexdigest()
     inputs_sha = hashlib.sha256(
@@ -195,20 +173,16 @@ def test_passing_smoke_retags_latest_from_the_temp_tag(tmp_path: Path) -> None:
     smoke = [line for line in _calls(log, "run") if "--entrypoint python" in line]
     assert len(smoke) == 1
     assert temp in smoke[0]
-    assert smoke[0].endswith("-c import autocatpath")
+    assert smoke[0].endswith("-c import precis.cli, precis_jobrun, precis_worker")
     ver = [line for line in _calls(log, "run") if "--entrypoint sh" in line]
     assert len(ver) == 1
     assert temp in ver[0]
     assert " -i " in ver[0]
     assert "git --version" in ver[0]
     assert "rg --version" in ver[0]
-    assert "sshd" in ver[0]
-    assert "-V 2>&1" in ver[0]
-    assert "/etc/ssh/ssh_host_*" in ver[0]
     assert "check-dev-tool-versions.py" in ver[0]
     assert "--git-version=" in ver[0]
     assert "--rg-version=" in ver[0]
-    assert "--sshd-version=" in ver[0]
     assert f"docker tag {temp} precis-dev" in log
     assert log.index(ver[0]) > log.index(smoke[0])
     assert log.index(f"docker tag {temp} precis-dev") > log.index(ver[0])
@@ -217,11 +191,7 @@ def test_passing_smoke_retags_latest_from_the_temp_tag(tmp_path: Path) -> None:
 def test_dev_inputs_build_arg_moves_on_dockerfile_change_while_lock_stays_same(
     tmp_path: Path,
 ) -> None:
-    commit = "b" * 40
-    lock_text = (
-        '[[package]]\nname = "autocatpath"\n'
-        f'source = {{ git = "https://example.invalid/engine#{commit}" }}\n'
-    )
+    lock_text = '[[package]]\nname = "precis-mcp"\nversion = "9.0.1"\n'
     p1, log1 = _run_build(
         tmp_path / "a", lock_text=lock_text, dockerfile_text="FROM scratch\n# a\n"
     )
@@ -277,23 +247,13 @@ def test_tag_flag_rejects_an_unusable_tag_name(tmp_path: Path) -> None:
     assert _calls(log, "tag") == []
 
 
-def test_dev_build_without_locked_commit_stops_before_docker(tmp_path: Path) -> None:
-    proc, log = _run_build(
-        tmp_path,
-        lock_text='[[package]]\nname = "autocatpath"\nversion = "0.51.1"\n',
-    )
-    assert proc.returncode == 1
-    assert "Restore uv.lock" in proc.stderr
-    assert log == []
-
-
 def test_failed_smoke_leaves_latest_alone_and_exits_nonzero(tmp_path: Path) -> None:
     proc, log = _run_build(tmp_path, {"FAKE_SMOKE_RC": "1"})
     assert proc.returncode != 0
     assert _calls(log, "tag") == []
     assert _calls(log, "rmi") == []
     assert "left untouched" in proc.stderr
-    assert "import autocatpath" in proc.stderr
+    assert "import precis.cli, precis_jobrun, precis_worker" in proc.stderr
 
 
 def test_failed_build_never_smokes_or_retags(tmp_path: Path) -> None:
@@ -301,13 +261,6 @@ def test_failed_build_never_smokes_or_retags(tmp_path: Path) -> None:
     assert proc.returncode == 7
     assert _calls(log, "tag") == []
     assert not [line for line in _calls(log, "run") if "--entrypoint python" in line]
-
-
-def test_failed_build_with_missing_auth_names_repair(tmp_path: Path) -> None:
-    proc, log = _run_build(tmp_path, {"FAKE_BUILD_RC": "7", "GH_TOKEN": ""})
-    assert proc.returncode == 7
-    assert "gh auth login or set GH_TOKEN" in proc.stderr
-    assert _calls(log, "tag") == []
 
 
 def test_disk_floor_refuses_before_any_build(tmp_path: Path) -> None:
@@ -361,13 +314,13 @@ def _preflight_key(tmp_path: Path, lock_text: str) -> str:
 
 
 def test_preflight_key_changes_with_uv_lock(tmp_path: Path) -> None:
-    """gr544137: a lock-pin bump (e.g. autocatpath 0.43 -> 0.44) must change
+    """A change in a locked dependency must change
     the key, so a stamp from before the bump cannot hide the drift check."""
-    a = _preflight_key(tmp_path / "a", 'name = "autocatpath"\nversion = "0.43.0"\n')
+    a = _preflight_key(tmp_path / "a", 'name = "test-package"\nversion = "0.43.0"\n')
     a_again = _preflight_key(
-        tmp_path / "a2", 'name = "autocatpath"\nversion = "0.43.0"\n'
+        tmp_path / "a2", 'name = "test-package"\nversion = "0.43.0"\n'
     )
-    b = _preflight_key(tmp_path / "b", 'name = "autocatpath"\nversion = "0.44.0"\n')
+    b = _preflight_key(tmp_path / "b", 'name = "test-package"\nversion = "0.44.0"\n')
     assert len(a) == 64
     assert a == a_again
     assert a != b

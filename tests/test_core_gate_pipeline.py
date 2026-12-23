@@ -37,7 +37,6 @@ from precis import server, user_context
 from precis.config import PrecisConfig
 from precis.content import gate, registry
 from precis.content.handler import ContentHandler
-from precis.content.kinds.gripe import GripeHandler
 from precis.content.kinds.memory import MemoryHandler
 from precis.content.kinds.todo import TodoHandler
 from precis.dispatch import Hub
@@ -56,6 +55,8 @@ from precis.testing.content import (
 )
 from precis.tools import core as tools_core
 from precis.utils.inproc_context import TickContext, tick_context
+from tests._issue_fixture import IssueFixture
+from tests._issue_fixture import issue_registry as issue_registry
 
 pytestmark = pytest.mark.db
 
@@ -154,7 +155,7 @@ def core(
     pool = SimpleNamespace(connection=lambda: nullcontext(_Counted(content_db, sent)))
     handlers = {
         "memory": MemoryHandler(pool, actor=ACTOR),
-        "gripe": GripeHandler(pool, actor=ACTOR),
+        "gripe": IssueFixture(pool, actor=ACTOR),
         "todo": TodoHandler(pool, actor=ACTOR),
     }
     hub = Hub(copied_database=True, handlers=handlers)
@@ -890,16 +891,16 @@ def test_every_selected_kind_and_its_pieces_are_served(
     monkeypatch.setenv("PRECIS_CORE_KINDS", "memory,gripe")
     served = gate._declared()
     assert set(served) == {"memory", "gripe", "gripe_comment"}
-    assert served["gripe_comment"] is GripeHandler
+    assert served["gripe_comment"] is IssueFixture
     monkeypatch.setenv("PRECIS_CORE_KINDS", "")
     assert {"memory", "gripe", "todo", "todo_comment"} <= set(gate._declared())
-    assert gate.read_only_put_of("gripe") is GripeHandler.read_only_put
+    assert gate.read_only_put_of("gripe") is IssueFixture.read_only_put
     assert gate.read_only_put_of("gripe_comment") is None
     assert gate.read_only_put_of("memory") is None
 
 
 def test_the_read_only_decision_names_the_next_step() -> None:
-    channel = GripeHandler.read_only_put
+    channel = IssueFixture.read_only_put
     assert gate.read_only_refusal("put", "gripe", channel, {"text": "x"}) is None
     assert (
         gate.read_only_refusal("put", "gripe", channel, {"id": 1, "text": "x"}) is None
@@ -1214,14 +1215,9 @@ def test_a_scoped_request_that_bound_no_credential_is_refused(
 
 # ── served entries outside the core fixture: skill and the stateless kinds ──
 
-#: A DOI the provenance read is asked about; Crossref is never reached.
-_DOI = "10.1234/held"
-
-#: One read per served entry, and a line only its answer carries.
 _SERVED_READS: dict[str, tuple[dict[str, Any], str]] = {
     "skill": ({"path": "skill/get", "id": "precis-overview"}, "precis-overview"),
     "handle": ({"path": "handle/get", "id": 648264}, "648264 = "),
-    "provenance": ({"path": "provenance/get", "id": _DOI}, "retract"),
     "schema": ({"path": "schema/get", "id": "core.record"}, "core.record"),
 }
 
@@ -1256,30 +1252,16 @@ def copied_kinds(
     dispatch_host: None,
 ) -> Iterator[SimpleNamespace]:
     """A copied database booted as the server does: skill, handle,
-    provenance and schema are served entries, behind the dispatch profile."""
+    and schema are served entries, behind the dispatch profile."""
     from precis.testing.content import boot_copied
 
-    fetched = []
-
-    def crossref(doi: str, mailto: str | None) -> dict[str, Any]:
-        fetched.append(doi)
-        return {
-            "title": ["A paper that Crossref knows"],
-            "DOI": _DOI,
-            "type": "journal-article",
-            "update-to": [{"DOI": _DOI + "-r1", "type": "retraction"}],
-        }
-
-    monkeypatch.setattr("precis.ingest.provenance._fetch_crossref_message", crossref)
     # The personal and OAuth identities are live: what refuses is their scope,
     # not a revalidation that finds no account in this database.
     monkeypatch.setattr(user_context, "_require_account", lambda store: (7, "pr"))
     with boot_copied(store, content_db, enabled="memory") as hub:
         assert hub.copied_database
         hub.embedder = None
-        yield SimpleNamespace(
-            runtime=PrecisRuntime(config=PrecisConfig(), hub=hub), fetched=fetched
-        )
+        yield SimpleNamespace(runtime=PrecisRuntime(config=PrecisConfig(), hub=hub))
 
 
 def _served_read(
@@ -1307,13 +1289,12 @@ def test_a_narrow_credential_is_refused_a_served_entry_through_the_tool(
     narrow: str,
 ) -> None:
     """A credential scoped to another kind, a personal token and an OAuth
-    grant for another kind read none of skill, handle, provenance or schema,
+    grant for another kind read none of skill, handle or schema,
     and are refused for their scope, before the kind does any work."""
     stamps, refusal = _NARROW[narrow]
     body, failed = _served_read(copied_kinds, monkeypatch, stamps, kind)
     assert failed and refusal in body, body
     assert _SERVED_READS[kind][1] not in body, body
-    assert not copied_kinds.fetched
 
 
 @pytest.mark.parametrize(
@@ -1336,7 +1317,6 @@ def test_a_credential_that_admits_a_served_entry_reads_it_through_the_tool(
     body, failed = _served_read(copied_kinds, monkeypatch, stamps, kind)
     assert not failed, body
     assert _SERVED_READS[kind][1] in body, body
-    assert copied_kinds.fetched == ([_DOI] if kind == "provenance" else [])
 
 
 # ── a read-only run's comment ────────────────────────────────────────────────
@@ -1445,9 +1425,9 @@ def test_the_hourly_cap_is_counted_under_a_lock_per_run(
     and holds it to the end of the transaction, so a second filing of the
     same run waits for the first instead of reading the same count."""
     events: list[str] = []
-    lock, find = GripeHandler._advisory_lock, Content.find
+    lock, find = IssueFixture._advisory_lock, Content.find
 
-    def locking(self: GripeHandler, key: str) -> None:
+    def locking(self: IssueFixture, key: str) -> None:
         events.append(f"lock {key}")
         lock(self, key)
 
@@ -1456,7 +1436,7 @@ def test_the_hourly_cap_is_counted_under_a_lock_per_run(
             events.append("count")
         return find(self, **filters)
 
-    monkeypatch.setattr(GripeHandler, "_advisory_lock", locking)
+    monkeypatch.setattr(IssueFixture, "_advisory_lock", locking)
     monkeypatch.setattr(Content, "find", finding)
     for text in ("a finding", "another"):
         body, failed = _call(core, "put", {"kind": "gripe", "text": text})
@@ -1598,25 +1578,43 @@ def test_a_reached_comment_is_judged_by_its_root(
 COMMENT_VIEWS = [None, "full", "summary", "keywords", "fisheye"]
 
 
+def _assert_comment_projection(
+    door: ContentHandler, record: Any, comments: list[Any], view: str | None
+) -> None:
+    """Only fisheye expands the log. Each allowed comment is also a focus."""
+    body = door.get(id=record.id, view=view).body
+    assert record.handle in body
+    for comment in comments:
+        if view in (None, "fisheye"):
+            assert comment.handle in body and comment.text in body, body
+        else:
+            assert comment.handle not in body and comment.text not in body, body
+        direct = door.get(id=comment.handle, view=view).body
+        assert comment.handle in direct, direct
+        assert comment.text in door.get(id=comment.handle, view="full").body
+
+
 @pytest.mark.parametrize("view", COMMENT_VIEWS)
 @pytest.mark.parametrize("kind", ["gripe", "todo"])
 def test_a_credential_naming_a_record_sees_its_comments(
     core: SimpleNamespace, kind: str, view: str | None
 ) -> None:
-    record, _ = _commented(core, kind)
+    record, comments = _commented(core, kind)
     with gate.credential(lambda name, id: (name, id) == (kind, record.id)):
-        body = core.handlers[kind].get(id=record.id, view=view).body
-    assert "first remark" in body and HIDDEN in body, body
+        _assert_comment_projection(core.handlers[kind], record, comments, view)
 
 
 @pytest.mark.parametrize("view", COMMENT_VIEWS)
 def test_a_kind_off_the_surface_shows_neither_record_nor_comments(
     core: SimpleNamespace, view: str | None
 ) -> None:
-    record, _ = _commented(core, "gripe")
+    record, comments = _commented(core, "gripe")
     with tick_context(TickContext(disabled_kinds=(("gripe", "not on this surface"),))):
         with pytest.raises(NotFound):
             core.handlers["gripe"].get(id=record.id, view=view)
+        for comment in comments:
+            with pytest.raises(NotFound):
+                core.handlers["gripe"].get(id=comment.handle, view=view)
 
 
 @pytest.mark.parametrize("view", COMMENT_VIEWS)
@@ -1626,8 +1624,7 @@ def test_the_owner_of_a_private_record_reads_every_comment_under_it(
     """The thing is the root (core/0026): its owner reads what hangs under
     it, whoever wrote the comment."""
     door, book, comments = _ledger(core)
-    body = door.get(id=book.id, view=view).body
-    assert "first remark" in body and HIDDEN in body, body
+    _assert_comment_projection(door, book, comments, view)
     with door._request():
         assert gate.check_read(door._principal(), comments, door=door) == [None] * 2
 
@@ -1825,6 +1822,8 @@ def test_an_ownerless_owned_record_shows_no_comments(
     )
     with gate.credential(lambda name, id: (name, id) == (door.type, shared.id)):
         body = door.get(id=shared.id, view=view).body
+        with pytest.raises(NotFound):
+            door.get(id=note.handle, view=view)
         with door._request():
             assert not gate.readable(door._principal(), note, door=door)
     assert HIDDEN not in body, body

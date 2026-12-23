@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from precis.load.overlay import (
@@ -52,6 +52,7 @@ from precis.utils.llm.accounts import (
     parse_reset_rule,
     window_left_pct,
 )
+from precis.utils.timeutil import as_utc
 
 Admission = Literal["open", "held-bg", "exhausted", "throttled"]
 Freshness = Literal["fresh", "idle", "stale", "reset", "unknown"]
@@ -704,6 +705,121 @@ def admission_text(row: OfferingAvailability) -> str:
     return text
 
 
+_MIN_WAIT = timedelta(seconds=60)
+_MAX_WAIT = timedelta(minutes=15)
+
+
+@dataclass(frozen=True, slots=True)
+class Pick:
+    """The offering chosen for one attempt."""
+
+    key: str
+    provider: str
+    model: str
+    effort: str | None
+    vendor: str
+    group: str
+
+
+@dataclass(frozen=True, slots=True)
+class Wait:
+    """No offering is usable; look again at ``until``."""
+
+    until: datetime
+
+
+def _aside_times(set_aside: Mapping[str, str] | None) -> dict[str, datetime]:
+    if not set_aside:
+        return {}
+    times: dict[str, datetime] = {}
+    for key, text in set_aside.items():
+        at = as_utc(text)
+        if at is not None:
+            times[key] = at
+    return times
+
+
+def _provider_vendor_match(
+    row: OfferingAvailability, providers: Collection[str], only_vendor: str | None
+) -> bool:
+    """The provider and vendor conditions a usable or wait-worthy row meets."""
+    vendor = row.vendor_class
+    if row.provider not in providers or not vendor:
+        return False
+    return only_vendor is None or vendor.lower() == only_vendor.lower()
+
+
+def _wait_until(
+    rows: Sequence[tuple[OfferingAvailability, datetime | None]], now: datetime
+) -> datetime:
+    """The earliest named recovery time, clamped to the polling bounds."""
+    times: list[datetime] = []
+    for row, aside_at in rows:
+        for at in (row.blocking_retry_at, row.earliest_reset, aside_at):
+            if at is not None and at > now:
+                times.append(at)
+    if not times:
+        return now + _MAX_WAIT
+    return min(now + _MAX_WAIT, max(now + _MIN_WAIT, min(times)))
+
+
+def pick_offering(
+    overlay: DisplayOverlay,
+    pools: Mapping[str, Pool] | Sequence[Pool],
+    now: datetime,
+    *,
+    classes: Sequence[str],
+    floor: int = 0,
+    providers: Collection[str],
+    work_class: str = "deliverable",
+    exclude_vendors: Collection[str] = (),
+    only_vendor: str | None = None,
+    set_aside: Mapping[str, str] | None = None,
+    available_keys: Collection[str] | None = None,
+) -> Pick | Wait:
+    """The first usable offering at or above ``floor``, or when to retry."""
+    if now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    if work_class not in WORK_CLASSES:
+        raise ValueError(f"unknown work class {work_class!r}")
+    if floor < 0 or floor >= len(classes):
+        raise ValueError(f"floor {floor} is outside the classes")
+    now = now.astimezone(UTC)
+    aside = _aside_times(set_aside)
+    blocked: list[tuple[OfferingAvailability, datetime | None]] = []
+    for group in classes[floor:]:
+        report = evaluate_availability(
+            overlay,
+            pools,
+            now,
+            billing=OWNED_BILLING,
+            groups=(group,),
+            exclude_vendors=exclude_vendors,
+            sort="pick",
+        )
+        for row in report.rows:
+            aside_at = aside.get(row.key)
+            is_aside = aside_at is not None and aside_at > now
+            matches = _provider_vendor_match(row, providers, only_vendor)
+            admitted = row.admitted_by_class[work_class]
+            if available_keys is not None and row.key not in available_keys:
+                continue
+            if matches and admitted and not is_aside:
+                vendor = row.vendor_class
+                assert vendor is not None
+                return Pick(
+                    key=row.key,
+                    provider=row.provider,
+                    model=row.model,
+                    effort=row.effort,
+                    vendor=vendor.lower(),
+                    group=group,
+                )
+            if matches and (not admitted or is_aside):
+                blocked.append((row, aside_at if is_aside else None))
+    return Wait(_wait_until(blocked, now))
+
+
 __all__ = [
     "NO_COST_URGENCY",
     "ON_PACE",
@@ -714,7 +830,9 @@ __all__ = [
     "WORK_CLASSES",
     "AvailabilityReport",
     "OfferingAvailability",
+    "Pick",
     "PoolsAvailability",
+    "Wait",
     "WindowEval",
     "admission_text",
     "advice_for",
@@ -732,6 +850,7 @@ __all__ = [
     "fmt_score",
     "fmt_urgency",
     "group_filter",
+    "pick_offering",
     "probe_mode",
     "sort_mode",
 ]

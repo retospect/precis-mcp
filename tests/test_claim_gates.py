@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -17,7 +15,7 @@ from psycopg.types.json import Jsonb
 from precis import jobrun
 from precis.testing import jobrun as fixtures
 from precis.workers import claim_gates as gates
-from precis.workers import footprint_admission, slice_host_health
+from precis.workers import claim_offers, footprint_admission
 from precis.workers.claim_gates import Gates
 from precis.workers.claim_runs import Admission, Limits, claim_runs
 from precis.workers.executors import _common
@@ -54,7 +52,6 @@ def _gates(connection: Any, **changes: Any) -> Gates:
         executor="lane",
         host="maple",
         check_requires=False,
-        build_holds=dict,
         predicted_rss=lambda job_type, size_name, size_value, min_samples: None,
         now=NOW,
     )
@@ -92,32 +89,42 @@ def _free(connection: Any, resource: str, host: str = "maple") -> int:
     return int(row[0])
 
 
-def _slice(connection: Any, **changes: Any) -> jobrun.Run:
-    _advertise(connection, {"builder": 1, "repo_checkout": 1, "git": 1})
-    return _run(job_type="run_slice", **changes)
+def _provider(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    requires: tuple[str, ...] = (),
+    placement: tuple[str, ...] = (),
+    pinned: bool = False,
+) -> jobrun.Run:
+    """Supply the same declaration interface as an installed job."""
+    from precis.workers import job_types
 
-
-def test_a_fresh_slice_waits_while_its_host_is_unhealthy(
-    connection: Any,
-) -> None:
-    run = _slice(connection)
-    connection.execute(
-        "INSERT INTO app_state (key, value) VALUES (%s, %s)",
-        (
-            slice_host_health.PREFIX + "maple",
-            json.dumps({"until": (datetime.now(UTC) + timedelta(hours=1)).isoformat()}),
-        ),
+    name = "synthetic_gated"
+    spec = job_types.JobTypeSpec(
+        name=name,
+        compatible_executors=frozenset({"job_inproc"}),
+        params_schema={"type": "object"},
+        requires=frozenset(requires),
+        description="Provider admission",
+        dispatch=Mock(),
+        service_pin=name if pinned else None,
     )
-    policy = _gates(connection)
-    assert policy.admit(run, False) is None
-    assert policy.admit(run, True) == Admission()
-    connection.execute("DELETE FROM app_state")
-    assert policy.admit(run, False) == Admission()
+    monkeypatch.setitem(job_types._REGISTRY, name, spec)
+    monkeypatch.setitem(
+        _common.SERVICES_BY_NAME,
+        name,
+        SimpleNamespace(placement=frozenset(placement), requires=frozenset()),
+    )
+    return _run(job_type=name)
 
 
-def test_a_service_pin_excludes_hosts_outside_its_enabled_set(connection: Any) -> None:
-    run = _run(job_type="graph_garden")
-    connection.execute("INSERT INTO service_config VALUES ('cedar', 'graph_garden', 1)")
+def test_a_service_pin_excludes_hosts_outside_its_enabled_set(
+    connection: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _provider(monkeypatch, pinned=True)
+    connection.execute(
+        "INSERT INTO service_config VALUES ('cedar', 'synthetic_gated', 1)"
+    )
     assert _gates(connection).admit(run, False) is None
     connection.execute("DELETE FROM service_config")
     assert _gates(connection).admit(run, False) == Admission()
@@ -125,8 +132,9 @@ def test_a_service_pin_excludes_hosts_outside_its_enabled_set(connection: Any) -
 
 def test_a_declared_capability_must_be_advertised_when_checking_requires(
     connection: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    run = _run(job_type="quest_tick", target_host="cedar")
+    run = replace(_provider(monkeypatch, requires=("claude_bin",)), target_host="cedar")
     assert _gates(connection, check_requires=True).admit(run, False) is None
     assert _gates(connection, check_requires=False).admit(run, False) == Admission()
     _advertise(connection, {"claude_bin": 1}, host="maple")
@@ -135,107 +143,32 @@ def test_a_declared_capability_must_be_advertised_when_checking_requires(
     assert _gates(connection, check_requires=True).admit(run, False) == Admission()
 
 
-def test_placement_waits_for_the_host_to_advertise_all_tokens(connection: Any) -> None:
-    run = _slice(connection)
+@pytest.mark.parametrize("required", ["uv_bin", "gate_image", "gh_bin"])
+def test_missing_tool_on_every_host_keeps_the_job_queued(
+    connection: Any, monkeypatch: pytest.MonkeyPatch, required: str
+) -> None:
+    from precis.workers.executors._common import placement_gap
+
+    run = _provider(monkeypatch, placement=("git", required))
+    _advertise(connection, {"git": 1})
+    connection.execute("DELETE FROM resource_slots WHERE resource = %s", (required,))
+    assert _gates(connection).admit(run, False) is None
+    meta = {"job_type": run.job_type, "params": {}}
+    assert placement_gap(meta, {"maple": {"git"}}) == {"git", required}
+    _advertise(connection, {required: 1})
+    assert _gates(connection).admit(run, False) == Admission()
+    assert not placement_gap(meta, {"maple": {"git", required}})
+
+
+def test_placement_waits_for_the_host_to_advertise_all_tokens(
+    connection: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _provider(monkeypatch, placement=("git", "uv_bin"))
+    _advertise(connection, {"uv_bin": 1})
     connection.execute("DELETE FROM resource_slots WHERE resource = 'git'")
     assert _gates(connection).admit(run, False) is None
     _advertise(connection, {"git": 1})
     assert _gates(connection).admit(run, False) == Admission()
-
-
-def test_a_second_fresh_slice_waits_for_another_pass(connection: Any) -> None:
-    run = _slice(connection)
-    policy = _gates(connection)
-    assert policy.admit(run, False) == Admission()
-    assert policy.admit(run, False) is None
-    assert policy.admit(run, True) == Admission()
-    assert _gates(connection).admit(run, False) == Admission()
-
-
-def test_a_fresh_slice_waits_for_the_build_overlap_lock(
-    connection: Any, job_database: fixtures._Database
-) -> None:
-    run = _slice(connection)
-    holds = Mock(return_value={})
-    policy = _gates(connection, build_holds=holds)
-    with job_database.connect() as other:
-        assert other.execute(
-            "SELECT pg_try_advisory_xact_lock(hashtext(%s)::bigint)",
-            ("factory:build-overlap",),
-        ).fetchone() == (True,)
-        assert policy.admit(run, False) is None
-        holds.assert_not_called()
-        assert policy.admit(run, True) == Admission()
-    assert policy.admit(run, False) == Admission()
-    holds.assert_called_once_with()
-
-
-def test_a_fresh_slice_waits_while_its_parent_is_held(connection: Any) -> None:
-    run = _slice(connection, parent=17)
-    assert _gates(connection, build_holds=lambda: {17: None}).admit(run, False) is None
-    assert (
-        _gates(connection, build_holds=lambda: {17: None}).admit(run, True)
-        == Admission()
-    )
-    assert _gates(connection, build_holds=dict).admit(run, False) == Admission()
-
-
-def test_a_held_fresh_slice_logs_one_line_per_interval(
-    connection: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    clock = [1000.0]
-    monkeypatch.setattr(gates, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    recent = dict.fromkeys(range(-1024, 0), 1000.0)
-    recent[-999] = 100.0  # stale: logged more than the interval ago
-    monkeypatch.setattr(gates, "_HOLD_LOGGED", recent)
-    run = _slice(connection, parent=17)
-    with caplog.at_level(logging.INFO, logger=gates.log.name):
-        assert (
-            _gates(connection, build_holds=lambda: {17: None}).admit(run, False) is None
-        )
-        for _ in range(2):
-            gate = _gates(connection, build_holds=lambda: {17: 99})
-            assert gate.admit(run, False) is None
-    # A full pass neither evicts fresh entries to admit a new one nor keeps
-    # the stale one; the refused candidate got exactly one line.
-    assert -1024 in gates._HOLD_LOGGED
-    assert -999 not in gates._HOLD_LOGGED
-    assert len(gates._HOLD_LOGGED) == 1024
-    clock[0] += gates._HOLD_LOG_INTERVAL_S + 1
-    with caplog.at_level(logging.INFO, logger=gates.log.name):
-        assert (
-            _gates(connection, build_holds=lambda: {17: 99}).admit(run, False) is None
-        )
-    lines = [
-        r.getMessage() for r in caplog.records if "build overlap" in r.getMessage()
-    ]
-    assert (
-        lines
-        == [f"claim: job {run.id} held by build overlap: parent 17, holder 99"] * 2
-    )
-
-
-def test_a_fresh_slice_waits_until_its_launch_footprint_fits(
-    connection: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from precis.workers.job_types.run_slice import work_footprint
-
-    run = _slice(connection)
-    monkeypatch.setattr(_common, "_launch_refusal_logged", {})
-    requirements = work_footprint(connection, "slice").requirements()
-    _advertise(connection, requirements)
-    resource = next(iter(requirements))
-    connection.execute(
-        "UPDATE resource_slots SET free = 0 WHERE resource = %s", (resource,)
-    )
-    with caplog.at_level(logging.INFO):
-        assert _gates(connection).admit(run, False) is None
-    assert "launch does not fit the spawn ledger" in caplog.text
-    assert _gates(connection).admit(run, True) == Admission()
-    _advertise(connection, requirements)
-    assert _gates(connection).admit(run, False) == Admission()
-    for resource, units in requirements.items():
-        assert _free(connection, resource) == units
 
 
 @pytest.mark.parametrize("footprint_only", [False, True])
@@ -386,20 +319,6 @@ def test_serialization_refuses_a_held_name_until_the_other_transaction_ends(
         assert policy.serialize("claim:test")
 
 
-def test_build_holds_are_lazy_and_cached_once_for_two_fresh_slices(
-    connection: Any,
-) -> None:
-    run = _slice(connection, parent=17)
-    holds = Mock(return_value={17: None})
-    policy = _gates(connection, build_holds=holds)
-    assert policy.admit(_run(), False) == Admission()
-    assert policy.admit(run, True) == Admission()
-    holds.assert_not_called()
-    assert policy.admit(run, False) is None
-    assert policy.admit(replace(run, id=2), False) is None
-    holds.assert_called_once_with()
-
-
 def test_claimed_opens_segments_and_notes_model_use_only_after_a_successful_take(
     connection: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -483,16 +402,12 @@ def test_science_rss_comes_from_the_caller_and_is_cached_for_the_pass(
     assert _free(connection, "mem_mb") == 60
 
 
-def test_science_rss_is_not_read_without_memory_advertisement_or_for_slices(
+def test_science_rss_is_not_read_without_memory_advertisement(
     connection: Any,
 ) -> None:
     read = Mock(side_effect=AssertionError("unexpected RSS lookup"))
     policy = _gates(connection, executor="ssh_node", predicted_rss=read)
     assert policy.admit(_run(), False) == Admission()
-    run = _slice(connection)
-    _advertise(connection, {"mem_mb": 100})
-    policy = _gates(connection, executor="ssh_node", predicted_rss=read)
-    assert policy.admit(run, True) == Admission()
     read.assert_not_called()
 
 
@@ -513,41 +428,6 @@ def test_the_admitted_gpu_card_is_carried_by_the_reservation(
     )
 
 
-def test_a_lane_map_is_lazy_cached_and_skipped_for_an_adapter_stamp(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(gates, "_service_pinned_hosts", lambda conn: {})
-    monkeypatch.setattr(gates, "_advertised_by_host", lambda conn: {})
-    monkeypatch.setattr(gates, "_mem_pressured_hosts", lambda conn: set())
-    read = Mock(return_value={"code": "codex_exec"})
-    monkeypatch.setattr(gates, "lane_adapter_map", read)
-    connection = object()
-    policy = _gates(connection)
-    read.assert_not_called()
-    assert policy._lane_adapters_for(gates._meta(_run())) is None
-    run = _run(job_type="run_slice", params={"lane": "code"})
-    stamped = replace(run, data={"adapter": "claude_p"})
-    assert policy._lane_adapters_for(gates._meta(stamped)) is None
-    assert policy._lane_adapters_for(gates._meta(run)) == {"code": "codex_exec"}
-    assert policy._lane_adapters_for(gates._meta(run)) == {"code": "codex_exec"}
-    read.assert_called_once_with(connection)
-
-
-def test_an_unreadable_lane_map_keeps_the_builder_floor_for_the_pass(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(gates, "_service_pinned_hosts", lambda conn: {})
-    monkeypatch.setattr(gates, "_advertised_by_host", lambda conn: {})
-    monkeypatch.setattr(gates, "_mem_pressured_hosts", lambda conn: set())
-    read = Mock(side_effect=RuntimeError("unavailable"))
-    monkeypatch.setattr(gates, "lane_adapter_map", read)
-    policy = _gates(object())
-    run = _run(job_type="run_slice", params={"lane": "code"})
-    assert policy._lane_adapters_for(gates._meta(run)) == {}
-    assert policy._lane_adapters_for(gates._meta(run)) == {}
-    read.assert_called_once()
-
-
 def test_the_helper_projection_uses_run_fields_and_only_supported_scratch_keys() -> (
     None
 ):
@@ -566,7 +446,7 @@ def test_the_helper_projection_uses_run_fields_and_only_supported_scratch_keys()
             "attempts": 9,
         },
     )
-    assert gates._meta(run) == {
+    assert claim_offers.metadata(run) == {
         "job_type": "demo",
         "executor": "lane",
         "requires": {"gpu": 2},
@@ -575,4 +455,19 @@ def test_the_helper_projection_uses_run_fields_and_only_supported_scratch_keys()
         "size": {"name": "atoms", "value": 10},
         "footprint_req": 50,
     }
-    assert gates._meta(replace(run, target_host=None))["params"]["target_node"] is None
+    assert (
+        claim_offers.metadata(replace(run, target_host=None))["params"]["target_node"]
+        is None
+    )
+
+
+@pytest.mark.parametrize("executor", ["ssh_node", "job_inproc"])
+def test_program_filter_skips_inventory_without_structured_work(
+    monkeypatch: pytest.MonkeyPatch, executor: str
+) -> None:
+    """An idle pass and legacy jobs need no structured-program snapshot."""
+    inventory = Mock(side_effect=AssertionError("unnecessary heartbeat read"))
+    monkeypatch.setattr(claim_offers, "_advertised_by_host", inventory)
+    for pending in ([], [_run(), _run(data={"other": "value"})]):
+        assert claim_offers.unavailable_programs(None, executor, "maple", pending) == ()
+    inventory.assert_not_called()

@@ -11,13 +11,18 @@ import pytest
 
 from precis.runtime import PrecisRuntime
 from precis.runtime.dispatch import _VERBS
+from precis.store import Store
 
 
 @pytest.fixture
-def runtime(runtime_with_store: PrecisRuntime) -> PrecisRuntime:
-    """Store-backed: the stateless runtime drops every store kind and, with
-    them, the options a not-found kind lists."""
-    return runtime_with_store
+def runtime(store: Store, monkeypatch: pytest.MonkeyPatch) -> PrecisRuntime:
+    """Inspect every active kind and refuse unsupported verbs before mutation."""
+    from precis.config import PrecisConfig
+    from precis.testing.content import boot_hub
+
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory,todo,alert,seal")
+    monkeypatch.setenv("PRECIS_JOB_RUN", "1")
+    return PrecisRuntime(config=PrecisConfig(), hub=boot_hub(store))
 
 
 def _unsupported_pairs(runtime: PrecisRuntime) -> list[tuple[str, str]]:
@@ -30,8 +35,24 @@ def _unsupported_pairs(runtime: PrecisRuntime) -> list[tuple[str, str]]:
     return out
 
 
-def test_matrix_is_not_empty(runtime: PrecisRuntime) -> None:
-    assert len(_unsupported_pairs(runtime)) > 50
+def test_matrix_covers_the_host(runtime: PrecisRuntime) -> None:
+    assert {
+        "memory",
+        "todo",
+        "seal",
+        "alert",
+        "job",
+        "schema",
+        "handle",
+        "skill",
+        "profile",
+    } <= set(runtime.hub.kinds)
+    assert {
+        ("put", "alert"),
+        ("edit", "job"),
+        ("tag", "handle"),
+        ("delete", "profile"),
+    } <= set(_unsupported_pairs(runtime))
 
 
 def test_every_unsupported_pair_refuses_with_a_hint(runtime: PrecisRuntime) -> None:

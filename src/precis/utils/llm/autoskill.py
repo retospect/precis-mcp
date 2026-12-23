@@ -84,7 +84,7 @@ _EMBED_DIM = 1024
 
 _GRIPE_STANZA = (
     "Something broken, missing or confusing in precis itself? File it: "
-    'create {"path": "gripe/put", "text": "<what you tried, what happened, what you expected>"}.\n'
+    'create {"path": "todo/put", "tags": ["gripe"], "text": "<what you tried, what happened, what you expected>"}.\n'
     'Full guide: get {"path": "skill/get", "id": "precis-gripe-help"}.'
 )
 

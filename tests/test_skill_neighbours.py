@@ -31,42 +31,6 @@ from precis.skill_neighbours import (
 from precis.utils.skill_common import parse_frontmatter
 from tests._skill_corpus import _install_corpus, _md
 
-#: The isolated-skill exceptions the audit reports on the shipped corpus
-#: (measured 2026-11-11): no wikilink edge in either direction and no
-#: curated ``_SKILL_CATEGORIES`` siblings — reachable only via
-#: ``family=``/tag/kind facets or a direct search. Pinned both ways so a
-#: NEW isolated skill fails here (give it a real neighbour — a wikilink
-#: or a category — or record the deliberate exception) and a skill that
-#: gains a neighbour must leave the list. (precis-loose-files-help left
-#: 2026-11-16: 6faedad78 gave it a ``[[precis-spec-help]]`` wikilink.)
-_KNOWN_ISOLATED: tuple[str, ...] = (
-    "components",
-    "precis-draft-reviewer",
-    "precis-draft-section-insertion",
-    "precis-learning-help",
-    "precis-mermaid",
-    "precis-mermaid-class",
-    "precis-mermaid-er",
-    "precis-mermaid-flowchart",
-    "precis-mermaid-gitgraph",
-    "precis-mermaid-journey",
-    "precis-mermaid-mindmap",
-    "precis-mermaid-quadrant",
-    "precis-mermaid-requirement",
-    "precis-mermaid-sequence",
-    "precis-mermaid-state",
-    "precis-mermaid-timeline",
-    "precis-mermaid-unsupported",
-    "precis-mermaid-xychart",
-    "precis-news-help",
-    "precis-oauth-help",
-    "precis-proposal-help",
-    "precis-protein-help",
-    "precis-structure-import-help",
-    "precis-structure-slab-help",
-    "scene-break",
-)
-
 _SEARCH_SWEEP_BATCHES = 16
 
 
@@ -193,11 +157,11 @@ def test_shipped_corpus_has_no_dangling_curated_siblings(
     assert shipped_report.dangling_siblings == (), shipped_report.render()
 
 
-def test_isolated_skills_match_the_known_exceptions(
+def test_every_shipped_guide_has_a_neighbour(
     shipped_report: SkillNeighbourReport,
 ) -> None:
     """The bounded exceptions list: report, never invent neighbours."""
-    assert shipped_report.isolated == _KNOWN_ISOLATED, shipped_report.render()
+    assert not shipped_report.isolated, shipped_report.render()
 
 
 def test_every_linked_skill_keeps_a_read_scope_neighbour_door(

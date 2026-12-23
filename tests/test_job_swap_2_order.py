@@ -1,4 +1,4 @@
-"""Compare application claim sequences on equivalent legacy rows and runs."""
+"""Check the exact claim sequence under priority, fairness and capacity settings."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any
 import psycopg
 import pytest
 
-from precis import jobapi, jobrun
+from precis import jobrun
 from precis.store import Store
 from precis.testing import jobrun as fixtures
 from precis.workers._mint import mint_background_job
@@ -31,13 +31,6 @@ class Work:
     score: float | None = None
     model: str | None = None
 
-    @property
-    def key(self) -> tuple[str, str]:
-        return (
-            self.name,
-            f"{self.name}:{self.lane}" if self.lane is not None else self.name,
-        )
-
 
 @dataclass(frozen=True)
 class Case:
@@ -53,9 +46,6 @@ class Case:
     limit: int = 10
     warm: str | None = None
     age_step: int = 0
-    # A deliberate ordering change requires both a reason and a separate sequence.
-    difference: str | None = None
-    run_expected: tuple[int, ...] | None = None
 
 
 CASES = (
@@ -124,7 +114,7 @@ def _mint(
         params["pass"] = work.lane
     if work.model is not None:
         params["model"] = work.model
-    extra = {"score": work.score} if jobapi.on_run() else {"dispatch_score": work.score}
+    extra = {"score": work.score}
     minted = mint_background_job(
         store,
         conn=conn,
@@ -137,10 +127,7 @@ def _mint(
         meta_extra=extra,
     )
     queued = now - timedelta(seconds=work.age + 1)
-    if jobapi.on_run():
-        fixtures.seed_run_fields(conn, minted.id, queued_at=queued, due_at=queued)
-    else:
-        fixtures.seed_legacy_times(conn, minted.id, created_at=queued, status_at=queued)
+    fixtures.seed_run_fields(conn, minted.id, queued_at=queued, due_at=queued)
     return minted.id
 
 
@@ -150,32 +137,23 @@ def _usage(
     number = _mint(store, conn, Work("lane-work", lane), now)
     start = now - timedelta(seconds=seconds + 10)
     stop = now - timedelta(seconds=10)
-    if jobapi.on_run():
-        assert jobrun.take(conn, number, HOLDER, timedelta(minutes=5))
-        assert jobrun.finish(conn, number, HOLDER, "succeeded")
-        fixtures.seed_run_fields(
-            conn, number, started_at=start, finished_at=stop, served_until=stop
-        )
-    else:
-        common.set_meta(
-            conn, number, started_at=start.isoformat(), lease_host=HOLDER.host
-        )
-        fixtures.seed_legacy_state(store, conn, number, "succeeded")
-        fixtures.seed_legacy_times(conn, number, status_at=stop)
+    assert jobrun.take(conn, number, HOLDER, timedelta(minutes=5))
+    assert jobrun.finish(conn, number, HOLDER, "succeeded")
+    fixtures.seed_run_fields(
+        conn, number, started_at=start, finished_at=stop, served_until=stop
+    )
 
 
 @pytest.mark.db
-@pytest.mark.usefixtures("worker_setup")
+@pytest.mark.usefixtures("worker_setup", "job_run_enabled")
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c.name)
-def test_claim_sequences_match(
+def test_claim_sequence(
     store: Store,
     job_store_connection: psycopg.Connection[Any],
-    request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
     case: Case,
 ) -> None:
     conn = job_store_connection
-    monkeypatch.setenv("PRECIS_JOB_RUN", "")
     monkeypatch.setenv("PRECIS_CLAIM_AGE_STEP_S", str(case.age_step))
     monkeypatch.setenv("PRECIS_CLAIM_CLASS_AGE_S", "1800")
     monkeypatch.setenv("PRECIS_CLAIM_SHARE_WINDOW_S", "3600")
@@ -195,40 +173,91 @@ def test_claim_sequences_match(
     now = datetime.now(UTC)
     for lane, seconds in case.usage:
         _usage(store, conn, lane, seconds, now)
-    old_ids = [_mint(store, conn, work, now) for work in case.work]
-    monkeypatch.setitem(common._bg_share_ticks, "job_inproc", case.ticks)
-    old_rows = common.claim_executor_jobs(
-        conn, executor="job_inproc", limit=case.limit, node=HOLDER.host
-    )
-    old_keys = [(meta["job_type"], common._share_key(meta)) for _, _, meta in old_rows]
-    assert old_keys == [case.work[i].key for i in case.expected], case.name
-    old_ticks = common._bg_share_ticks["job_inproc"]
-    # Commit old work before enabling the trigger; the second pass must never
-    # mutate it, even when old ids collide with the new layout's ids.
-    conn.commit()
-    request.getfixturevalue("job_run_enabled")
-    for lane, seconds in case.usage:
-        _usage(store, conn, lane, seconds, now)
     run_ids = [_mint(store, conn, work, now) for work in case.work]
-    if case.warm:
-        store.set_setting(f"claim.last_model.{HOLDER.host}", case.warm)
-        store.set_setting(
-            f"claim.last_model_at.{HOLDER.host}", str(datetime.now(UTC).timestamp())
-        )
     monkeypatch.setitem(common._bg_share_ticks, "job_inproc", case.ticks)
-    run_rows = common._claim_on_run(
+    run_rows = common.claim_executor_jobs(
         conn, executor="job_inproc", limit=case.limit, node=HOLDER.host
     )
-    run_keys = [(meta["job_type"], common._share_key(meta)) for _, _, meta in run_rows]
-    if case.difference is None:
-        assert case.run_expected is None
-        assert run_keys == old_keys, case.name
-        assert common._bg_share_ticks["job_inproc"] == old_ticks
-    else:
-        assert case.run_expected is not None and case.difference
-        assert run_keys == [case.work[i].key for i in case.run_expected], (
-            case.difference
-        )
-        assert run_keys != old_keys
-    assert all(number in run_ids for number, _, _ in run_rows)
-    assert all(number in old_ids for number, _, _ in old_rows)
+    assert [n for n, _, _ in run_rows] == [run_ids[i] for i in case.expected], case.name
+
+
+@pytest.mark.db
+@pytest.mark.usefixtures("worker_setup", "job_run_enabled")
+@pytest.mark.parametrize(
+    ("setting", "interval"),
+    [
+        (common.CLAIM_CLASS_AGE_ENV, "0"),
+        (common.CLAIM_CLASS_AGE_ENV, "-1"),
+        (common.CLAIM_CLASS_AGE_ENV, "1e-312"),
+        (common.CLAIM_AGE_STEP_ENV, "1e-312"),
+    ],
+)
+def test_unusable_interval_keeps_claim_running(
+    store: Store,
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str,
+    interval: str,
+) -> None:
+    conn = job_store_connection
+    monkeypatch.setenv(setting, interval)
+    monkeypatch.setattr(common, "installed_job_types", lambda: None)
+    now = datetime.now(UTC)
+    first = _mint(store, conn, Work("first", age=200), now)
+    _mint(store, conn, Work("second", age=10), now)
+
+    rows = common.claim_executor_jobs(
+        conn, executor="job_inproc", limit=1, node=HOLDER.host
+    )
+    assert [row[0] for row in rows] == [first]
+
+
+@pytest.mark.parametrize(
+    "interval", ["-inf", "inf", "nan", "mistyped", "1e-312", "9.99e-7", "1e308", ""]
+)
+def test_ageing_rejects_nonfinite_and_unrepresentable_intervals(
+    monkeypatch: pytest.MonkeyPatch,
+    interval: str,
+) -> None:
+    """Bad input uses the same policy as unset values."""
+    monkeypatch.setenv(common.CLAIM_CLASS_AGE_ENV, interval)
+    monkeypatch.setenv(common.CLAIM_AGE_STEP_ENV, interval)
+    assert common.claim_class_age_s() == common.DEFAULT_CLAIM_CLASS_AGE_S
+    assert common.claim_age_step_s() == common.DEFAULT_CLAIM_AGE_STEP_S
+
+
+@pytest.mark.parametrize(
+    "interval",
+    ["0", "-1", "0.000001", "0.5", "1800", str(timedelta.max.total_seconds())],
+)
+def test_only_priority_ageing_accepts_an_off_switch(
+    monkeypatch: pytest.MonkeyPatch,
+    interval: str,
+) -> None:
+    """The class interval is a divisor even when in-class priority stays fixed."""
+    monkeypatch.setenv(common.CLAIM_CLASS_AGE_ENV, interval)
+    monkeypatch.setenv(common.CLAIM_AGE_STEP_ENV, interval)
+    seconds = float(interval)
+    assert common.claim_class_age_s() == (
+        seconds if seconds > 0 else common.DEFAULT_CLAIM_CLASS_AGE_S
+    )
+    assert common.claim_age_step_s() == max(seconds, 0)
+
+
+@pytest.mark.db
+@pytest.mark.usefixtures("worker_setup", "job_run_enabled")
+def test_scored_background_rank_with_a_large_class_interval(
+    store: Store,
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = job_store_connection
+    monkeypatch.setenv(common.CLAIM_CLASS_AGE_ENV, "1e308")
+    monkeypatch.setattr(common, "installed_job_types", lambda: None)
+    now = datetime.now(UTC)
+    _mint(store, conn, Work("bulk", age=900, score=4), now)
+    top = _mint(store, conn, Work("regular", origin="recurring", score=3), now)
+    rows = common.claim_executor_jobs(
+        conn, executor="job_inproc", limit=1, node=HOLDER.host
+    )
+    assert [row[0] for row in rows] == [top]

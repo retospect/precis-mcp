@@ -76,10 +76,8 @@ from precis.store.revision_context import (
     trust_door,
 )
 from precis.store.types import (
-    FINDING_TRUST_TIERS,
     ActorSlug,
     BibEntry,
-    EdgeProposal,
     Link,
     Ref,
     Relation,
@@ -583,15 +581,7 @@ _MACHINE_EDGE_ORIGINS: frozenset[str] = frozenset({"generated", "computed"})
 #: links, so duplicating the similarity index only adds noise.
 MACHINE_EDGE_HUMAN_ONLY: frozenset[str] = frozenset({"related-to", "see-also"})
 
-#: Structural relations a machine writer may never write directly: they
-#: reach the graph only as gardener-ledger proposals, judged by the
-#: consumer before the reviewed relink door writes them. Both spellings
-#: of each inverse pair are listed so the direction of the write cannot
-#: dodge the rule. The writer-facing door
-#: (:meth:`LinksMixin.add_link_or_propose`, gr723211) files a
-#: ref-level structural call carrying the machine evidence contract as a
-#: ``relink`` proposal and returns a receipt; ``add_link`` itself keeps
-#: refusing the direct write.
+# Both spellings stay blocked. Proposal review lives on LEGACY.
 MACHINE_EDGE_STRUCTURAL: frozenset[str] = frozenset(
     {
         "specialises",
@@ -602,12 +592,7 @@ MACHINE_EDGE_STRUCTURAL: frozenset[str] = frozenset(
         "has-instance",
     }
 )
-
-#: The ``links.meta`` key a garden-applied relink edge carries —
-#: ``{"relink_id", "proposal", "review", "at"}``, where ``review`` is
-#: the approved reviews row that opened the structural door for exactly
-#: this edge (:func:`_reviewed_structural_edge`, gr507641). The undo
-#: path finds the edge by ``meta->'garden_relink'->>'relink_id'``.
+# Reserved on existing links. This host has no relink writer.
 GARDEN_RELINK_META = "garden_relink"
 
 #: The ``links.meta`` key a memory-sourced edge carries: the dst
@@ -653,11 +638,6 @@ _NON_HUMAN_ACTORS: frozenset[str] = frozenset(
     }
 )
 
-#: Set while :func:`precis.graph.garden.apply.apply_relink` performs its
-#: gated write — the door resolved the proposal in this transaction, so
-#: the inner ``add_link`` may carry the ``garden_relink`` stamp.
-_RELINK_DOOR: ContextVar[bool] = ContextVar("precis_relink_door", default=False)
-
 #: The stance/provenance relations a machine edge may carry (the
 #: 2026-10-21 list): stance and provenance are exactly what retrieval
 #: cannot recompute, so these skip the co-retrieval distance check.
@@ -694,18 +674,6 @@ MACHINE_EDGE_META_KEYS: tuple[str, ...] = ("model", "prompt_version", "run_id", 
 #: write — the door already ran the claim-hub and cycle checks, so the
 #: inner ``add_link`` must not route the edge back into it.
 _CLAIM_LINK_DOOR: ContextVar[bool] = ContextVar("precis_claim_link_door", default=False)
-
-
-@contextmanager
-def relink_apply_door() -> Iterator[None]:
-    """Mark the enclosed ``add_link`` call as the relink apply door's own
-    write — the only place a machine structural edge is admitted and
-    the only place ``meta.garden_relink`` is accepted."""
-    token = _RELINK_DOOR.set(True)
-    try:
-        yield
-    finally:
-        _RELINK_DOOR.reset(token)
 
 
 @contextmanager
@@ -881,94 +849,18 @@ def _require_machine_annotation(meta: dict[str, Any] | None) -> None:
         )
 
 
-def _reviewed_structural_edge(
-    c: Connection,
-    *,
-    relation: str,
-    src_ref_id: int,
-    dst_ref_id: int,
-    meta: dict[str, Any] | None,
-) -> bool:
-    """The one admitted machine structural write (gr507641), bound to
-    *this* approval: the write must come from the apply door itself
-    (:data:`_RELINK_DOOR` — a crafted ``meta`` elsewhere never enters
-    here), ``meta.garden_relink.review`` must name an ``approved``
-    garden resolution row written by an approver (the consumer or a
-    human — never a ledger machine identity), the stamp's ``relink_id``
-    must equal that approval's recorded ``garden.applied``, the resolved
-    proposal must be a relink naming exactly this edge, and the stamp
-    is single-use — a live link carrying it, or an ``undone`` tombstone
-    row recording it, refuses. Any mismatch returns False and the
-    caller keeps refusing."""
-    if not _RELINK_DOOR.get():
-        return False
-    stamp = (meta or {}).get(GARDEN_RELINK_META)
-    review_id = stamp.get("review") if isinstance(stamp, dict) else None
-    relink_id = stamp.get("relink_id") if isinstance(stamp, dict) else None
-    if not isinstance(review_id, int) or not isinstance(relink_id, str):
-        return False
-    row = c.execute(
-        "SELECT actor, model, note FROM reviews WHERE review_id = %s AND verdict = 'approved'",
-        (review_id,),
+def _cache_evidence_text(
+    conn: Connection, selector: tuple[str, int, int]
+) -> str | None:
+    row = conn.execute(
+        "SELECT c.text, cs.meta FROM chunks c JOIN refs r ON r.ref_id = c.ref_id "
+        "JOIN cache_state cs ON cs.ref_id = r.ref_id "
+        "WHERE r.kind = %s AND r.ref_id = %s AND c.ord = %s "
+        "AND c.retired_at IS NULL AND r.retired_at IS NULL AND "
+        + secret_fence("r", path="chunk_text"),
+        selector,
     ).fetchone()
-    if row is None:
-        return False
-    actor, model = str(row[0]), row[1]
-    human = model is None and actor not in _NON_HUMAN_ACTORS
-    if actor != "garden-consumer" and not human:
-        return False
-    try:
-        decided = (json.loads(row[2] or "") or {}).get("garden") or {}
-    except (TypeError, ValueError):
-        return False
-    if decided.get("applied") != relink_id:
-        return False
-    proposal_id = decided.get("resolves")
-    if not isinstance(proposal_id, int):
-        return False
-    # Single-use: the relink edge or its undo tombstone already exists.
-    if (
-        c.execute(
-            "SELECT 1 FROM links WHERE meta->'garden_relink'->>'relink_id' = %s "
-            "LIMIT 1",
-            (relink_id,),
-        ).fetchone()
-        is not None
-    ):
-        return False
-    if (
-        c.execute(
-            "SELECT 1 FROM reviews WHERE note LIKE %s AND note ~ %s LIMIT 1",
-            ('%"undone"%', f'"undone": "{relink_id}"[^0-9]'),
-        ).fetchone()
-        is not None
-    ):
-        return False
-    from precis.graph.garden.proposals import GARDEN_ACTOR  # above store
-
-    prop = c.execute(
-        "SELECT target_kind, target_id, note FROM reviews "
-        "WHERE review_id = %s AND actor = %s AND verdict = 'proposed'",
-        (proposal_id, GARDEN_ACTOR),
-    ).fetchone()
-    if prop is None:
-        return False
-    try:
-        garden = (json.loads(prop[2] or "") or {}).get("garden") or {}
-    except (TypeError, ValueError):
-        return False
-    if garden.get("action") != "relink" or str(prop[0]) != "ref":
-        return False
-    payload = garden.get("payload") or {}
-    child = payload.get("child")
-    if not isinstance(child, int):
-        child = int(prop[1])
-    parent = payload.get("parent")
-    return (
-        child == src_ref_id
-        and parent == dst_ref_id
-        and relation == str(payload.get("relation") or "specialises")
-    )
+    return str(row[0]) if row and row[0] and not cache_body_notice(row[1])[0] else None
 
 
 def _machine_edge_admission(
@@ -981,7 +873,7 @@ def _machine_edge_admission(
     src_chunk_id: int | None,
     dst_chunk_id: int | None,
     meta: dict[str, Any] | None,
-    set_by: str,
+    set_by: ActorSlug,
 ) -> Link | None:
     """The machine-edge gate inside link admission. Returns the written
     :class:`Link` when the edge was routed through another door
@@ -1041,29 +933,9 @@ def _machine_edge_admission(
             f"({', '.join(sorted(MACHINE_EDGE_STANCE - {'explains'}))})",
         )
     if relation in MACHINE_EDGE_STRUCTURAL:
-        if _reviewed_structural_edge(
-            c,
-            relation=relation,
-            src_ref_id=src_ref_id,
-            dst_ref_id=dst_ref_id,
-            meta=meta,
-        ):
-            # The policy's own unblock condition: a recorded review
-            # approved this exact edge. The review row carries the
-            # model and the why, so the evidence-pin/annotation/distance
-            # rules below do not apply.
-            return None
         raise BadInput(
-            f"machine-edge-structural: a machine writer may not write "
-            f"'{relation}' directly — structural edges from machines are "
-            "proposals, not writes",
-            next="the link verb door files the gardener-ledger proposal "
-            'for you: create {"path": "<kind>/link", "id": "<id>", '
-            '"target": "<target>", "rel": "<rel>", "meta": '
-            '{"model": "<model>", "prompt_version": "<prompt_version>", '
-            '"run_id": "<run_id>", "why": "<why>", "evidence": '
-            '["pc<chunk id>"]}} — and it returns a proposal receipt for '
-            "the judge to decide (gr723211)",
+            f"machine-edge-structural: direct writes of {relation!r} are unavailable",
+            next="review the original plan on the archived installation",
         )
     pins = _edge_evidence_pins(meta)
     if relation != "explains" and not pins:
@@ -1097,236 +969,6 @@ def _machine_edge_admission(
                 "distance floor",
             )
     return None
-
-
-#: The garden proposal ``detector`` label a door-filed structural edge
-#: carries — it names the door, not a scanner: these proposals come from
-#: the writer's own ``link`` call, never from a detector pass.
-LINK_DOOR_DETECTOR = "link_door"
-
-
-def _edge_proposal_key(src_ref_id: int, dst_ref_id: int, relation: str) -> str:
-    """The dedup key a door-filed structural proposal carries — the
-    ``relink`` action's ``kind:id:other`` shape plus the relation, so an
-    ``instance-of`` question on a pair never folds into a pending
-    ``specialises`` on the same pair (or the orphan detector's own key)."""
-    return f"relink:ref:{src_ref_id}:{dst_ref_id}:{relation}"
-
-
-def _cache_evidence_text(
-    conn: Connection, selector: tuple[str, int, int]
-) -> str | None:
-    row = conn.execute(
-        "SELECT c.text, cs.meta FROM chunks c JOIN refs r ON r.ref_id = c.ref_id "
-        "JOIN cache_state cs ON cs.ref_id = r.ref_id "
-        "WHERE r.kind = %s AND r.ref_id = %s AND c.ord = %s "
-        "AND c.retired_at IS NULL AND r.retired_at IS NULL AND "
-        + secret_fence("r", path="chunk_text"),
-        selector,
-    ).fetchone()
-    return str(row[0]) if row and row[0] and not cache_body_notice(row[1])[0] else None
-
-
-def _edge_evidence_text(store: Store, conn: Connection, handle: str) -> str | None:
-    if selector := _cache_evidence_selector(handle):
-        return _cache_evidence_text(conn, selector)
-    resolved = store.resolve_handle(handle, conn=conn)
-    if resolved is None or resolved.chunk_id is None:
-        return None
-    row = conn.execute(
-        "SELECT c.text FROM chunks c JOIN refs r ON r.ref_id = c.ref_id "
-        "WHERE c.chunk_id = %s AND c.retired_at IS NULL "
-        "AND r.retired_at IS NULL AND " + secret_fence("r", path="chunk_text"),
-        (resolved.chunk_id,),
-    ).fetchone()
-    return str(row[0]) if row and row[0] else None
-
-
-def _evidence_sha(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def link_door_evidence(
-    store: Store, conn: Connection, evidence: dict[str, Any]
-) -> dict[str, str] | None:
-    """Read the current text only if every cited passage matches its pin."""
-    pins = evidence.get("pins")
-    shas = evidence.get("chunk_shas")
-    if not isinstance(pins, list) or not pins or not isinstance(shas, dict):
-        return None
-    excerpts = {}
-    for handle in pins:
-        if not isinstance(handle, str):
-            return None
-        text = _edge_evidence_text(store, conn, handle)
-        if text is None or shas.get(handle) != _evidence_sha(text):
-            return None
-        excerpts[handle] = text
-    return excerpts
-
-
-def _propose_machine_edge(
-    store: LinksMixin,
-    c: Connection,
-    *,
-    model: str | None,
-    relation: str,
-    src_ref_id: int,
-    dst_ref_id: int,
-    meta: dict[str, Any],
-    set_by: str,
-) -> Link | EdgeProposal:
-    """File a machine structural edge to the garden ledger (gr723211,
-    the 2026-11-19 ruling): the gated ``link`` call's evidence becomes a
-    judge-reviewed ``relink`` proposal and the receipt, not a refusal,
-    returns. The consumer's Opus review decides it; an approved verdict
-    writes the edge through :func:`~precis.graph.garden.apply.apply_relink`
-    — which re-verifies this proposal, both endpoint sha pins, liveness
-    and the cycle check before its own gated write.
-
-    Returns the existing :class:`Link` when the asked-for edge already
-    exists (the desired state holds — the same no-op ``add_link``'s
-    conflict path gives). Dedup is the ledger's own: a pending proposal
-    for this edge answers ``filed=False``; a rejection on unchanged
-    content keeps the key closed and the call is refused. The proposal
-    is ref-level — a chunk-position structural call never reaches here
-    (the door delegates it to ``add_link``'s standing refusal).
-    """
-    from precis.graph.garden.candidates import GardenCandidate
-    from precis.graph.garden.proposals import (
-        _parse_note,
-        emit_proposal,
-        resolve_proposal,
-    )
-
-    ledger = cast("Store", store)
-    key = _edge_proposal_key(src_ref_id, dst_ref_id, relation)
-    c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
-
-    # The asked-for edge already exists — the desired state holds.
-    row = c.execute(
-        f"SELECT {_LINK_SELECT_PROJ} {_LINK_SELECT_FROM} "
-        "WHERE l.src_ref_id = %s AND l.dst_ref_id = %s AND l.relation = %s "
-        "AND l.src_chunk_id IS NULL AND l.dst_chunk_id IS NULL",
-        (src_ref_id, dst_ref_id, relation),
-    ).fetchone()
-    if row is not None:
-        return _row_to_link(row)
-
-    # The same "reason restates the endpoint" bar the write path runs.
-    _check_reason_contribution(c, meta, src_ref_id=src_ref_id, dst_ref_id=dst_ref_id)
-
-    rows = c.execute(
-        "SELECT ref_id, kind, title, retired_at IS NULL, "
-        "  precis_target_sha('ref', ref_id) "
-        "FROM refs WHERE ref_id = ANY(%s)",
-        ([src_ref_id, dst_ref_id],),
-    ).fetchall()
-    endpoints = {int(r[0]): r for r in rows}
-    dead = [
-        rid_
-        for rid_ in (src_ref_id, dst_ref_id)
-        if rid_ not in endpoints or not endpoints[rid_][3]
-    ]
-    if dead:
-        raise BadInput(
-            f"machine-edge-structural: endpoint ref {dead[0]} is missing "
-            "or retired — a proposal on a dead node is noise",
-            next="link only live refs",
-        )
-    s_title = str(endpoints[src_ref_id][2] or f"ref {src_ref_id}")
-    d_title = str(endpoints[dst_ref_id][2] or f"ref {dst_ref_id}")
-    shas = {str(rid_): str(r[4]) for rid_, r in endpoints.items() if r[4]}
-    writer = {
-        "model": str(meta.get("model") or ""),
-        "prompt_version": str(meta.get("prompt_version") or ""),
-        "run_id": str(meta.get("run_id") or ""),
-        "set_by": set_by,
-    }
-    pins = _edge_evidence_pins(meta)
-    chunk_shas = {}
-    for handle in pins:
-        passage = _edge_evidence_text(ledger, c, handle)
-        if passage is None:
-            raise BadInput(
-                f"machine-edge-structural: evidence {handle!r} is not a live readable chunk",
-                next="cite a live passage in meta.evidence",
-            )
-        chunk_shas[handle] = _evidence_sha(passage)
-
-    for rev in ledger.reviews_for("ref", src_ref_id, conn=c):
-        previous = _parse_note(rev.note)
-        if previous is None or previous.get("key") != key:
-            continue
-        if rev.verdict == "proposed":
-            if (
-                rev.current
-                and (previous.get("payload") or {}).get("shas") == shas
-                and link_door_evidence(ledger, c, previous.get("evidence") or {})
-                is not None
-            ):
-                return EdgeProposal(
-                    review_id=int(rev.review_id),
-                    src_ref_id=src_ref_id,
-                    dst_ref_id=dst_ref_id,
-                    relation=relation,
-                    filed=False,
-                )
-            resolve_proposal(
-                ledger,
-                int(rev.review_id),
-                actor="graph-garden",
-                verdict="rejected",
-                extra={"reason": "stale", "retryable": True},
-                conn=c,
-            )
-        break
-
-    evidence: dict[str, Any] = {
-        "pins": pins,
-        "chunk_shas": chunk_shas,
-        "writer": writer,
-    }
-    if meta.get("reason"):
-        evidence["reason"] = meta["reason"]
-
-    rid = emit_proposal(
-        cast("Store", store),
-        GardenCandidate(
-            detector=LINK_DOOR_DETECTOR,
-            action="relink",
-            target_kind="ref",
-            target_id=src_ref_id,
-            other_id=dst_ref_id,
-            title=f"{relation}: {s_title} → {d_title}",
-            evidence=evidence,
-            payload={
-                "child": src_ref_id,
-                "parent": dst_ref_id,
-                "relation": relation,
-                "shas": shas,
-            },
-        ),
-        rationale=str(meta.get("why") or ""),
-        model=model,
-        key=key,
-        conn=c,
-    )
-    if rid is None:
-        raise BadInput(
-            f"machine-edge-structural: '{relation}' {src_ref_id} → "
-            f"{dst_ref_id} was already proposed and rejected on unchanged "
-            "content — the judge's verdict closes the key",
-            next="an edit to the source re-opens it; a different target or "
-            "relation is a new question, not a retry",
-        )
-    return EdgeProposal(
-        review_id=rid,
-        src_ref_id=src_ref_id,
-        dst_ref_id=dst_ref_id,
-        relation=relation,
-        filed=True,
-    )
 
 
 #: Stance relations a quest endpoint refuses outright — a quest relates to
@@ -1561,9 +1203,6 @@ class LinksMixin:
     # judgment ledger onto the canonical refs and resolves each merged
     # pair's current verdict (``migrate_links``'s post-delete pass).
     migrate_considerations: Any
-    # Provided by GroundingsMixin — endpoint groundings for the
-    # slice-2b definition-only link-time refusal.
-    grounding_set: Any
 
     def valid_relations(self, *, refresh: bool = False) -> frozenset[str]:
         """All relation slugs registered in the ``relations`` table.
@@ -1916,18 +1555,9 @@ class LinksMixin:
             if relation == "represents":
                 _refuse_retired_represents_concept(c, src_ref_id, dst_ref_id)
 
-            # The garden_relink stamp is the apply door's own ledger —
-            # a caller-supplied one (the `link` verb forwards meta= on
-            # opted-in kinds) would fake the undo record and the gate
-            # key, so outside the door it is refused outright.
-            if (meta or {}).get(GARDEN_RELINK_META) is not None and not (
-                _RELINK_DOOR.get()
-            ):
+            if (meta or {}).get(GARDEN_RELINK_META) is not None:
                 raise BadInput(
-                    f"machine-edge-relink-stamp: meta.{GARDEN_RELINK_META} "
-                    "is written by the relink apply door only",
-                    next="apply a reviewed relink proposal through "
-                    "precis.graph.garden.apply.apply_relink",
+                    f"machine-edge-relink-stamp: meta.{GARDEN_RELINK_META} is reserved for historical reviews"
                 )
 
             # A quest endpoint takes `serves` only — never a stance edge.
@@ -1989,14 +1619,17 @@ class LinksMixin:
                 is eligibility.RelationClass.EVIDENTIAL
             ):
                 edge_gs = eligibility.edge_groundings(relation, src_chunk_id, meta)
+                endpoints = eligibility.stored_groundings(
+                    self, [("ref", src_ref_id), ("ref", dst_ref_id)], conn=c
+                )
                 use = eligibility.evidence_use(
                     relation,
                     edge_gs,
                     src_groundings=eligibility.node_groundings(
-                        self.grounding_set("ref", src_ref_id, conn=c)
+                        endpoints.get(("ref", src_ref_id), set())
                     ),
                     dst_groundings=eligibility.node_groundings(
-                        self.grounding_set("ref", dst_ref_id, conn=c)
+                        endpoints.get(("ref", dst_ref_id), set())
                     ),
                 )
                 if not use.eligible:
@@ -2210,105 +1843,6 @@ class LinksMixin:
             return _do(conn)
         with self.pool.connection() as c:
             return _do(c)
-
-    def add_link_or_propose(
-        self,
-        *,
-        src_ref_id: int,
-        dst_ref_id: int,
-        relation: Relation = "related-to",
-        src_pos: int | None = None,
-        dst_pos: int | None = None,
-        set_by: ActorSlug = "agent",
-        meta: dict[str, Any] | None = None,
-        merge_meta: bool = False,
-        preserve_fingerprint: bool = False,
-        conn: Connection | None = None,
-    ) -> Link | EdgeProposal:
-        """The writer-facing edge door — ``add_link`` plus the ruled
-        machine-proposal outcome (gr723211, Reto 2026-11-19).
-
-        Same contract as :meth:`add_link`, with one extra result: under a
-        machine write context (:func:`_machine_write_context` — a
-        ``generated``/``computed`` origin carrying a model identity), a
-        ref-level *structural* edge carrying the full machine evidence
-        contract — ``meta.evidence`` passage pins plus the
-        :data:`MACHINE_EDGE_META_KEYS` annotation — is neither written
-        nor refused. It is filed to the garden ledger as a
-        judge-reviewed ``relink`` proposal and an :class:`EdgeProposal`
-        receipt returns naming the pending ``reviews`` row. The garden
-        consumer's review decides it; an approval writes the edge through
-        the reviewed relink door
-        (:func:`precis.graph.garden.apply.apply_relink`), a rejection
-        keeps the proposal key closed while the source is unchanged.
-
-        Everything else delegates to :meth:`add_link` unchanged:
-
-        - a machine structural call missing the evidence contract —
-          refused ``machine-edge-structural`` as before;
-        - a structural call at a chunk position (``src_pos``/``dst_pos``)
-          — proposals are ref-level, so the standing refusal;
-        - the relink apply door's ``meta.garden_relink`` stamp — the
-          gate inside ``add_link`` itself admits or refuses it;
-        - every non-structural write and every non-machine context.
-
-        The ``link()`` verb doors (:meth:`apply_link_ops`,
-        ``NumericRefHandler._link``) call this so the caller reads a
-        proposal receipt instead of a refusal; internal doors that only
-        repoint edges keep ``add_link``. ``merge_meta`` /
-        ``preserve_fingerprint`` ride through to the write path — on the
-        proposal path no edge row is written, so both are no-ops.
-        """
-        rel_c, s_c, d_c, sp_c, dp_c = _canonical_edge(
-            relation, src_ref_id, dst_ref_id, src_pos, dst_pos
-        )
-        ctx = _machine_write_context()
-        if (
-            ctx is not None
-            and rel_c in MACHINE_EDGE_STRUCTURAL
-            and sp_c is None
-            and dp_c is None
-            and s_c != d_c
-            and not _RELINK_DOOR.get()
-            and isinstance(meta, dict)
-            and meta.get(GARDEN_RELINK_META) is None
-            and _edge_evidence_pins(meta)
-            and not [
-                key
-                for key in MACHINE_EDGE_META_KEYS
-                if not str(meta.get(key) or "").strip()
-            ]
-        ):
-
-            def _propose(c: Connection) -> Link | EdgeProposal:
-                return _propose_machine_edge(
-                    self,
-                    c,
-                    model=ctx.model,
-                    relation=str(rel_c),
-                    src_ref_id=s_c,
-                    dst_ref_id=d_c,
-                    meta=meta,
-                    set_by=str(set_by),
-                )
-
-            if conn is not None:
-                with conn.transaction():
-                    return _propose(conn)
-            with self.pool.connection() as c, c.transaction():
-                return _propose(c)
-        return self.add_link(
-            src_ref_id=src_ref_id,
-            dst_ref_id=dst_ref_id,
-            relation=relation,
-            src_pos=src_pos,
-            dst_pos=dst_pos,
-            set_by=set_by,
-            meta=meta,
-            merge_meta=merge_meta,
-            preserve_fingerprint=preserve_fingerprint,
-            conn=conn,
-        )
 
     def remove_link(
         self,
@@ -2573,7 +2107,6 @@ class LinksMixin:
         kinds: list[str] | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
-        trust: str | None = None,
         cap: int = 200,
         include_retired: bool = False,
         link_ids: bool = False,
@@ -2617,18 +2150,9 @@ class LinksMixin:
           returned. ``trust`` on the focus, every node and every edge is
           that row's ``"<origin> · <confidence>"`` stamp (migration 0214,
           graph-node-trust-state slice 1) — display only, carried in the
-          same statements (no extra round trip), and a different axis from
-          the ``trust=`` finding-tier filter below.
+          same statements without a separate lookup.
         - ``since`` / ``until`` bound the *linked* ref's ``created_at``
           (inclusive / exclusive); ``kinds`` filters the linked ref's kind.
-        - ``trust`` (``verified|signed|disputed|any``) applies to
-          ``finding`` neighbours at hop 1 only, via the claim-hub posture
-          read (``nanopub.overview.hub_rows``). The tier predicate is
-          ``nanopub.overview.passes_trust`` — the one definition, shared
-          with finding search (``handlers.finding``); it lives in nanopub
-          because the store layer may not import handlers. A finding with
-          no publish posture fails every tier but ``any``. Costs one extra
-          round trip; hop 2 (counts) ignores it.
         - ``include_retired`` keeps retired far ends as tombstone rows
           (``retired: True`` on the node; they still count in ``counts``
           — a retired endpoint is still an edge's answer to "what touches
@@ -2659,17 +2183,9 @@ class LinksMixin:
           edges it is reported as ``counts2`` only; otherwise its
           edges/nodes are also returned, tagged ``hop: 2``.
 
-        Round trips: one for the focus, one (hop 1), one (hop 2) [+ one for
-        ``trust``] [+ one for ``intra_edges``] [+ one on first call per
-        process for the inverse map].
         """
         if depth not in (1, 2):
             raise BadInput(f"depth must be 1 or 2, got {depth!r}")
-        trust_v = (trust or "").strip().lower() or None
-        if trust_v is not None and trust_v not in FINDING_TRUST_TIERS:
-            raise BadInput(
-                f"unknown trust={trust!r}", options=list(FINDING_TRUST_TIERS)
-            )
         if cap < 1:
             raise BadInput("cap must be >= 1")
 
@@ -2743,18 +2259,7 @@ class LinksMixin:
                 and frow[4] != viewer_login
             ):
                 raise NotFound(f"no {kind} ref with id {ref_id}")
-            filter_trust = trust_v is not None and trust_v != "any"
-            data1, counts1 = _run(
-                conn, [ref_id], [ref_id], None if filter_trust else cap + 1
-            )
-
-            if filter_trust:
-                assert trust_v is not None
-                data1 = self._nbh_trust_filter(data1, trust_v)
-                counts1 = {}
-                for r in data1:
-                    bucket = counts1.setdefault(r[4], {})
-                    bucket[r[5]] = bucket.get(r[5], 0) + 1
+            data1, counts1 = _run(conn, [ref_id], [ref_id], cap + 1)
 
             total1 = sum(n for kk in counts1.values() for n in kk.values())
             nodes: list[dict[str, Any]] = []
@@ -2855,25 +2360,6 @@ class LinksMixin:
                         )
                     edges.append(ie)
         return result
-
-    def _nbh_trust_filter(
-        self, rows: list[tuple[Any, ...]], trust: str
-    ) -> list[tuple[Any, ...]]:
-        """Drop ``finding`` neighbours failing the ``trust`` tier (see
-        :meth:`neighbourhood`); other kinds pass untouched."""
-        from precis.nanopub.overview import hub_rows, passes_trust
-
-        fids = sorted({int(r[2]) for r in rows if r[5] == "finding"})
-        postures = (
-            {h.ref_id: h for h in hub_rows(cast("Store", self), ref_ids=fids)}
-            if fids
-            else {}
-        )
-        return [
-            r
-            for r in rows
-            if r[5] != "finding" or passes_trust(postures.get(int(r[2])), trust)
-        ]
 
     def link_path(
         self,

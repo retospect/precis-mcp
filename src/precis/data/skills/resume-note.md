@@ -11,7 +11,7 @@ answers:
 applies-to: a session about to be compacted or replaced, whose state lives only in the conversation
 status: active
 tags: [workflow]
-kinds: [memory, python]
+kinds: [memory]
 governs: factory
 ---
 
@@ -21,7 +21,7 @@ Goal: the user says "resume from me123…" and the new session has the
 context to continue. State that lives only in the conversation (deploy
 state, a blocked round, a half-made decision) is lost at compaction;
 this skill makes it durable. Run it on "ready to compact", and alongside
-[[next]], whose recovery prompt can then be just the one line
+[[precis-repo-dev-start-help]], whose recovery prompt can then be just the one line
 `Resume from me<id>`.
 
 ## Find, then update or create
@@ -42,12 +42,7 @@ this skill makes it durable. Run it on "ready to compact", and alongside
   Handles, not restated state: their current state is on their refs.
 - **Memories** — one `me…` handle per line with a few words on why, for
   every note the new session must read. Also `create {"path": "memory/link", "id": "<note>", "target": "me…", "rel": "cites"}` each one, so the graph carries it.
-- **Files** — python-kind refs, one per line, in the form
-  `get {"path": "python/get", "id": "<alias>::pkg.mod.Symbol"}` (or the `py` path
-  form [[precis-python-help]] documents), for every file the next step touches.
-- **Repos** — the checkouts or worktree aliases that must be in context
-  (`PRECIS_PYTHON_WORKTREES`) for the Files refs to resolve; name the alias
-  and branch. A missing alias means the refs fail, so say so.
+- **Files** — give the checkout, branch, revision and paths needed for the next step. Include the relevant symbol or Markdown heading when the file is large.
 - **Transient** — instructions that only matter for this resume: do-not-do
   lists, the order of next steps, a ruling Reto gave in chat (mark it
   `writer={"model": "<model id>", "human": "reto"}`), state to
@@ -55,7 +50,7 @@ this skill makes it durable. Run it on "ready to compact", and alongside
 
 ## Rules
 
-- Persist found issues first (todo/gripe), as [[next]] step 2 says; the
+- Persist found issues first (todo/gripe), as part of the handoff; the
   note points at them, it does not replace them.
 - Transient notes carry a UTC date. Resume-notes expire in 14 days
   ([[remember]]); retire one once its `Left:` is `none`.

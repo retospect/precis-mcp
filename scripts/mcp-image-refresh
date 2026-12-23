@@ -2,9 +2,8 @@
 """scripts/mcp-image-refresh — rebuild the session MCP's image when it is stale.
 
 The session MCP (precis-mcp-http) runs from the operator-side precis-mcp:dev
-image, whose venv bakes autocatpath at build time (gr493148). Workers get the
-pinned wheel from the wheelhouse; this image does not, so a uv.lock bump leaves
-the MCP on an older engine until the image is rebuilt.
+image. Its environment is built from uv.lock. Compare the full file
+digest, including dependencies introduced by the reduced host.
 
   scripts/mcp-image-refresh              refresh if stale, else "up to date"
   scripts/mcp-image-refresh --dry-run    print the plan, the install decision
@@ -13,7 +12,7 @@ the MCP on an older engine until the image is rebuilt.
                                          image labels match the served uv.lock
 
 Steps (stops at the first failure):
-  1. compare the image's autocatpath and uv.lock SHA256 labels with the
+  1. compare the image's uv.lock SHA256 label with the file in the
      served tree (ensure's REPO-prod selection, not this build checkout)
      and decide what to do with the installed ensure script (step 2). Image
      current AND script in sync -> "up to date", exit 0
@@ -33,7 +32,7 @@ Steps (stops at the first failure):
 
 Reads labels with `docker image inspect --format`; never the env, never a
 whole inspect. Owned by the release owner, run after a deploy that moved the
-autocatpath pin or the ensure script (docs/conventions/shipping.md). Not wired
+lock or the ensure script (docs/conventions/shipping.md). Not wired
 into scripts/deploy: the repo copy compared is this checkout's HEAD, so the run
 belongs to whoever holds the deployed sha.
 """
@@ -53,7 +52,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 IMAGE = "precis-mcp:dev"
 BUILD_SERVICE = "precis-dev"  # compose service and the tag it builds
-REV_LABEL = "precis.autocatpath_rev"
 SHA_LABEL = "precis.git_sha"
 LOCK_LABEL = "precis.uv_lock_sha256"
 REPO_ENSURE_REL = "deploy/mcp-http/precis-mcp-http-ensure.sh"
@@ -69,19 +67,8 @@ def installed_ensure() -> Path:
     return Path(os.environ.get("PRECIS_MCP_ENSURE", str(default)))
 
 
-def locked_sha(lock: Path) -> str:
-    """The catpath commit uv.lock pins for autocatpath ('' when not git-sourced)."""
-    text = lock.read_text(encoding="utf-8")
-    m = re.search(
-        r'^name = "autocatpath"\n(?:(?!\[\[).*\n)*?source = .*#([0-9a-f]{7,40})"',
-        text,
-        re.M,
-    )
-    return m.group(1) if m else ""
-
-
 def lock_sha256(lock: Path) -> str:
-    """All locked dependencies, including additions that leave catpath unchanged."""
+    """Hash the exact bytes that determined the installed environment."""
     return hashlib.sha256(lock.read_bytes()).hexdigest()
 
 
@@ -153,13 +140,6 @@ def image_label(image: str, key: str) -> str:
     )
     out = r.stdout.strip()
     return "" if r.returncode != 0 or out in ("", "<no value>") else out
-
-
-def is_current(baked: str, pinned: str) -> bool:
-    """Current = the baked rev is the pin (prefix match: labels may be short)."""
-    if not baked or not pinned:
-        return False
-    return baked.startswith(pinned) or pinned.startswith(baked)
 
 
 def ensure_diff(repo: Path, installed: Path) -> str:
@@ -362,40 +342,56 @@ def main(argv: list[str] | None = None) -> int:
         )
         return EXIT_DIFF
 
+    # Do not let the generic image build or a historical installer replace
+    # a pinned session. The standalone script owns pin validation.
+    state = mcp_http_state()
+    profile = state / "cluster-jobs"
+    if (
+        profile.exists()
+        or profile.is_symlink()
+        or (state / "cluster-jobs.required").exists()
+    ):
+        installed = installed_ensure()
+        if args.force:
+            print(
+                "STOP: cluster-jobs pins an immutable image. Update the profile first.",
+                file=sys.stderr,
+            )
+            return EXIT_DIFF
+        if (
+            not installed.is_file()
+            or installed.read_bytes() != REPO_ENSURE.read_bytes()
+        ):
+            print(
+                "STOP: review and install the matching cluster-jobs ensure script first.",
+                file=sys.stderr,
+            )
+            return EXIT_DIFF
+        print("cluster-jobs session uses the pinned image and source.")
+        if args.dry_run:
+            return run([str(installed), "--check-jobs"])
+        return run([str(installed)])
+
     try:
         served = served_repo()
         served_lock = served / "uv.lock"
-        pinned = locked_sha(served_lock)
         wanted_lock = lock_sha256(served_lock)
     except OSError as exc:
         print(f"STOP: cannot read the served tree's uv.lock: {exc}", file=sys.stderr)
         return 1
-    baked = image_label(IMAGE, REV_LABEL)
     built = image_label(IMAGE, SHA_LABEL)
     baked_lock = image_label(IMAGE, LOCK_LABEL)
     print(f"served uv.lock ({served_lock}): {wanted_lock}")
-    print(f"autocatpath pin (uv.lock): {pinned or 'none (not git-sourced)'}")
-    print(
-        f"image {IMAGE}: autocatpath {baked or 'unlabelled'}, built from {built[:12] or 'unknown'}"
-    )
+    print(f"image {IMAGE} built from {built[:12] or 'unknown'}")
     print(f"image uv.lock: {baked_lock or 'unlabelled'}")
 
     installed = installed_ensure()
-    # Name which part is stale (gr529876): a same-pin dependency bump shows as
-    # a lock-hash mismatch, an engine bump as a rev mismatch — both can move.
-    stale_parts: list[str] = []
+    stale = baked_lock != wanted_lock or args.force
     if baked_lock != wanted_lock:
-        stale_parts.append(
-            f"uv.lock sha256 (image {baked_lock or 'unlabelled'} "
+        print(
+            f"stale: uv.lock sha256 (image {baked_lock or 'unlabelled'} "
             f"!= served {wanted_lock})"
         )
-    if not is_current(baked, pinned):
-        stale_parts.append(
-            f"autocatpath rev (image {baked or 'unlabelled'} != pin {pinned or 'none'})"
-        )
-    stale = bool(stale_parts) or args.force
-    if stale_parts:
-        print("stale: " + "; ".join(stale_parts))
     elif args.force:
         print("image labels match the served uv.lock; --force rebuilds anyway")
     history = history_hashes()
@@ -439,12 +435,6 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(diff)
         return 0
 
-    if stale and not pinned:
-        print(
-            "uv.lock pins no git-sourced autocatpath; nothing to compare. Stopping.",
-            file=sys.stderr,
-        )
-        return 1
     if decision == "refuse":
         print(
             f"STOP: not installing {installed}: {reason}. Inspect it yourself "
@@ -458,20 +448,17 @@ def main(argv: list[str] | None = None) -> int:
         if run(["scripts/build-image", BUILD_SERVICE]) != 0:
             return 1
         # Verify compose's candidate before replacing the tag ensure runs.
-        rebuilt = image_label(BUILD_SERVICE, REV_LABEL)
         rebuilt_lock = image_label(BUILD_SERVICE, LOCK_LABEL)
         # A build can take minutes; a deploy may have moved the served tree.
         try:
-            pinned = locked_sha(served_lock)
-            wanted_lock = lock_sha256(served_lock)
+            current_lock = lock_sha256(served_lock)
         except OSError as exc:
             print(f"STOP: cannot re-read served uv.lock: {exc}", file=sys.stderr)
             return 1
-        if not is_current(rebuilt, pinned) or rebuilt_lock != wanted_lock:
+        if current_lock != wanted_lock or rebuilt_lock != current_lock:
             print(
-                f"built image does not match served uv.lock {wanted_lock}: "
-                f"lock {rebuilt_lock or 'unlabelled'}, autocatpath "
-                f"{rebuilt or 'unlabelled'} (wanted {pinned}); not recreating",
+                f"built image or served tree differs from the planned uv.lock {wanted_lock}: "
+                f"image {rebuilt_lock or 'unlabelled'}, served {current_lock}. Skipping recreation.",
                 file=sys.stderr,
             )
             return 1

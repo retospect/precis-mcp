@@ -840,6 +840,34 @@ def test_an_aliased_card_is_counted_as_a_retired_summary_source(
     assert "omitted summaries card retired: 1" in capsys.readouterr().out
 
 
+def test_an_omitted_old_job_and_its_result_stay_readable_through_the_store(
+    old_database: str,
+) -> None:
+    from precis.store import Store
+
+    before = _snapshot(old_database)
+    _run(old_database)
+    assert _rows(
+        old_database,
+        "SELECT id, type FROM core.record WHERE id IN (1100, 1101) ORDER BY id",
+    ) == [{"id": 1100, "type": "paper"}, {"id": 1101, "type": "memory"}]
+    assert not _rows(old_database, "SELECT id FROM core.record WHERE id IN (900, 901)")
+
+    store = Store.connect(old_database, min_size=1, max_size=2)
+    try:
+        job = store.get_ref(kind="job", id=900)
+        results = store.chunks.list_chunks_for_ref(900)
+    finally:
+        store.close()
+
+    assert job is not None
+    assert (job.id, job.kind, job.title) == (900, "job", "Retired job")
+    assert [(c.id, c.chunk_kind, c.text) for c in results] == [
+        (901, "job_result", "Old result")
+    ]
+    assert _snapshot(old_database) == before
+
+
 def test_jobs_are_omitted_and_reported(
     old_database: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1242,7 +1270,17 @@ def test_every_type_derives_only_artifacts_the_package_completes(
         old_database,
         "SELECT DISTINCT split_part(entry, '@', 1) AS name FROM core.type, unnest(derive) AS entry",
     )
-    assert {row["name"] for row in names} == {"vector", "keyword", "summary"}
+    from precis.derive.loop import ARTIFACTS
+
+    assert {row["name"] for row in names} == set(ARTIFACTS)
+    daily = _rows(
+        old_database,
+        "SELECT slug, derive FROM core.type WHERE slug IN ('memory', 'todo') ORDER BY slug",
+    )
+    assert daily == [
+        {"slug": slug, "derive": ["vector", "summary", "summary_vector@summary"]}
+        for slug in ("memory", "todo")
+    ]
 
 
 def test_running_twice_does_nothing_the_second_time(old_database: str) -> None:
@@ -1474,9 +1512,8 @@ def test_the_copy_keeps_whole_job_and_content_rows_when_modules_were_applied_fir
     assert (
         _rows(
             old_database,
-            "SELECT * FROM core.type WHERE slug IN "
-            "('cad_proposal', 'cad_turn', 'job', 'job_summary', 'job_result', "
-            "'memory', 'structure_proposal', 'tag') ORDER BY slug",
+            "SELECT * FROM core.type WHERE slug = ANY(%s) ORDER BY slug",
+            ([row["slug"] for row in types],),
         )
         == types
     )

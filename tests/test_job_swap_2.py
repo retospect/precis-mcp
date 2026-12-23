@@ -28,7 +28,7 @@ from precis.utils.job_bubble import ORPHAN_RETRY_CAP
 from precis.workers import claim_pause, job_types, pass_runs
 from precis.workers._mint import mint_background_job
 from precis.workers.executors import _common as common
-from precis.workers.executors import claude_inproc, job_inproc
+from precis.workers.executors import job_inproc
 from precis.workers.executors._context import DispatchContext
 from precis.workers.job_types import JobTypeSpec
 
@@ -43,10 +43,8 @@ def worker_setup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         liveness, "worker_identity", lambda: (HOLDER.boot, HOLDER.process, HOLDER.host)
     )
-    monkeypatch.setattr(common, "worker_identity", liveness.worker_identity)
     monkeypatch.setattr(common, "reserve_host", lambda: HOLDER.host)
     monkeypatch.setitem(common._bg_share_ticks, "job_inproc", 0)
-    monkeypatch.setitem(common._bg_share_ticks, "claude_inproc", 0)
     monkeypatch.setenv("PRECIS_NODE", HOLDER.host)
     monkeypatch.delenv("PRECIS_JOB_INPROC_RELEASE_ONLY", raising=False)
     monkeypatch.delenv("PRECIS_SUSPENDED_JOB_TYPES", raising=False)
@@ -54,9 +52,6 @@ def worker_setup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         job_inproc, "process_unclaimable_job_types", lambda: frozenset()
     )
-    monkeypatch.setattr(claude_inproc, "drain_requested", lambda: False)
-    monkeypatch.setattr(claude_inproc, "rescue_due", lambda: False)
-    monkeypatch.setattr(claude_inproc, "_inproc_concurrency", lambda: 1)
     monkeypatch.setattr(
         job_footprint, "take", lambda _: {"ru_maxrss_mb": None, "cpu_s": None}
     )
@@ -69,17 +64,8 @@ def _forbid(*args: Any, **kwargs: Any) -> Any:
 @pytest.fixture
 def no_legacy(monkeypatch: pytest.MonkeyPatch) -> None:
     for module, name in (
-        (common, "lane_seconds_in_window"),
         (common._footprint_admission, "predicted_rss_mb"),
-        (job_inproc, "_poison_guard"),
-        (claude_inproc, "_poison_guard"),
-        (job_inproc.jobrow_lease, "stamp_lease"),
-        (claude_inproc.jobrow_lease, "stamp_inproc_lease"),
-        (common.jobrow_lease, "renew_lease_if_mine"),
         (claim_pause.pause, "pause_tags"),
-        (claude_inproc.jobrow_held, "job_params"),
-        (claude_inproc.jobrow_held, "parent_todo"),
-        (claude_inproc.jobrow_held, "result_job_timestamps"),
     ):
         monkeypatch.setattr(module, name, _forbid)
 
@@ -174,11 +160,10 @@ class TestRunClaim:
         assert policy.charge_s == common._BATCH_CLAIM_CHARGE_S
         assert args["usage"]["swap-two"] > 0
         assert args["ticks"] == 0
-        assert args["build_holds"]() == {}
         assert args["predicted_rss"]("swap-two", None, None, 1) == 42
         assert args["predicted_rss"]("swap-two", None, None, 2) is None
 
-    @pytest.mark.parametrize("executor", ["job_inproc", "claude_inproc"])
+    @pytest.mark.parametrize("executor", ["job_inproc"])
     @pytest.mark.parametrize("raises", [False, True])
     def test_pass_finishes_and_refunds(
         self,
@@ -189,9 +174,16 @@ class TestRunClaim:
         raises: bool,
     ) -> None:
         conn = job_store_connection
+        from precis import agentlog, principal
+
+        monkeypatch.delenv(agentlog.SOURCE_ENV_VAR, raising=False)
         seen: list[int] = []
+        failed: list[int] = []
+        synthetic = "gh" + "p_" + ("aB3dE5fG7hJ9kL1mN3pQ" + "5rS7tU9vW1xY3zA5")
 
         def dispatch(ctx: DispatchContext, spec: JobTypeSpec) -> None:
+            assert agentlog.current_source_from_env() == spec.name
+            assert principal.current() == f"worker:{spec.name}"
             seen.append(ctx.ref_id)
             assert ctx.meta["job_type"] == spec.name
             with store.pool.connection() as active:
@@ -200,11 +192,10 @@ class TestRunClaim:
                     "slots": {"gpu": 1},
                 }
             assert ctx.renew_lease is not None and ctx.renew_lease()
-            if executor == "job_inproc":
-                assert job_inproc.renew_own_lease(store, ctx.ref_id, ctx.meta)
+            assert job_inproc.renew_own_lease(store, ctx.ref_id, ctx.meta)
             ctx.append_chunk("job_event", "dispatcher ran")
             if raises:
-                raise RuntimeError("stub failure")
+                raise RuntimeError("stub failure " + synthetic)
             ctx.append_chunk("job_summary", "finished stub")
 
         spec = JobTypeSpec(
@@ -214,6 +205,7 @@ class TestRunClaim:
             requires=frozenset(),
             description="Test dispatcher",
             dispatch=dispatch,
+            on_failed=lambda ctx: failed.append(ctx.ref_id),
         )
         monkeypatch.setitem(job_types._REGISTRY, spec.name, spec)
         monkeypatch.setattr(common, "installed_job_types", lambda: [spec.name])
@@ -221,51 +213,24 @@ class TestRunClaim:
         store.sync_host_resource_slots(HOLDER.host, {"gpu": 1})
         run = _mint(store, conn, executor=executor, meta_extra={"requires": {"gpu": 1}})
         conn.commit()
-        execute = (
-            job_inproc.run_job_inproc_pass
-            if executor == "job_inproc"
-            else claude_inproc.run_claude_inproc_pass
-        )
+        execute = job_inproc.run_job_inproc_pass
         result = execute(store, limit=1)
         assert result == {"claimed": 1, "ok": int(not raises), "failed": int(raises)}
         assert seen == [run.id]
+        assert agentlog.current_source_from_env() is None
+        assert failed == ([run.id] if raises else [])
         finished = _get(conn, run.id)
         assert finished.state == ("failed" if raises else "succeeded")
         assert finished.claimed_by == HOLDER and finished.reserved is None
         assert finished.started_at is not None and finished.finished_at is not None
         assert ("stub failure" in (finished.error or "")) is raises
+        if raises:
+            assert finished.error is not None
+            assert synthetic not in finished.error
+            assert "<redacted:github token>" in finished.error
         assert store.resource_slots_for_host(HOLDER.host)[0].free == 1
         events = jobrun.history(conn, [run.id], names=("job.event",))
         assert any(e.payload == {"text": "dispatcher ran"} for e in events)
-        assert store.count_refs(kind="job") == 0
-
-    @pytest.mark.parametrize("roots", [[], None, [4]], ids=repr)
-    def test_a_queued_plan_dispatch_with_roots_ends_refused(
-        self,
-        store: Store,
-        job_store_connection: psycopg.Connection[Any],
-        monkeypatch: pytest.MonkeyPatch,
-        roots: object,
-    ) -> None:
-        """A run queued with ``roots`` before the door refused it: the real
-        executor on job.run claims it, no pass runs, it ends refused
-        (gr8889465)."""
-        from precis.workers.job_types import plan_dispatch as tick
-
-        conn = job_store_connection
-        passes: list[object] = []
-        monkeypatch.setattr(tick, "run_pass", lambda *a, **k: passes.append(k))
-        monkeypatch.setitem(job_types._REGISTRY, tick.NAME, tick.SPEC)
-        monkeypatch.setattr(common, "installed_job_types", lambda: [tick.NAME])
-        store.record_heartbeat(HOLDER.host)
-        run = _mint(store, conn, job_type=tick.NAME, params={"roots": roots})
-        conn.commit()
-        result = job_inproc.run_job_inproc_pass(store, limit=1)
-        assert result["claimed"] == 1, result
-        assert passes == []
-        finished = _get(conn, run.id)
-        assert finished.state == "failed"
-        assert finished.error == tick.SCOPED_REFUSAL
         assert store.count_refs(kind="job") == 0
 
     @pytest.mark.parametrize("mode", ["none", "record", "record_and_parent"])
@@ -331,10 +296,13 @@ class TestRunClaim:
             mode == "record_and_parent" or (mode == "record" and where == "record")
         )
         assert [r[0] for r in rows] == ([] if gated else [run.id])
-        assert reads.call_count == int(mode != "none")
-        if mode != "none":
-            assert set(reads.call_args.args[1]) == {run.record, parent.id}
-            assert reads.call_args.kwargs == {"follow": False, "mark": None}
+        # A filtered pass takes one snapshot. Only a selected row gets
+        # the second read, under its run lock, before the claim can spend.
+        expected_reads = 0 if mode == "none" else 1 + int(not gated)
+        assert reads.call_count == expected_reads
+        for read in reads.call_args_list:
+            assert read.args[1] == sorted([run.record, parent.id])
+            assert read.kwargs == {"follow": False, "mark": None}
         assert {id: attention_reads(conn, id) for id in before} == before
 
     def test_pause_batch_is_shared_and_refreshed_on_the_next_pass(
@@ -368,7 +336,15 @@ class TestRunClaim:
         # scoped to the claim snapshot throughout both passes.
         content.tag(parent.id, remove=["halt:test"])
         assert {r[0] for r in _claim(conn, parent_not_paused=True)} == set(numbers)
-        assert reads.call_count == 2
+        # The second pass repeats the shared snapshot, then rechecks each
+        # selected row with its parent. No predicate does a duplicate read.
+        assert reads.call_count == 4
+        calls = reads.call_args_list
+        assert calls[1] == calls[0]
+        assert {frozenset(c.args[0]) for c in calls[2:]} == {
+            frozenset((record, parent.id)) for record in records
+        }
+        assert all(c.kwargs == {"follow": False, "mark": None} for c in calls)
 
     @pytest.mark.parametrize(
         "retired,terminal,missing",
@@ -564,8 +540,13 @@ class TestRunClaim:
             parent_id=parent.id,
             idem_key="two:meta",
             params={"value": 7},
-            meta_extra={"requires": {"gpu": 1}, "custom": "kept"},
+            meta_extra={
+                "requires": {"gpu": 1},
+                "custom": "kept",
+                "task_log": {"input": "transcript stays private"},
+            },
         )
+        assert run.data["task_log"] == {"input": "transcript stays private"}
         assert jobapi.run_meta(run) == {
             "job_type": "swap-two",
             "executor": "job_inproc",
@@ -577,19 +558,10 @@ class TestRunClaim:
             "custom": "kept",
         }
         conn.commit()
-        assert claude_inproc._job_params(store, run.id) == {"value": 7}
-        assert claude_inproc._parent_todo_id(store, run.id) == parent.id
-        with pytest.raises(NotImplementedError, match="job result counts"):
-            claude_inproc._build_job_result_text(
-                store=store,
-                job_ref_id=run.id,
-                parent_ref_id=parent.id,
-                model="test",
-                exit_code=0,
-                duration_s=1,
-            )
+        assert _get(conn, run.id).params == {"value": 7}
+        assert _get(conn, run.id).parent == parent.id
 
-    @pytest.mark.parametrize("executor", ["job_inproc", "claude_inproc"])
+    @pytest.mark.parametrize("executor", ["job_inproc"])
     def test_lost_renewal_skips_success(
         self,
         store: Store,
@@ -625,11 +597,9 @@ class TestRunClaim:
         )
         monkeypatch.setitem(job_types._REGISTRY, spec.name, spec)
         monkeypatch.setattr(job_inproc, "_finalize_plugin_dispatch", _forbid)
-        monkeypatch.setattr(claude_inproc, "_finalize_plugin_dispatch", _forbid)
-        ctx = claude_inproc._build_dispatch_context(store, run.id, "test", meta)
-        if executor == "job_inproc":
-            assert job_inproc._dispatch_one(ctx) == ("failed", None)
-        else:
-            claude_inproc._run_one(ctx)
+        ctx = job_inproc._build_dispatch_context(
+            store, run.id, "test", meta, lease_seconds=job_inproc._lease_seconds()
+        )
+        assert job_inproc._dispatch_one(ctx) == ("failed", None)
         assert meta["_lease_lost"] is True
         assert _get(conn, run.id).state == "running"

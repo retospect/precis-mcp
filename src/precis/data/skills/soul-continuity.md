@@ -31,7 +31,7 @@ progress.
 | Goal | Skill |
 |---|---|
 | Represent next work and blockers | [[precis-todo-tree-help]] |
-| Inspect an ongoing research aim | [[precis-quest-help]] |
+| Inspect an ongoing research aim | LEGACY guide `precis-quest-help` |
 | Capture a durable resume fact | [[precis-memory-help]] |
 
 ## See also

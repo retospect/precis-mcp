@@ -1,0 +1,5 @@
+{
+  "tests": {
+    "tests/test_search_count_generic.py": -1
+  }
+}

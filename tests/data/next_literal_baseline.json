@@ -1,15 +1,4 @@
 {
   "src/precis/cli/main.py": 1,
-  "src/precis/handlers/_paper_toc.py": 1,
-  "src/precis/handlers/_review_view.py": 2,
-  "src/precis/handlers/cad.py": 3,
-  "src/precis/handlers/checklist.py": 5,
-  "src/precis/handlers/component.py": 9,
-  "src/precis/handlers/draft.py": 5,
-  "src/precis/handlers/material.py": 3,
-  "src/precis/handlers/rxn.py": 2,
-  "src/precis/handlers/structure.py": 9,
-  "src/precis/quest/compute.py": 1,
-  "src/precis/structure/completion.py": 1,
   "src/precis/utils/next_block.py": 1
 }

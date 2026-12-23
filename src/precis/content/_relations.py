@@ -51,6 +51,7 @@ def _record(
     argument: str,
     kind: str | None = None,
     retired: bool = False,
+    citation: bool = False,
 ) -> Record:
     """Read one record a door names, answering absent when it may not be read.
 
@@ -61,8 +62,12 @@ def _record(
     if (
         not rows
         or (kind is not None and rows[0].type != kind)
-        or not gate.readable(
-            handler._principal(), rows[0], door=handler, asked=kind is not None
+        or not (
+            gate.citable(handler._principal(), rows[0], door=handler)
+            if citation and kind is None
+            else gate.readable(
+                handler._principal(), rows[0], door=handler, asked=kind is not None
+            )
         )
     ):
         rows = []
@@ -380,6 +385,52 @@ def render_links(handler: ContentHandler, content: Content, row: Record) -> str:
     return "\n".join(lines) or f"{row.handle}: no links"
 
 
+def _writable_relation(relation: str) -> None:
+    if relation == "seals":
+        raise BadInput(
+            "Only seal/put creates a sealed reference",
+            next="use seal/put with the current memory hash",
+        )
+
+
+def initial_links(
+    handler: ContentHandler,
+    content: Content,
+    link: str | int | None,
+    rel: str | None,
+    links: list[dict[str, Any]] | None,
+) -> list[tuple[str, Record]]:
+    """Validate the entire set of edges before storing any of them."""
+    if links is not None and not isinstance(links, list):
+        raise BadInput("links requires a list", next="pass links=[{target, rel}]")
+    edges = [
+        *([{"target": link, "rel": rel or "related-to"}] if link is not None else []),
+        *(links or []),
+    ]
+    registry = api.link_types(content) if edges else {}
+    result = []
+    for edge in edges:
+        if not isinstance(edge, dict) or set(edge) != {"target", "rel"}:
+            raise BadInput(
+                "Each link takes target and rel", next="pass links=[{target, rel}]"
+            )
+        relation = edge["rel"]
+        _writable_relation(relation)
+        if not isinstance(relation, str) or relation not in registry:
+            raise BadInput(
+                "Unknown initial relation", next="choose a registered relation"
+            )
+        record = _record(
+            handler,
+            content,
+            _one(handler, edge["target"], "link"),
+            argument="link",
+            citation=relation == "cites",
+        )
+        result.append((relation, record))
+    return result
+
+
 def link(
     handler: ContentHandler,
     id: str | int | None,
@@ -397,22 +448,36 @@ def link(
     note = gate.masked(note)
     with handler._request() as content:
         registry = api.link_types(content)
-        if not isinstance(relation, str) or relation not in registry:
+        moving = relation == "parent" and handler.type == "todo"
+        if not isinstance(relation, str) or (not moving and relation not in registry):
             raise BadInput(
                 f"unknown relation {relation!r}",
                 options=sorted(registry),
                 next="choose a registered relation",
             )
+        _writable_relation(relation)
         source = _record(
             handler, content, source_handle, argument="id", kind=handler.type
         )
-        destination = _record(handler, content, target_handle, argument="target")
+        destination = _record(
+            handler,
+            content,
+            target_handle,
+            argument="target",
+            citation=relation == "cites",
+        )
         gate.check_write(
             handler._principal(),
             gate.Write("link", subjects=[source]),
             door=handler,
             content=content,
         )
+        if moving:
+            from precis.content.daily import move
+
+            if note:
+                raise BadInput("Placement takes no note", next="omit note")
+            return move(handler, content, source, target_handle, remove=remove)
         existing = [
             edge
             for edge in content.links(source.id, types=relation)

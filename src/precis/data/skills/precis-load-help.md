@@ -45,6 +45,16 @@ inspecting local inference and host heartbeats.
 - Fold fresh local vendor CLI probes in without writing to the database:
   `get {"path": "load/get", "live": true}`
 
+## When quota readings are old or missing
+
+The page and `load/get` read the shared ledger. The worker's `quota_probe`
+pass records Kimi usage and Codex rollout events. An idle Codex session
+keeps its last measurement time until a new event arrives. The separate
+`quota_check` pass spends one Claude turn per check, normally every ten
+minutes. If readings stay unknown, ask a human operator to check the
+worker assignment and provider access. An unknown reading gives no
+evidence of available quota.
+
 ## Unified urgency
 
 Each offering gets one unified urgency score:
@@ -53,3 +63,8 @@ Each offering gets one unified urgency score:
 - Ahead of pace (`< 0`, `use sparingly`): burning faster than window pace.
 - When a short window (e.g. 5h) goes ahead of pace while its longer sibling (weekly/monthly) is healthy, unified urgency smoothly damps by `long + min(0, short)` and flips to `throttled` if the short window hits zero.
 - Open zero-marginal-cost offerings (`free`, `local`) carry a mild `+0.20` urgency.
+
+## See also
+
+- [[precis-overview]] for the kinds an installation serves.
+- [[precis-status-help]] for the build and the database a host runs.

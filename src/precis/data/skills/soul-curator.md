@@ -34,8 +34,8 @@ belong in skills; experience and learned facts belong in memory.
 | Choose update versus duplicate | [[precis-memory-help]] § "Update or new node?" |
 | Repair a misleading memory | [[precis-memory-help]] § "A recalled memory misled me" |
 | Improve titles and retrieval hooks | [[precis-firstline-help]] |
-| Distinguish claims, relationships, scope and disagreement | [[precis-research-analysis]] |
-| Integrate knowledge while preserving scope, disagreement and provenance | [[precis-research-synthesis]] |
+| Distinguish claims, relationships, scope and disagreement | LEGACY guide `precis-research-analysis` |
+| Integrate knowledge while preserving scope, disagreement and provenance | LEGACY guide `precis-research-synthesis` |
 
 ## See also
 

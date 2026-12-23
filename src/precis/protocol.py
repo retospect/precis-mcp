@@ -14,13 +14,11 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from precis.errors import BadInput, Gone, NotFound, Unsupported
-from precis.mcpd.verbcall import render_verb
+from precis.errors import BadInput, Unsupported
 from precis.response import Response
 
 if TYPE_CHECKING:
     from precis.dispatch import Hub
-    from precis.utils.eye_batch import EyeFocus
     from precis.utils.search_merge import SearchHit
     from precis.utils.toc import ChunksForToc
 
@@ -92,6 +90,7 @@ class KindSpec:
     description: str
 
     supports_get: bool = False
+    inline_full: bool = False  # Always show complete prose one hop from a focus.
     supports_search: bool = False
     supports_put: bool = False
     #: Region-edit verb (``edit(mode='find-replace'|'append'|'insert'|...)``).
@@ -572,141 +571,7 @@ class Handler(ABC):
         q: str | None = None,
         ring: Any = None,
     ) -> Response:
-        """The fisheye ladder on one node of this kind — ``get(kind=K,
-        id=…, extent=<rung>)``, where ``extent`` is ``kwd`` / ``summary``
-        / ``verbatim`` / ``fisheye`` / ``fisheye+1hop`` / ``fisheye+2hop``,
-        any of them ``+recall``-suffixed; ``q='<kind>:<label>'`` expands one
-        second-hop group. ``ring={'kinds': <csv|list>, 'space': <csv|list>,
-        'tags': <csv|list>}`` narrows a link or doc eye's rings by neighbour
-        kind, the ``SPACE:`` tag axis and/or arbitrary tags
-        (``fisheye-everywhere.md`` in-scope 1, gr605669).
-
-        Not a dispatch-table verb: the dispatcher routes a ``get`` carrying
-        ``extent=`` (or a ladder label in ``view=``) here, so every kind has
-        the ladder without threading the kwarg through sixty ``get``
-        signatures (``docs/backlog/fisheye-everywhere.md`` in-scope 2). The
-        default resolves ``(kind, id)`` to the node's handle and renders it
-        with :func:`precis.utils.eye_render.render_eye`; a kind with no
-        graph node gets ``Unsupported`` with the reason in one sentence.
-        The id → handle step is :meth:`eye_focus`: override that to resolve
-        the way the kind's ``get`` does (numeric-ref live checks, pub-id
-        slugs) or to add a lead (``finding``'s trust posture), and the
-        single and the batch eye both get it. Override ``eye`` itself to
-        accept a legacy address (``draft``'s ``¶`` anchors) or refuse
-        (``measure``). A list of ids is ONE combined render
-        (:meth:`_eye_combined`); ``memory`` keeps its own paged batch.
-        """
-        if isinstance(id, (list, tuple)):
-            return self._eye_combined(list(id), extent=extent, q=q, ring=ring)
-        from precis.handlers._eye import eye_body
-
-        focus = self.eye_focus(id=id)
-        store = self._eye_store()
-        body = eye_body(store, focus.handle, extent, q=q, ring=ring)
-        # gr739333: a fisheye read frames as the focus's record — the
-        # closed/retired banners ride the same channel.
-        from precis.utils import record_frame
-
-        return Response(
-            body=record_frame.frame_eye_read(store, focus.handle, focus.header + body)
-        )
-
-    def _eye_store(self) -> Any:
-        """The store the eye renders from, or ``Unsupported``."""
-        store = getattr(self, "store", None) or getattr(self.hub, "store", None)
-        if store is None:
-            raise Unsupported(
-                f"no eye on kind={self.spec.kind!r}: this process has no store bound"
-            )
-        return store
-
-    def eye_focus(self, *, id: Any) -> EyeFocus:
-        """One id → the :class:`~precis.utils.eye_batch.EyeFocus` the eye
-        renders: the handle (:func:`precis.handlers._eye.eye_handle`) and
-        the kind's lead text (none by default). ``NotFound``/``Gone`` for a
-        dead id, ``BadInput``/``Unsupported`` for one the eye can't focus."""
-        from precis.handlers._eye import eye_handle
-        from precis.utils.eye_batch import EyeFocus
-
-        return EyeFocus(
-            eye_handle(
-                self._eye_store(),
-                kind=self.spec.kind,
-                id=id,
-                stores_cache=self.stores_cached_refs,
-            )
-        )
-
-    def _eye_combined(
-        self,
-        ids: list[Any],
-        *,
-        extent: Any,
-        q: str | None,
-        ring: Any,
-    ) -> Response:
-        """``get(kind=K, id=[...], extent=<rung>)``: ONE combined render
-        (:func:`precis.utils.eye_batch.render_eye_batch`, gr659493 comment
-        7) — requested items on one ref grouped under it, each neighbour
-        shown once naming the requested items that reach it.
-
-        Each id resolves through :meth:`eye_focus`; a missing or deleted id
-        is a one-line entry, any other refusal (a window selector, a kind
-        with no graph node) fails the whole call. The id count is capped
-        like the plain batch get. A one-id list is the single eye exactly;
-        ``q=`` expands one group of one focus, so a batch refuses it.
-        """
-        from precis.handlers._eye import EYE_NEXT
-        from precis.handlers._numeric_ref import BATCH_ID_CAP, _id_batch_next
-        from precis.utils import handle_registry
-        from precis.utils.eye_batch import render_eye_batch
-
-        kind = self.spec.kind
-        if not ids:
-            raise BadInput(
-                "id=[] is empty",
-                next=render_verb("get", kind, id=["<id>", "<id>"], extent=extent),
-            )
-        if len(ids) > BATCH_ID_CAP:
-            raise BadInput(
-                f"id=[...] takes at most {BATCH_ID_CAP} ids, got {len(ids)}",
-                next=_id_batch_next("get", kind, ids, extent=extent),
-            )
-        for pos, ident in enumerate(ids):
-            if isinstance(ident, bool) or not isinstance(ident, (str, int)):
-                raise BadInput(
-                    f"id[{pos}] must be one id or handle, got {type(ident).__name__}",
-                    next=render_verb("get", kind, id=["<id>", "<id>"], extent=extent),
-                )
-        if len(ids) == 1:
-            return self.eye(id=ids[0], extent=extent, q=q, ring=ring)
-        if q is not None:
-            raise BadInput(
-                "q= expands one group of one eye; a batch eye takes no q=",
-                next=render_verb("get", kind, id=ids[0], extent=extent, q=q),
-            )
-        store = self._eye_store()
-        items: list[EyeFocus | str] = []
-        for ident in ids:
-            label = (
-                handle_registry.try_format(kind, ident) or str(ident)
-                if isinstance(ident, int)
-                else str(ident)
-            )
-            try:
-                items.append(self.eye_focus(id=ident))
-            except NotFound:
-                items.append(f"{label}  not found")
-            except Gone:
-                items.append(f"{label}  deleted")
-        try:
-            body = render_eye_batch(store, items, extent, ring=ring)
-        except BadInput:
-            raise
-        except ValueError as e:
-            raise BadInput(str(e), next=EYE_NEXT) from e
-        header = f"# {len(ids)} {kind} (batch, extent={extent!r})\n\n"
-        return Response(body=header + body, result_count=len(ids))
+        raise Unsupported(f"{self.spec.kind} has no skill sections")
 
     def accepted_views(self, *, id: Any = None) -> list[str]:
         """Per-kind list of accepted ``view=`` values.
@@ -775,54 +640,7 @@ class Handler(ABC):
         remove: list[str] | None = None,
         **_kw: Any,
     ) -> Response:
-        """The one ref-level tag op, as the verb's default.
-
-        Declaring ``supports_tag=True`` on a refs-backed kind is the
-        whole enablement: the id resolves through
-        :func:`precis.utils.slug_ref.resolve_live_slug_ref` (slug, record
-        handle, or a bare ref_id) and the ops land through the same
-        :func:`~precis.utils.link_tag_ops.apply_tag_ops` /
-        ``format_link_tag_ack`` door every hand-written ``tag`` used —
-        this method is that boilerplate, so kinds like ``pcb``/``se``
-        don't each grow a copy (gr495292/gr495400). Handlers with
-        kind-specific tag semantics (numeric-ref batch ids, per-kind
-        axes, extra verbs inside the same call) override it as before;
-        ``spec.supports('tag')`` stays the gate, so a kind that leaves
-        the flag off never reaches here.
-        """
-        from precis.utils.link_tag_ops import (
-            apply_tag_ops,
-            format_link_tag_ack,
-            require_tag_ops,
-        )
-        from precis.utils.slug_ref import resolve_live_slug_ref
-
-        kind = self.spec.kind
-        if not self.spec.supports("tag"):
-            raise Unsupported(f"{kind} does not support tag")
-        if id is None or isinstance(id, (list, tuple)):
-            raise BadInput(
-                f"{render_verb('tag', kind, id='<id>')} requires a single ref id",
-                next=render_verb("tag", kind, id="<slug>", add=["topic-..."]),
-            )
-        require_tag_ops(kind, add, remove)
-        store = getattr(self, "store", None) or getattr(self.hub, "store", None)
-        if store is None:
-            raise Unsupported(f"{kind} does not support tag — no store bound")
-        ref = resolve_live_slug_ref(
-            store, kind=kind, id=id, searchable=self.spec.supports_search
-        )
-        n_added, n_removed = apply_tag_ops(store, kind, ref.id, tags=add, untags=remove)
-        return Response(
-            body=format_link_tag_ack(
-                kind=kind,
-                ref_label=str(ref.slug or ref.id),
-                n_links_added=0,
-                n_links_removed=0,
-                n_tags_added=n_added,
-                n_tags_removed=n_removed,
-            )
-        )
+        raise Unsupported(f"{self.spec.kind} does not support tag")
 
     def link(self, **kw: Any) -> Response:
         raise Unsupported(f"{self.spec.kind} does not support link")

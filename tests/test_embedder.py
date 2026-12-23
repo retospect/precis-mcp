@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sys
 
 import pytest
 
@@ -112,21 +113,28 @@ class TestMakeEmbedder:
         assert isinstance(e, RemoteEmbedder)
         assert e._timeout == 12.0
 
-    def test_bge_m3_clear_error_on_missing_dep(self) -> None:
-        # When the optional backend is missing, the agent must get a
-        # clear ImportError pointing at the install command — not a
-        # confusing AttributeError or ModuleNotFoundError mid-request.
-        try:
-            import sentence_transformers  # noqa: F401
-
-            pytest.skip("sentence-transformers installed; missing-dep test n/a")
-        except ImportError:
-            pass
-        # Construction itself is lazy (does not import st), but embed()
-        # now must surface a clear ImportError.
+    def test_bge_m3_clear_error_on_missing_dep(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "sentence_transformers", None)
         e = make_embedder("bge-m3")
-        with pytest.raises(ImportError, match="sentence-transformers"):
+        with pytest.raises(
+            ImportError, match=r"sentence-transformers.*precis-mcp\[embed\]"
+        ):
             e.embed_one("anything")
+        with pytest.raises(ImportError, match=r"precis-mcp\[embed\]"):
+            e.warmup()
+
+    def test_installed_backend_can_still_be_warming(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from precis.errors import Upstream
+
+        monkeypatch.setattr(
+            "precis.embedder.importlib.util.find_spec", lambda name: object()
+        )
+        with pytest.raises(Upstream, match="warming"):
+            make_embedder("bge-m3").embed_one("anything")
 
 
 class _RecordingEncoder:

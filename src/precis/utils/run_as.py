@@ -86,7 +86,7 @@ def account_home(account: str) -> str:
 
 
 SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"
-SYSTEM_COMMANDS = frozenset({"git", "kill", "test", "python3", "true"})
+SYSTEM_COMMANDS = frozenset({"git", "kill", "test", "python3", "true", "bwrap"})
 VENDOR_COMMANDS = frozenset({"claude", "codex", "devin", "kimi", "uv"})
 
 

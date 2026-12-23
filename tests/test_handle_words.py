@@ -93,21 +93,9 @@ def test_handler_id_list() -> None:
     assert out.body == "674030 = gentle beacon\n674040 = gentle lizard\n"
 
 
-def test_clash_returns_three_words(runtime_with_store: PrecisRuntime) -> None:
-    """A second live ref on ``id % 16384`` → three words + a clash note."""
-    body, error = runtime_with_store.dispatch_with_status(
-        "put", {"kind": "memory", "text": "clash probe ref"}
-    )
-    assert not error, body
-    store = runtime_with_store.store
-    assert store is not None
-    with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT ref_id FROM refs WHERE kind = 'memory' AND title = %s",
-            ("clash probe ref",),
-        ).fetchone()
-    assert row is not None
-    ref_id = int(row[0])
+def test_clash_returns_three_words(store: Store) -> None:
+    """An existing pre-copy row still owns its spoken word pair."""
+    ref_id = store.insert_ref(kind="memory", slug=None, title="clash probe ref").id
     h = HandleHandler(hub=Hub(store=store))
 
     # The ref's own pair is unclaimed → two words.

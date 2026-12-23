@@ -30,8 +30,8 @@ are separate checks.
 | Goal | Skill |
 |---|---|
 | Inspect the computation and its artifacts | [[precis-job-help]] |
-| Export supported results | [[precis-draft-export-help]] |
-| Check the recorded numerical evidence | [[precis-measure-help]] |
+| Export supported results | LEGACY guide `precis-draft-export-help` |
+| Check the recorded numerical evidence | LEGACY guide `precis-measure-help` |
 
 ## See also
 

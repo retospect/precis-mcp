@@ -1,0 +1,19 @@
+{
+  "source": {
+    "src/precis/handlers/_eye.py": -1,
+    "src/precis/runtime/introspect.py": -8,
+    "src/precis/runtime/provenance.py": -1,
+    "src/precis/runtime/trust_verb.py": -1,
+    "src/precis/runtime/under_facet.py": -1,
+    "src/precis/todo/views.py": -1,
+    "src/precis/todo/work_view.py": -1,
+    "src/precis/utils/entity_courtesy.py": -1,
+    "src/precis/utils/eye_render.py": -11
+  },
+  "tests": {
+    "tests/test_mcp_handle_deref.py": -2,
+    "tests/test_recall_stamp.py": -2,
+    "tests/test_search_since_rows.py": -1,
+    "tests/test_write_attribution.py": -3
+  }
+}

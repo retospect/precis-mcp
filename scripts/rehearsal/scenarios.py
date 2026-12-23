@@ -136,6 +136,7 @@ def _build_review_land(ctx: Ctx, plan: Plan) -> str:
 def gripe_fix(ctx: Ctx) -> str:
     """Land a direct gripe fix, leaving validation waiting for deployment."""
     from precis.plans.templates import mint_gripe_fix_direct
+
     from precis.todocore import read
 
     d = ctx.driver

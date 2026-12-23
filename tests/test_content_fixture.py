@@ -147,6 +147,10 @@ def test_memory_and_tag_types_equal_the_rows_the_copy_writes(
     # The copy leaves placement open; the module declares that a memory stands alone.
     expected["memory"]["parents"] = []
     expected["tag"]["derive"] = ["vector"]
+    expected["memory"]["derive"] = ["vector", "summary", "summary_vector@summary"]
+    witness = actual.pop("seal")
+    assert witness["code"] == "sl"
+    assert not any(witness[k] for k in ("history", "purge", "derive", "parents"))
     assert actual == expected
 
 
@@ -156,7 +160,20 @@ def test_every_registered_link_type_equals_the_copy_definition(
 ) -> None:
     actual = registry_rows(content_db, links=True)
     copied = copied_registry_rows(content_db, links=True)
-    assert actual == {slug: copied[slug] for slug in actual}
+    extra = set(actual) - set(copied)
+    assert extra <= {
+        "seals",
+        "mentions",
+        "started-from",
+        "participant",
+        "uses-skill",
+        "blocked-by",
+        "blocks",
+    }
+    assert actual["seals"]["single"] and actual["seals"]["src_types"] == ["seal"]
+    assert actual["seals"]["dst_types"] == ["memory"]
+    for slug in set(actual) & set(copied):
+        assert actual[slug] == copied[slug], slug
 
 
 @pytest.mark.db

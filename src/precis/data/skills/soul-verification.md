@@ -32,8 +32,8 @@ questions unresolved.
 | Goal | Skill |
 |---|---|
 | Inspect an execution and its outputs | [[precis-job-help]] |
-| Assess the scientific claim | [[precis-review-paper-help]] |
-| Trace the supporting evidence | [[precis-cite-paper-help]] |
+| Assess the scientific claim | LEGACY guide `precis-review-paper-help` |
+| Trace the supporting evidence | LEGACY guide `precis-cite-paper-help` |
 
 ## See also
 

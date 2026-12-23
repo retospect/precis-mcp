@@ -978,7 +978,7 @@ _INSTRUCTIONS = (
     'Overview: get {"path": "skill/get", "id": "precis-overview"}. '
     'Discover: search {"t": "skill", "queries": ["<goal in your own words>", "<rephrase it>"]}'
     ' | get {"path": "skill/get", "id": "toc"}. '
-    'Gripe: create {"path": "gripe/put", "text": "<command + expected + actual>"} — file '
+    'Gripe: create {"path": "todo/put", "tags": ["gripe"], "text": "<command + expected + actual>"} — file '
     "the moment a call or a skill misbehaves, no asking first. "
     'Conduct: get {"path": "skill/get", "id": "soul"}. '
     'Build/sha/DB: get {"path": "skill/get", "id": "precis-status"}.\n'
@@ -990,7 +990,7 @@ _INSTRUCTIONS = (
 #: it, and the ``Kinds unavailable:`` line appended after names the reason.
 _INSTRUCTIONS_NO_SKILL = (
     "precis: verbs get/search/put/edit/delete/tag/link; kind= discriminator. "
-    'Gripe: create {"path": "gripe/put", "text": "<command + expected + actual>"} — file '
+    'Gripe: create {"path": "todo/put", "tags": ["gripe"], "text": "<command + expected + actual>"} — file '
     "the moment a call misbehaves, no asking first. "
     "The how-to guides (the skill kind) are not served here."
 )
@@ -1056,7 +1056,7 @@ def _authenticated_instructions(user: WebUser, generic: str | None) -> str:
             "connection's permissions. The how-to guides are not served here "
             f"(skill: {skill_kind_reason(verdicts)}). If a call misbehaves, file "
             "a gripe quietly with "
-            'create {"path": "gripe/put", "text": "<command + expected + actual>"} '
+            'create {"path": "todo/put", "tags": ["gripe"], "text": "<command + expected + actual>"} '
             "when permitted. Tell the user what failed and mention gripes or "
             "maintainer work only if they ask."
         )
@@ -1066,7 +1066,7 @@ def _authenticated_instructions(user: WebUser, generic: str | None) -> str:
         'connection\'s permissions. Overview: get {"path": "skill/get", "id": "precis-overview"}. '
         'Find skills with search {"t": "skill", "q": "<the task>"}. '
         "If a call or skill misbehaves, file a gripe quietly with "
-        'create {"path": "gripe/put", "text": "<command + expected + actual>"} when permitted. '
+        'create {"path": "todo/put", "tags": ["gripe"], "text": "<command + expected + actual>"} when permitted. '
         "Tell the user what failed and mention gripes or maintainer work only "
         f"if they ask.\n{_VOICE_GUIDANCE}"
     )
@@ -1201,13 +1201,6 @@ def _kinds_loaded_line(runtime: PrecisRuntime) -> str:
     well-formed line rather than a dangling ``Kinds loaded: ``.
     """
     found = set(getattr(runtime.hub, "kinds", ()) or ())
-    if _dispatch_profile():
-        # calc and time are precis-static plugins on the dispatch host, not
-        # hub handlers: without them here an agent never learns they exist
-        # (the T6 trial: 0 of 6 calc runs on the dispatch arm used the tool).
-        from precis.utils.handle_registry import STATIC_SERVED
-
-        found |= STATIC_SERVED
     kinds = sorted(found)
     if not kinds:
         return "Kinds: (none)"
@@ -2372,372 +2365,14 @@ def _warm_embedder_background(runtime: PrecisRuntime) -> None:
     thread.start()
 
 
-#: Blocks per `embed()` call in the boot warm pass. Sized to fit the
-#: request-path embedder's 15s deadline, so a batch that times out is a
-#: batch and not the whole cache.
-#:
-#: 16, not 64, as of 2026-10-01 — measured on the shared server, where
-#: the pass had never completed a single batch. 64 was sized against
-#: `blocks[:64]` (27 KB, 3.6s idle), but `embed_missing` sends the first
-#: 64 *missing* blocks, and those are 89 KB (max single block 22756
-#: chars) because the small early blocks are already cached. ~12s idle,
-#: over the 15s budget under any concurrent load — and a timeout is not
-#: free: the client abandons at 15s x 2 while the service keeps
-#: computing, so every timed-out attempt leaves a slot occupied by work
-#: nobody is waiting for, and the retry then gets an instant 429. That
-#: ordering (one 31s timeout, then only 429s) is in the logs for every
-#: pass. A batch that fits the budget is therefore not just more likely
-#: to succeed, it stops the pass manufacturing its own congestion.
-_MD_WARMUP_BATCH_SIZE = 16
-
-#: Total characters per batch — the cap that actually predicts whether a
-#: request fits the 15s budget, since blocks run 3..22756 chars here. A
-#: block-count cap alone kept failing on whichever batch collected the
-#: long ones. ~25 KB measured at ~3s idle against this embedder, leaving
-#: margin for the contention a twelve-container boot produces.
-_MD_WARMUP_BATCH_CHARS = 25_000
-
-#: Per-batch retry budget. The retry lives at the BATCH level, not the
-#: pass level: at bulk sizes a pass is hundreds of round-trips, so an
-#: error on the first batch that unwinds the pass just re-enters and
-#: fails on the first batch again. Measured on the shared session server
-#: 2026-09-30 (gr457326): four consecutive boots, every attempt died on
-#: its first batch, zero batches landed in 1h36m.
-_MD_WARMUP_BATCH_ATTEMPTS = 6
-
-#: First per-batch retry delay; doubles per attempt, capped at
-#: `_MD_WARMUP_BACKOFF_CAP_S` (2/4/8/16/32/60s ≈ 2 min per batch).
-#: Deliberately short at the start: the measured failure was
-#: `429 after queueing` returned in 0.6s — admission control clearing in
-#: under a second — where the previous 30s floor burned a whole attempt
-#: on a condition that had already passed. An `EmbedderUnavailable`
-#: carrying its own `retry_after_s` overrides this entirely.
-_MD_WARMUP_BACKOFF_S = 2.0
-_MD_WARMUP_BACKOFF_CAP_S = 60.0
-
-#: Minimum gap between a finished warm pass and the next re-armed one.
-#: The re-arm fires from the md search path, so without a floor a cold
-#: cache plus a busy caller would start a pass per search. Long enough
-#: that a dead embedder costs one pass a minute, short enough that a
-#: transient outage is picked up on the next search a user makes.
-_MD_WARMUP_REARM_COOLDOWN_S = 60.0
-
-#: Ceiling for the doubling re-arm cooldown. ~8 consecutive failures
-#: reach it. Long enough that a dead embedder is left alone, short
-#: enough that a recovered one is picked up within a coffee break
-#: without anyone restarting the server.
-_MD_WARMUP_REARM_COOLDOWN_CAP_S = 900.0
-
-
-def _warm_python_semantic_background(runtime: PrecisRuntime) -> None:
-    """Start the `python` kind's symbol-embedding pass (own daemon thread).
-
-    Returns immediately: the handler spawns the thread, indexes the repos
-    and embeds on it, so boot and MCP connect never wait. No-op when the
-    kind is not registered or no embedder is wired; search degrades to
-    lexical until the pass finishes.
-    """
-    hub = getattr(runtime, "hub", None)
-    handler_for = getattr(hub, "handler_for", None)
-    handler = handler_for("python") if handler_for is not None else None
-    warm = getattr(handler, "warm_semantic", None)
-    if warm is not None:
-        warm()
-
-
 def _warm_skill_status_background(runtime: PrecisRuntime) -> None:
-    """Start the skill handler's ``precis-status`` warm (own daemon thread).
-
-    Same shape as :func:`_warm_python_semantic_background`: the handler
-    spawns the thread, fills its per-section TTL cache once, and boot /
-    MCP connect never wait (gr541005 — a cold ``precis-status`` get
-    measured 82 s server-side). No-op when the kind isn't registered.
-    """
+    """Warm the skill status cache without blocking the server startup."""
     hub = getattr(runtime, "hub", None)
     handler_for = getattr(hub, "handler_for", None)
     handler = handler_for("skill") if handler_for is not None else None
     warm = getattr(handler, "warm_status", None)
     if warm is not None:
         warm()
-
-
-def _warm_md_index_background(runtime: PrecisRuntime) -> None:
-    """Best-effort: fill the `md` kind's vector cache in a background thread.
-
-    Mirrors :func:`_warm_embedder_background`'s pattern — see the
-    `precis.md_index` package docstring for the design this warm pass
-    completes: the handler already serves lexical search immediately
-    from a cold or partially-warm vector cache (`MdHandler.search`'s
-    coverage-percent fallback), so this thread's only job is to close
-    the gap without blocking boot or any tool call. No-op when the
-    `md` kind isn't registered or has no embedder
-    wired (`vector_cache is None` — e.g. a `MockEmbedder`-less build).
-
-    Walks every configured root, embeds every block whose `sha256`
-    isn't already cached (no-op entirely on an already-warm root), in
-    batches of `_MD_WARMUP_BATCH_SIZE`, then flushes so a
-    killed-mid-warmup process still persists whatever it finished.
-
-    Retries with backoff, **per batch** (gr457326). This pass runs
-    exactly once per process, so the "until the next successful pass"
-    this docstring used to promise was false — there is no next pass,
-    and one timed-out batch left the cache cold for the process
-    lifetime.
-    Survivable when the process was one session's own container; the
-    shared session server makes it every session on the machine,
-    silently lexical, with the only trace a traceback in a log nobody
-    reads. Measured twice: 2026-09-29T23:14Z after a `--recreate`, and
-    2026-09-30T11:49Z on a watchdog bounce that landed mid-gate. The
-    second pairing is structural rather than unlucky — a qland burst is
-    exactly when gate load and HEAD-move bounces coincide.
-
-    Batching is what makes the retry meaningful. Retrying alone would
-    re-send a request that cannot fit its deadline: this embedder is the
-    request-path one (`build_runtime`'s default `interactive=True`,
-    15s × 2 — tuned for a single query embed, gripe 244419), and the
-    whole miss set used to go out as one call. Batches fit that budget,
-    and each cached batch narrows the miss list so a retry resumes
-    instead of restarting. The alternative — building a second,
-    batch-budget embedder here — was not taken: it duplicates the
-    factory's wiring for one caller, and with batches the budget is no
-    longer the binding constraint.
-
-    The retry sits at the batch, not the pass. Dogfooding the first cut
-    of this fix on the shared server (2026-09-30, four consecutive
-    boots) found a pass-level retry is close to useless at bulk sizes:
-    20137 blocks at 64 per batch is ~315 round-trips, so an error on
-    batch 0 unwound the pass and every later attempt re-entered and died
-    on batch 0 — zero batches landed in 1h36m. Two of those failures
-    were `429 after queueing` returned in 0.6s, after which the old
-    30s-floor ladder slept 60s and burned an attempt on a condition that
-    had already cleared. Now only `EmbedderUnavailable` is retried, in
-    place, honouring the `retry_after_s` the service's admission queue
-    puts in its 429 body; a `ValueError` (dim mismatch, short vector
-    list) still fails the pass immediately, because retrying a
-    deterministic error would loop forever.
-
-    What this still does not fix: twelve containers boot-warming the
-    same tree against one embedder with no shared cache. That went up a
-    layer to the closed embedder-capacity-ownership spec — do not
-    re-plan it here.
-
-    Failures still never block startup. The difference is that the
-    outcome is recorded for `precis-status`
-    (`md_index.vectors.record_warmup_state`), so a cold cache is
-    answerable instead of silent.
-    """
-    hub = getattr(runtime, "hub", None)
-    handler_for = getattr(hub, "handler_for", None)
-    handler = handler_for("md") if handler_for is not None else None
-    if handler is None:
-        return
-    embedder = getattr(handler, "embedder", None)
-    if embedder is None or not hasattr(handler, "vector_cache"):
-        return
-
-    from precis.embedder import EmbedderUnavailable
-    from precis.md_index.vectors import BatchErrorAction, record_warmup_state
-
-    def _warm() -> bool:
-        """Run one pass; True if it completed, False if it gave up.
-
-        The return value drives the re-arm backoff — a caller that
-        cannot tell a completed pass from an abandoned one would
-        re-arm at the same rate against a dead embedder as a live one.
-        """
-        # Resolved here, on the warm thread, not at boot: resolving asks a
-        # remote embedder for its model, and a dead embedder raised out of
-        # boot and crash-looped the shared server (gr460206). A failed
-        # probe is a cold pass; the next cold-cache search re-arms it.
-        vector_cache = handler.vector_cache
-        if vector_cache is None:
-            record_warmup_state(
-                "COLD: embedder unreachable — md search is lexical-only"
-            )
-            return False
-        attempts: dict[int, int] = {}
-        skipped: list[int] = []
-
-        def _on_batch_done(done: int, count: int, added: int) -> None:
-            """Publish live progress for `precis-status`.
-
-            Without this the first `record_warmup_state` call is a batch
-            error or the terminal state, so a cleanly-warming process
-            renders NO `md_vector_warmup` row at all and the surface
-            cannot tell "warming normally" from "never started"
-            (gr459088 comment 7, caught 63s into a healthy pass).
-            """
-            suffix = f", {len(skipped)} skipped" if skipped else ""
-            record_warmup_state(f"warming: batch {done}/{count} ({added} new{suffix})")
-
-        def _on_batch_error(exc: Exception, index: int, count: int) -> BatchErrorAction:
-            """Retry, skip or abort one batch; policy lives here.
-
-            Only `EmbedderUnavailable` is retryable — its contract is
-            "transiently unreachable" (429 / 5xx / connection), as
-            opposed to a dim mismatch or a bad text, which stay
-            `ValueError` / `RuntimeError` and must abort the pass.
-
-            A retryable error that outlasts the per-batch budget SKIPS
-            rather than aborts (gr459088): the batches after it are
-            probably fine, and abandoning ~1200 of them to protect one
-            is how a pass netted 32 vectors of 76k.
-            """
-            if not isinstance(exc, EmbedderUnavailable):
-                return "abort"
-            n = attempts[index] = attempts.get(index, 0) + 1
-            if n >= _MD_WARMUP_BATCH_ATTEMPTS:
-                skipped.append(index)
-                log.warning(
-                    "md index warmup skipping batch %d/%d after %d attempt(s): %s",
-                    index + 1,
-                    count,
-                    n,
-                    exc,
-                )
-                return "skip"
-            # The service's own admission queue puts a `retry_after_s`
-            # hint in its 429 body; prefer it over guessing.
-            hint = getattr(exc, "retry_after_s", None)
-            delay = (
-                float(hint)
-                if hint
-                else min(
-                    _MD_WARMUP_BACKOFF_S * (2 ** (n - 1)), _MD_WARMUP_BACKOFF_CAP_S
-                )
-            )
-            log.warning(
-                "md index warmup batch %d/%d failed (%s); retry %d/%d in %.1fs",
-                index + 1,
-                count,
-                exc,
-                n,
-                _MD_WARMUP_BATCH_ATTEMPTS,
-                delay,
-            )
-            record_warmup_state(
-                f"warming: batch {index + 1}/{count}, "
-                f"retry {n}/{_MD_WARMUP_BATCH_ATTEMPTS} ({type(exc).__name__})"
-            )
-            time.sleep(delay)
-            return "retry"
-
-        total_new = 0
-        try:
-            log.info("warming md index vector cache for %d root(s)", len(handler.roots))
-            # Claim the row before the first embed: planning the batches
-            # reads every block off disk, which is seconds on a large
-            # tree, and a blank row during it is indistinguishable from
-            # a pass that never started.
-            record_warmup_state("warming: starting")
-            for alias, root in handler.roots.items():
-                idx = handler.cache.get(root)
-                blocks = [b for _, b in idx.all_blocks()]
-                total_new += vector_cache.embed_missing(
-                    blocks,
-                    embedder,
-                    batch_size=_MD_WARMUP_BATCH_SIZE,
-                    batch_chars=_MD_WARMUP_BATCH_CHARS,
-                    on_batch_error=_on_batch_error,
-                    on_batch_done=_on_batch_done,
-                )
-                log.debug("md index root %r warmed (%d blocks)", alias, len(blocks))
-            vector_cache.flush()
-            if skipped:
-                log.warning(
-                    "md index vector cache warmed with gaps: %d new embedding(s), "
-                    "%d batch(es) skipped (first: %d)",
-                    total_new,
-                    len(skipped),
-                    skipped[0] + 1,
-                )
-                record_warmup_state(
-                    f"warm with gaps ({total_new} new, {len(skipped)} "
-                    f"batch(es) skipped)"
-                )
-                # A pass that skipped is not a clean success: the
-                # re-arm's backoff should keep stepping so the skipped
-                # batches get another chance without hammering.
-                return False
-            log.info("md index vector cache warm: %d new embedding(s)", total_new)
-            record_warmup_state(f"warm ({total_new} new embedding(s))")
-            return True
-        except Exception as exc:
-            # Persist whatever the batches before the failure cached, so a
-            # later re-arm resumes rather than restarting (embed_missing
-            # re-computes the miss list from the cache).
-            vector_cache.flush()
-            log.exception(
-                "background md index warmup failed; md search is lexical-only "
-                "for the blocks it did not reach"
-            )
-            record_warmup_state(
-                f"COLD: {type(exc).__name__} — md search is lexical-only "
-                f"({total_new} cached before the failure)"
-            )
-            return False
-
-    import threading
-
-    # Re-arm (gr457326 Do-next 2b). The boot pass is a single shot
-    # against whatever the embedder happens to be doing at boot, and on
-    # the shared session server the checkout watchdog restarts this
-    # process every few minutes during a qland burst — so the pass
-    # repeatedly spends its budget in the worst window and then stays
-    # dead for the rest of a process life that may be shorter than the
-    # next quiet period. Measured 2026-10-01T00:19Z: the pass gave up
-    # while the embedder was busy, and `inflight` was 0 three minutes
-    # later with no way to go back.
-    #
-    # The trigger is a cold-cache md search rather than a timer: it costs
-    # nothing when nobody searches, it fires exactly when someone is
-    # about to get degraded results, and a timer asleep for an hour is
-    # indistinguishable from a wedged thread (which is the shape of the
-    # bug this is fixing, so repeating it would be a poor trade).
-    # The cooldown backs off on consecutive failures, which the flat 60s
-    # version did not — found by dogfooding this fix on 2026-10-01: a
-    # pass against a down embedder costs ~2 min of retries, and with the
-    # re-arm on a 60s floor every searching session on the machine can
-    # start one a minute. Against a service that *sheds* rather than
-    # queues (gr458940) that is the warm pass amplifying the 429 storm it
-    # is a victim of. Doubling per consecutive failure, reset on success,
-    # keeps a healthy embedder responsive and a dead one quiet.
-    running = threading.Lock()
-    last_finished = [0.0]
-    consecutive_failures = [0]
-
-    def _cooldown_s() -> float:
-        return min(
-            _MD_WARMUP_REARM_COOLDOWN_S * (2 ** consecutive_failures[0]),
-            _MD_WARMUP_REARM_COOLDOWN_CAP_S,
-        )
-
-    def _run_guarded() -> None:
-        try:
-            consecutive_failures[0] = 0 if _warm() else consecutive_failures[0] + 1
-        finally:
-            last_finished[0] = time.monotonic()
-            running.release()
-
-    def _start() -> bool:
-        """Start a warm pass unless one is running or cooling down.
-
-        Returns whether a thread was started — the md handler ignores
-        it, tests assert on it. Non-blocking by construction: a caller
-        on the request path must never wait for an embed.
-        """
-        if not running.acquire(blocking=False):
-            return False
-        if last_finished[0] and (time.monotonic() - last_finished[0] < _cooldown_s()):
-            running.release()
-            return False
-        threading.Thread(
-            target=_run_guarded, name="precis-md-index-warmup", daemon=True
-        ).start()
-        return True
-
-    handler.rearm_warmup = _start
-    _start()
 
 
 def _log_version_banner() -> None:
@@ -3532,11 +3167,11 @@ _READ_ONLY_UNJUDGED = (
 
 def _kind_gated(verb: str, fn: Callable[..., Any]) -> Callable[..., Any]:
     """Wrap a read tool so ``kind=`` outside the sandbox allow-list
-    (:data:`precis.workers.executors._sandbox_read_mcp.READ_KIND_ALLOWLIST`)
+    (:data:`precis.runtime.read_scope.READ_KIND_ALLOWLIST`)
     is refused before dispatch — no live fetch, no paid call (gr496511)."""
     from mcp.types import CallToolResult, TextContent
 
-    from precis.workers.executors._sandbox_read_mcp import kind_refusal
+    from precis.runtime.read_scope import kind_refusal
 
     @functools.wraps(fn)
     async def gated(**kwargs: Any) -> Any:
@@ -3563,7 +3198,7 @@ def _kind_gated_dispatch(tool: str, fn: Callable[..., Any]) -> Callable[..., Any
     from precis.mcpd import gates
     from precis.mcpd.host import get_host
     from precis.mcpd.wire import Refusal
-    from precis.workers.executors._sandbox_read_mcp import kind_refusal
+    from precis.runtime.read_scope import kind_refusal
 
     def refusal(arguments: Any) -> str | None:
         judged = gates.request_calls(get_host().registry, tool, arguments or {})
@@ -3886,8 +3521,6 @@ def main(
     except Exception:
         log.warning("mcp served stamp: not started", exc_info=True)
     _warm_embedder_background(runtime)
-    _warm_md_index_background(runtime)
-    _warm_python_semantic_background(runtime)
     _warm_skill_status_background(runtime)
 
     if transport == "stdio":

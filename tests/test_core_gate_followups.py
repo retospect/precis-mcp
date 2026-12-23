@@ -22,6 +22,7 @@ from precis.content import gate
 from precis.mcp_identity import SCOPE_TOKEN_ID, SCOPE_USER_ID
 from precis.testing.content import ACTOR, register_type
 from precis.tools import core as tools_core
+from tests._issue_fixture import issue_registry as issue_registry
 from tests.test_core_gate_pipeline import (
     HIDDEN,
     DiaryHandler,

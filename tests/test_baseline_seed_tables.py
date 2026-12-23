@@ -40,12 +40,18 @@ from pathlib import Path
 import psycopg
 import pytest
 
+from precis.modules import host_modules
 from precis.store import Migrator
 from precis.store.schema_dump import SEED_TABLES, baseline_path
 
 SRC_DIR = Path(__file__).parent.parent / "src"
 MIGRATIONS_DIR = SRC_DIR / "precis" / "migrations"
 BASELINE = baseline_path(MIGRATIONS_DIR)
+
+# The application's job module is applied by CoreRunner(host_modules())
+# after the public baseline. Pin each schema-qualified seed to its own file.
+JOB_DIR = SRC_DIR / "precis_jobrun" / "migrations"
+JOB_SEEDS = {"0001_tables.sql": ["core.type"], "0007_worker_actor.sql": ["core.actor"]}
 
 
 #: Every migration chain in the tree — core plus every plugin package's
@@ -186,22 +192,32 @@ def _strip_comment_only_lines(sql_text: str) -> str:
     )
 
 
-# Any schema qualifier is stripped (``public.``, ``vault.``, …) so a
-# non-public seed INSERT is classified by its TABLE, not its schema name.
+# Keep schema qualifiers for independently replayed core module migrations.
 _INSERT_RE = re.compile(
-    r"insert\s+into\s+(?:\"?[a-zA-Z_][a-zA-Z0-9_]*\"?\.)?\"?([a-zA-Z_][a-zA-Z0-9_]*)\"?",
+    r"insert\s+into\s+(?:\"?([a-zA-Z_][a-zA-Z0-9_]*)\"?\.)?\"?([a-zA-Z_][a-zA-Z0-9_]*)\"?",
     re.IGNORECASE,
 )
 
 
-def _insert_targets(sql_text: str) -> set[str]:
-    """Every top-level ``INSERT INTO <table>`` target, lower-cased."""
+def _insert_targets(sql_text: str) -> list[str]:
+    """Keep the original order and multiplicity of top-level inserts."""
     stripped = _strip_comment_only_lines(_strip_function_bodies(sql_text))
-    return {m.group(1).lower() for m in _INSERT_RE.finditer(stripped)}
+    return [
+        ".".join(part for part in m.groups() if part).lower()
+        for m in _INSERT_RE.finditer(stripped)
+    ]
+
+
+def test_module_seed_scan_retains_schema_and_multiplicity() -> None:
+    """The insert scan unquotes targets and keeps schema qualifiers, order and repeated targets."""
+    assert _insert_targets(
+        'INSERT INTO "one"."item" VALUES (1); INSERT INTO item VALUES (2); '
+        "INSERT INTO one.item VALUES (3); INSERT INTO two.item VALUES (4);"
+    ) == ["one.item", "item", "one.item", "two.item"]
 
 
 def test_every_seeded_table_is_classified() -> None:
-    """Every migration-chain ``INSERT INTO`` target is SEED_TABLES or NOT_VOCAB.
+    """Check baseline vocabulary, backfills and separately applied module seeds.
 
     Catches the gr454487 failure mode at the source: a new tail migration
     that unconditionally seeds a new table now fails CI immediately
@@ -212,12 +228,21 @@ def test_every_seeded_table_is_classified() -> None:
     seed = set(SEED_TABLES)
     classified = seed | set(NOT_VOCAB)
     unclassified: dict[str, set[str]] = {}
+    [job] = host_modules(only={"job"})
+    assert job.name == "job" and job.directory == JOB_DIR
+    job_seeds = {}
     for path in _migration_files():
         targets = _insert_targets(path.read_text(encoding="utf-8"))
-        unknown = targets - classified
+        if path.parent == JOB_DIR:
+            if targets:
+                job_seeds[path.name] = targets
+            continue
+        # The public baseline classifies tables by their unqualified names.
+        unknown = {target.split(".")[-1] for target in targets} - classified
         if unknown:
             unclassified[str(path.relative_to(SRC_DIR.parent))] = unknown
 
+    assert job_seeds == JOB_SEEDS
     assert not unclassified, (
         "migration(s) INSERT INTO table(s) neither in SEED_TABLES nor "
         "NOT_VOCAB — classify each as reference vocabulary (add to "

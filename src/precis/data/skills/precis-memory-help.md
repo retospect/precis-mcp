@@ -233,6 +233,17 @@ Choose a summary, keywords or index view for orientation; read selected
 handles in full. Keep individual claims compact and split independent
 topics into linked nodes so the requested result remains readable.
 
+## Evidence and revision history
+
+Keep the evidence with the claim in the memory. A seal pins the reviewed
+revision. Editing the claim keeps its handle and leaves the old seal in
+history. Review the revised evidence before sealing it again.
+
+On workers assigned to maintenance, `derive_summary` prepares short
+summaries for texts over 2 KiB. `derive_vector` indexes the body and
+eligible summary for meaning search. Word search can find new text while
+these jobs wait.
+
 ## See also
 
 - [[remember]] — search, reconcile and write a repo-dev claim

@@ -18,15 +18,15 @@ from precis import serve_ledger
 from precis.runtime import PrecisRuntime
 
 
-def test_dispatch_writes_one_ledger_row(runtime_with_store: PrecisRuntime) -> None:
+def test_dispatch_writes_one_ledger_row(copied_memory: PrecisRuntime) -> None:
     tag = uuid4().hex[:8]
     title = f"tool-ledger-title-{tag}"
-    body, is_error = runtime_with_store.dispatch_with_status(
+    body, is_error = copied_memory.dispatch_with_status(
         "put", {"kind": "memory", "text": f"body-{tag}", "title": title}
     )
     assert is_error is False
 
-    store = runtime_with_store.store
+    store = copied_memory.store
     assert store is not None
     with store.pool.connection() as conn:
         rows = conn.execute(
@@ -48,7 +48,7 @@ def test_dispatch_writes_one_ledger_row(runtime_with_store: PrecisRuntime) -> No
 
 
 def test_dispatch_ledger_drops_none_valued_keys(
-    runtime_with_store: PrecisRuntime,
+    copied_memory: PrecisRuntime,
 ) -> None:
     """None-valued kwargs are wrapper defaults, not caller input.
 
@@ -59,20 +59,19 @@ def test_dispatch_ledger_drops_none_valued_keys(
     """
     tag = uuid4().hex[:8]
     title = f"tool-ledger-none-{tag}"
-    body, is_error = runtime_with_store.dispatch_with_status(
+    body, is_error = copied_memory.dispatch_with_status(
         "put",
         {
             "kind": "memory",
             "text": f"body-{tag}",
             "title": title,
-            "id": None,
-            "mode": None,
-            "url": None,
+            "tags": None,
+            "link": None,
         },
     )
     assert is_error is False
 
-    store = runtime_with_store.store
+    store = copied_memory.store
     assert store is not None
     with store.pool.connection() as conn:
         rows = conn.execute(
@@ -83,11 +82,11 @@ def test_dispatch_ledger_drops_none_valued_keys(
     key_sets = [sorted(r[0]) for r in rows]
     assert ["kind", "text", "title"] in key_sets, key_sets
     # The pre-fix signature: this call's row carrying its None-padded kwargs.
-    assert ["id", "kind", "mode", "text", "title", "url"] not in key_sets
+    assert ["kind", "link", "tags", "text", "title"] not in key_sets
 
 
 def test_dispatch_ledger_raw_args_keep_explicit_nulls(
-    runtime_with_store: PrecisRuntime,
+    copied_memory: PrecisRuntime,
 ) -> None:
     """gr504415: with the raw wire arguments bound (the live MCP path),
     a caller-sent ``key=None`` lands in input_keys — only a genuinely
@@ -98,24 +97,24 @@ def test_dispatch_ledger_raw_args_keep_explicit_nulls(
         "kind": "memory",
         "text": f"body-{tag}",
         "title": f"tool-ledger-raw-{tag}",
-        "id": None,  # explicitly sent null — indistinguishable downstream
+        "tags": None,
     }
     token = serve_ledger.bind(None, raw)
     try:
-        body, is_error = runtime_with_store.dispatch_with_status(
+        body, is_error = copied_memory.dispatch_with_status(
             "put",
             {
                 "kind": "memory",
                 "text": f"body-{tag}",
                 "title": f"tool-ledger-raw-{tag}",
-                "id": None,
+                "tags": None,
             },
         )
     finally:
         serve_ledger.unbind(token)
     assert is_error is False, body
 
-    store = runtime_with_store.store
+    store = copied_memory.store
     assert store is not None
     with store.pool.connection() as conn:
         rows = conn.execute(
@@ -124,21 +123,21 @@ def test_dispatch_ledger_raw_args_keep_explicit_nulls(
             "ORDER BY call_id DESC LIMIT 10"
         ).fetchall()
     key_sets = [sorted(r[0]) for r in rows]
-    assert ["id", "kind", "text", "title"] in key_sets, key_sets
+    assert ["kind", "tags", "text", "title"] in key_sets, key_sets
 
 
 def test_dispatch_ledger_never_leaks_payload_values(
-    runtime_with_store: PrecisRuntime,
+    copied_memory: PrecisRuntime,
 ) -> None:
     tag = uuid4().hex[:8]
     secret_text = f"super-secret-body-value-{tag}"
     secret_title = f"super-secret-title-value-{tag}"
-    _body, is_error = runtime_with_store.dispatch_with_status(
+    _body, is_error = copied_memory.dispatch_with_status(
         "put", {"kind": "memory", "text": secret_text, "title": secret_title}
     )
     assert is_error is False
 
-    store = runtime_with_store.store
+    store = copied_memory.store
     assert store is not None
     with store.pool.connection() as conn:
         # Scan the ENTIRE tool_calls table cast to text for the distinctive
@@ -160,16 +159,16 @@ def test_dispatch_ledger_never_leaks_payload_values(
 
 
 def test_dispatch_ledger_records_error_outcome(
-    runtime_with_store: PrecisRuntime,
+    copied_memory: PrecisRuntime,
 ) -> None:
     tag = uuid4().hex[:8]
     # A bogus kind produces a BadInput/NotFound — is_error True.
-    body, is_error = runtime_with_store.dispatch_with_status(
+    body, is_error = copied_memory.dispatch_with_status(
         "get", {"kind": f"no-such-kind-{tag}", "id": "1"}
     )
     assert is_error is True
 
-    store = runtime_with_store.store
+    store = copied_memory.store
     assert store is not None
     with store.pool.connection() as conn:
         row = conn.execute(
@@ -183,7 +182,7 @@ def test_dispatch_ledger_records_error_outcome(
 
 
 def test_dispatch_budget_signals_count_in_sessions_rollup(
-    runtime_with_store: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
+    copied_memory: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Block-navigation slice 2: an over-cap get fitted to head + outline
     is an ``ok`` row marked ``error_type='ResultBudgetFitted'`` and counts
@@ -201,22 +200,18 @@ def test_dispatch_budget_signals_count_in_sessions_rollup(
 
     with serve_ledger.session_scope(_FakeSession()):
         monkeypatch.setenv("PRECIS_TOOL_RESULT_CONTEXT_BYTES", "2000")
-        body, is_error = runtime_with_store.dispatch_with_status(
-            "get", dict(req), fold=True
-        )
+        body, is_error = copied_memory.dispatch_with_status("get", dict(req), fold=True)
         assert is_error is False
         assert "… truncated: showing" in body
         # Nothing fits: the trailer alone is wider than the cap.
         monkeypatch.setenv("PRECIS_TOOL_RESULT_CONTEXT_BYTES", "5")
-        body, is_error = runtime_with_store.dispatch_with_status(
-            "get", dict(req), fold=True
-        )
+        body, is_error = copied_memory.dispatch_with_status("get", dict(req), fold=True)
         assert is_error is True
         assert "even a head will not fit" in body
-        _, is_error = runtime_with_store.dispatch_with_status(bogus, {})
+        _, is_error = copied_memory.dispatch_with_status(bogus, {})
         assert is_error is True
 
-    store = runtime_with_store.store
+    store = copied_memory.store
     assert store is not None
     with store.pool.connection() as conn:
         row = conn.execute(
@@ -247,7 +242,7 @@ def test_dispatch_budget_signals_count_in_sessions_rollup(
 
 
 def test_dispatch_ledger_0209_session_seq_sample(
-    runtime_with_store: PrecisRuntime,
+    copied_memory: PrecisRuntime,
 ) -> None:
     """0209: session-bound dispatches record session_id + a per-session
     seq, the rendered body's byte length, a masked error head, and a
@@ -259,15 +254,15 @@ def test_dispatch_ledger_0209_session_seq_sample(
 
     session = _FakeSession()
     with serve_ledger.session_scope(session):
-        body1, _ = runtime_with_store.dispatch_with_status(
+        body1, _ = copied_memory.dispatch_with_status(
             "get", {"kind": "skill", "id": "toc"}
         )
-        body2, is_error = runtime_with_store.dispatch_with_status(
+        body2, is_error = copied_memory.dispatch_with_status(
             "get", {"kind": "no-such-kind-xyz", "id": "1"}
         )
     assert is_error is True
 
-    store = runtime_with_store.store
+    store = copied_memory.store
     assert store is not None
     with store.pool.connection() as conn:
         rows = conn.execute(
@@ -290,13 +285,13 @@ def test_dispatch_ledger_0209_session_seq_sample(
 
 
 def test_dispatch_ledger_stamps_run_context_from_env(
-    runtime_with_store: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
+    copied_memory: PrecisRuntime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """gr537773: ``agentlog_id`` and ``source`` come from the run-context env
     (``PRECIS_CURRENT_AGENTLOG`` / ``PRECIS_CURRENT_SOURCE``) — ``source`` is the
     producing JOB, not the model tier, even with ``PRECIS_CURRENT_MODEL`` set;
     with neither var set both columns are NULL."""
-    store = runtime_with_store.store
+    store = copied_memory.store
     assert store is not None
     tag = uuid4().hex[:8]
     kind_set, kind_unset = f"ctx-set-{tag}", f"ctx-unset-{tag}"
@@ -304,12 +299,12 @@ def test_dispatch_ledger_stamps_run_context_from_env(
     monkeypatch.setenv("PRECIS_CURRENT_AGENTLOG", "123")
     monkeypatch.setenv("PRECIS_CURRENT_SOURCE", "plan_tick")
     monkeypatch.setenv("PRECIS_CURRENT_MODEL", "sonnet")
-    runtime_with_store.dispatch_with_status("get", {"kind": kind_set, "id": "1"})
+    copied_memory.dispatch_with_status("get", {"kind": kind_set, "id": "1"})
 
     monkeypatch.delenv("PRECIS_CURRENT_AGENTLOG")
     monkeypatch.delenv("PRECIS_CURRENT_SOURCE")
     monkeypatch.delenv("PRECIS_CURRENT_MODEL")
-    runtime_with_store.dispatch_with_status("get", {"kind": kind_unset, "id": "1"})
+    copied_memory.dispatch_with_status("get", {"kind": kind_unset, "id": "1"})
 
     with store.pool.connection() as conn:
         rows = {
@@ -324,39 +319,32 @@ def test_dispatch_ledger_stamps_run_context_from_env(
 
 
 def test_dispatch_ledger_records_result_count(
-    runtime_with_store: PrecisRuntime,
+    copied_memory: PrecisRuntime,
 ) -> None:
     """``Response.result_count`` lands in ``tool_calls.result_count`` (the
     "reserved" column of migration 0133): a search records its hit count,
     a bare get records 1, a non-enumerating verb records NULL."""
     tag = uuid4().hex[:8]
-    marker = f"rc-{tag}"
-    _, is_error = runtime_with_store.dispatch_with_status(
+    marker = f"topic:rc-{tag}"
+    receipt, is_error = copied_memory.dispatch_with_status(
         "put",
         {"kind": "memory", "text": f"body-{tag}", "title": marker, "tags": [marker]},
     )
     assert is_error is False
 
-    store = runtime_with_store.store
+    store = copied_memory.store
     assert store is not None
-    with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT ref_id FROM refs WHERE kind='memory' AND title=%s "
-            "ORDER BY ref_id DESC LIMIT 1",
-            (marker,),
-        ).fetchone()
-    assert row is not None
-    ref_id = int(row[0])
+    ref_id = int(receipt.split()[1][2:])
 
-    _b, err_get = runtime_with_store.dispatch_with_status(
+    _b, err_get = copied_memory.dispatch_with_status(
         "get", {"kind": "memory", "id": str(ref_id)}
     )
     assert err_get is False
-    _b, err_hit = runtime_with_store.dispatch_with_status(
+    _b, err_hit = copied_memory.dispatch_with_status(
         "search", {"kind": "memory", "tags": [marker]}
     )
     assert err_hit is False
-    _b, err_miss = runtime_with_store.dispatch_with_status(
+    _b, err_miss = copied_memory.dispatch_with_status(
         "search", {"kind": "memory", "tags": [f"{marker}-none"]}
     )
     assert err_miss is False
@@ -386,30 +374,23 @@ def test_dispatch_ledger_records_result_count(
 
 
 def test_dispatch_ledger_result_bytes_equals_body_length(
-    runtime_with_store: PrecisRuntime,
+    copied_memory: PrecisRuntime,
 ) -> None:
     """``result_bytes`` is the UTF-8 byte length of the exact body the
     caller got back (block-navigation slice 2 meter — the roll-up sums
     it, so off-by-rendering bugs would corrupt per-session bytes)."""
     tag = uuid4().hex[:8]
-    _, is_error = runtime_with_store.dispatch_with_status(
+    receipt, is_error = copied_memory.dispatch_with_status(
         "put",
         {"kind": "memory", "text": f"body-{tag}", "title": f"rb-{tag}"},
     )
     assert is_error is False
 
-    store = runtime_with_store.store
+    store = copied_memory.store
     assert store is not None
-    with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT ref_id FROM refs WHERE kind='memory' AND title=%s "
-            "ORDER BY ref_id DESC LIMIT 1",
-            (f"rb-{tag}",),
-        ).fetchone()
-    assert row is not None
-    ref_id = int(row[0])
+    ref_id = int(receipt.split()[1][2:])
 
-    body, is_error = runtime_with_store.dispatch_with_status(
+    body, is_error = copied_memory.dispatch_with_status(
         "get", {"kind": "memory", "id": str(ref_id)}
     )
     assert is_error is False, body
@@ -428,7 +409,7 @@ def test_dispatch_ledger_result_bytes_equals_body_length(
 
 
 def test_dispatch_ledger_result_tokens_est_populated(
-    runtime_with_store: PrecisRuntime,
+    copied_memory: PrecisRuntime,
 ) -> None:
     """0297 (gr604903) — the direct confirmation the quest tick asked for:
     every dispatch writes ``result_tokens_est`` (``result_bytes // 4``,
@@ -436,24 +417,17 @@ def test_dispatch_ledger_result_tokens_est_populated(
     including in-process dispatches the log line never sees — so
     tokens-to-first-gold is computable from ``tool_calls`` alone."""
     tag = uuid4().hex[:8]
-    _, is_error = runtime_with_store.dispatch_with_status(
+    receipt, is_error = copied_memory.dispatch_with_status(
         "put",
         {"kind": "memory", "text": f"body-{tag}", "title": f"tok-{tag}"},
     )
     assert is_error is False
 
-    store = runtime_with_store.store
+    store = copied_memory.store
     assert store is not None
-    with store.pool.connection() as conn:
-        row = conn.execute(
-            "SELECT ref_id FROM refs WHERE kind='memory' AND title=%s "
-            "ORDER BY ref_id DESC LIMIT 1",
-            (f"tok-{tag}",),
-        ).fetchone()
-    assert row is not None
-    ref_id = int(row[0])
+    ref_id = int(receipt.split()[1][2:])
 
-    body, is_error = runtime_with_store.dispatch_with_status(
+    body, is_error = copied_memory.dispatch_with_status(
         "get", {"kind": "memory", "id": str(ref_id)}
     )
     assert is_error is False, body
@@ -474,7 +448,7 @@ def test_dispatch_ledger_result_tokens_est_populated(
 
 
 def test_dispatch_survives_ledger_write_failure(
-    runtime_with_store: PrecisRuntime, monkeypatch: Any
+    copied_memory: PrecisRuntime, monkeypatch: Any
 ) -> None:
     # Fail-open: a raising ledger writer must never break the verb call
     # itself — the dispatch still succeeds and returns the normal body.
@@ -486,7 +460,7 @@ def test_dispatch_survives_ledger_write_failure(
     monkeypatch.setattr(tool_ledger, "record_call", _boom)
 
     tag = uuid4().hex[:8]
-    body, is_error = runtime_with_store.dispatch_with_status(
+    body, is_error = copied_memory.dispatch_with_status(
         "put", {"kind": "memory", "text": f"resilient-{tag}", "title": f"t-{tag}"}
     )
     assert is_error is False
@@ -517,7 +491,7 @@ def test_tool_ledger_is_the_only_tool_calls_writer() -> None:
 
 
 def test_every_error_path_fills_error_head_source_client(
-    runtime_with_store: PrecisRuntime, monkeypatch: Any
+    copied_memory: PrecisRuntime, monkeypatch: Any
 ) -> None:
     """gr494831 (b): all tool_calls rows come from one writer
     (``tool_ledger._write``) behind ``_record_tool_call``. An error row
@@ -544,31 +518,31 @@ def test_every_error_path_fills_error_head_source_client(
         client_params = _Params()
 
     tag = uuid4().hex[:8]
-    # ``provenance`` is replay-safe, so LockNotAvailable exercises the retry
+    # ``memory`` is replay-safe, so LockNotAvailable exercises the retry
     # path; ``handle`` would skip it.
-    provenance = runtime_with_store.hub.handler_for("provenance")
-    assert provenance is not None
-    original = provenance.get
+    memory = copied_memory.hub.handler_for("memory")
+    assert memory is not None
+    original = memory.get
     with serve_ledger.session_scope(_Session()):
         for exc in (pge.LockNotAvailable("x"), KeyError("y")):
 
             def boom(_e: BaseException = exc, **_kw: object) -> None:
                 raise _e
 
-            provenance.get = boom
+            memory.get = boom
             try:
-                _, is_error = runtime_with_store.dispatch_with_status(
-                    "get", {"kind": "provenance", "id": f"typed-{tag}"}
+                _, is_error = copied_memory.dispatch_with_status(
+                    "get", {"kind": "memory", "id": f"typed-{tag}"}
                 )
             finally:
-                provenance.get = original
+                memory.get = original
             assert is_error
-        _, is_error = runtime_with_store.dispatch_with_status(
+        _, is_error = copied_memory.dispatch_with_status(
             "get", {"kind": f"no-such-kind-{tag}", "id": "1"}
         )
         assert is_error
 
-    store = runtime_with_store.store
+    store = copied_memory.store
     assert store is not None
     with store.pool.connection() as conn:
         rows = conn.execute(
@@ -584,7 +558,7 @@ def test_every_error_path_fills_error_head_source_client(
 
 
 def test_put_through_tool_boundary_records_session_and_client(
-    runtime_with_store: PrecisRuntime, monkeypatch: Any
+    copied_memory: PrecisRuntime, monkeypatch: Any
 ) -> None:
     """gr504485 contract: a ``put`` dispatched through the tool boundary
     (``tools.core.put``) with a bound MCP session yields a ``tool_calls``
@@ -609,7 +583,7 @@ def test_put_through_tool_boundary_records_session_and_client(
         def __init__(self, session: object) -> None:
             self.session = session
 
-    monkeypatch.setattr(core, "_runtime", runtime_with_store)
+    monkeypatch.setattr(core, "_runtime", copied_memory)
     result = core.put(
         kind="memory",
         text="session-boundary-probe",
@@ -617,9 +591,9 @@ def test_put_through_tool_boundary_records_session_and_client(
         ctx=cast(Any, _Ctx(_Session())),
     )
     assert getattr(result, "isError", False) is False
-    assert "created" in str(result)
+    assert str(result).split()[1].startswith("me")
 
-    store = runtime_with_store.store
+    store = copied_memory.store
     assert store is not None
     with store.pool.connection() as conn:
         row = conn.execute(
@@ -635,36 +609,32 @@ def test_put_through_tool_boundary_records_session_and_client(
 
 
 def test_error_call_records_error_next_columns(
-    runtime_with_store: PrecisRuntime,
+    copied_memory: PrecisRuntime,
 ) -> None:
     """0325 (gr613469): an error ack carrying a concrete corrected call
     lands ``error_next_concrete`` + the suggested verb/kind on its
     ``tool_calls`` row; a pointer-only ack records ``False``; an ok row
     keeps the three columns NULL."""
     tag = uuid4().hex[:8]
-    # Concrete-next ack: todo's unknown-view refusal names the corrected
-    # get before the vocabulary walk-through (fires pre-resolution, so
-    # the id need not exist).
-    body, is_error = runtime_with_store.dispatch_with_status(
-        "get", {"kind": "todo", "id": 424242, "view": "comment"}
+    # A retired argument comes back with a concrete replacement call.
+    body, is_error = copied_memory.dispatch_with_status(
+        "get", {"kind": "memory", "id": "me424242", "extent": "fisheye"}
     )
     assert is_error and "[error:" in body
-
-    # Pointer-only ack: an extras key with no near match leaves just the
-    # skill pointer + prose hints.
-    body2, is_error2 = runtime_with_store.dispatch_with_status(
+    # An unavailable kind offers a hint without a concrete replacement.
+    body2, is_error2 = copied_memory.dispatch_with_status(
         "search",
-        {"kind": "job", "q": f"zzq-{tag}", "__extras__": {"zzzz_nothing": 1}},
+        {"kind": f"absent-{tag}", "q": "no results"},
     )
     assert is_error2 and "[error:" in body2
 
     # Ok row: NULLs.
-    body3, is_error3 = runtime_with_store.dispatch_with_status(
+    body3, is_error3 = copied_memory.dispatch_with_status(
         "put", {"kind": "memory", "text": f"ok-{tag}", "title": f"ok-{tag}"}
     )
     assert is_error3 is False
 
-    store = runtime_with_store.store
+    store = copied_memory.store
     assert store is not None
     with store.pool.connection() as conn:
         rows = conn.execute(
@@ -677,24 +647,21 @@ def test_error_call_records_error_next_columns(
         r
         for r in rows
         if r[0] == "get"
-        and r[1] == "todo"
+        and r[1] == "memory"
         and r[2] == "error"
-        and "'comment'" in (r[6] or "")
+        and "extent" in (r[6] or "")
     ]
-    assert view_err, f"no ledger row for the todo view refusal: {rows!r}"
+    assert view_err, f"no ledger row for memory: {rows!r}"
     assert view_err[0][3] is True
     assert view_err[0][4] == "get"
-    assert view_err[0][5] == "todo"
+    assert view_err[0][5] == "memory"
 
     extras_err = [
         r
         for r in rows
-        if r[0] == "search"
-        and r[1] == "job"
-        and r[2] == "error"
-        and "zzzz_nothing" in (r[6] or "")
+        if r[0] == "search" and r[1] == f"absent-{tag}" and r[2] == "error"
     ]
-    assert extras_err, f"no ledger row for the job extras refusal: {rows!r}"
+    assert extras_err, f"no ledger row for unavailable kind: {rows!r}"
     assert extras_err[0][3] is False
     assert extras_err[0][4] is None
     assert extras_err[0][5] is None

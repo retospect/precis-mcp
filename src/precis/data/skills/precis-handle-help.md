@@ -76,4 +76,4 @@ todo and memory. Include the year or topic when several candidates fit.
 
 - [[precis-word-handles-help]] — voice conventions, the switch, clashes
 - [[precis-overview]] — verbs and kinds
-- [[calculate-and-convert]] — other local conversions
+- [[precis-addressing-help]] for the supported record handles

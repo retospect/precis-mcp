@@ -43,7 +43,6 @@ from precis.utils.llm.admit import estimate_tokens
 from precis.utils.skill_common import (
     WIKILINK_RE,
     parse_frontmatter,
-    static_guide_texts,
 )
 from precis.utils.skill_scope import render as scope_render
 from precis.utils.skill_scope import strip_heading_mark
@@ -88,25 +87,21 @@ _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _FENCE_RE = re.compile(r"^\s*```")
 
 
-#: Floor on the swept corpus — parametrization over an empty glob
-#: collects nothing, so a misrooted corpus would pass vacuously. Well
-#: under the real count (~220 built-ins, 2026-10) to leave room for
-#: plugin-split moves.
-SKILL_CORPUS_MIN_FILES = 100
-
-
 def _skill_files() -> list[Path]:
     return skill_files(recursive=False)
 
 
 def test_skill_corpus_is_non_empty() -> None:
-    """The parametrize sweep only works on a corpus that exists."""
-    files = _skill_files()
-    assert len(files) >= SKILL_CORPUS_MIN_FILES, (
-        f"only {len(files)} skill files found (floor "
-        f"{SKILL_CORPUS_MIN_FILES}) — an empty or misrooted corpus sweeps "
-        "nothing and every parametrized check passes vacuously"
-    )
+    """Exercise all of the supported guide families even after a packaging change."""
+    assert {p.stem for p in _skill_files()} >= {
+        "precis-overview",
+        "precis-memory-help",
+        "precis-gripe-help",
+        "precis-todo-help",
+        "precis-job-help",
+        "precis-factory-submit-help",
+        "precis-handle-help",
+    }
 
 
 def _rendered(path: Path) -> str:
@@ -120,32 +115,21 @@ def _all_skill_paths() -> dict[str, Path]:
     return {p.stem: p for p in skill_files(recursive=True)}
 
 
-@cache
-def _static_guides() -> dict[str, str]:
-    """The precis-static guides the corpus serves from the wheel. They are not
-    files of this repository, so the sweeps above never lint them; they are
-    link targets, and ``~N`` / ``~heading`` addresses resolve against them."""
-    return static_guide_texts()
-
-
 def _valid_slugs() -> frozenset[str]:
-    """Everything ``id=`` may resolve: file stems, the precis-static guides
-    served from the wheel, and synthesised meta-skills."""
+    """The supported files and generated guides."""
     return frozenset(
         _all_skill_paths()
-        | _static_guides()
         | SkillHandler._SYNTHESIZED_SKILLS
         | SkillHandler._SYNTH_ALIASES
     )
 
 
 def _served_text(slug: str) -> str | None:
-    """The write-scope serve body of a file-backed or wheel-served slug."""
+    """The write-scope serve body of a file-backed slug."""
     path = _all_skill_paths().get(slug)
     if path is not None:
         return _rendered(path)
-    guide = _static_guides().get(slug)
-    return None if guide is None else scope_render(guide, "write")[0]
+    return None
 
 
 @cache

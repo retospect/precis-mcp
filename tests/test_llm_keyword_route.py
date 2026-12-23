@@ -269,7 +269,7 @@ def test_route_keyword_chain_target(
         def complete(self, messages: list[dict[str, str]]) -> Any:
             return SimpleNamespace(text="local answered", total_tokens=3)
 
-    monkeypatch.setattr("precis.workers.llm_summarize.LlmClient", _FakeClient)
+    monkeypatch.setattr("precis.utils.llm.local_client.LlmClient", _FakeClient)
 
     out = route(LlmRequest(tier=Tier.BIG, prompt="localize this", local_url=endpoint))
 
@@ -314,7 +314,7 @@ def test_route_keyword_chain_skips_dead_summarizer_rung(
     probe = Mock(return_value=False)
     monkeypatch.setattr(router, "_summarizer_endpoint_live", probe)
     local_client = Mock()
-    monkeypatch.setattr("precis.workers.llm_summarize.LlmClient", local_client)
+    monkeypatch.setattr("precis.utils.llm.local_client.LlmClient", local_client)
     calls: dict[str, Any] = {}
     monkeypatch.setattr(router, "call_claude_p", _fake_p(calls))
 

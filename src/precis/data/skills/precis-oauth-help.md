@@ -8,7 +8,6 @@ answers:
   - can one user connect multiple MCP apps?
   - how do I revoke one OAuth connection?
 applies-to: get/search/put/edit/delete/tag/link (authenticated OAuth MCP)
-kinds: [learning]
 status: active
 tags: [workflow]
 ---
@@ -25,6 +24,8 @@ OAuth **Sign in now → Use your own OAuth client**, enter `precis-claude`
 with no client secret, then sign in to Precis and approve the requested
 permissions. The older UI places client fields under Advanced settings.
 Team/Enterprise administrators must first add the connector.
+
+For supported tool names see [[precis-overview]].
 
 ## Permissions
 

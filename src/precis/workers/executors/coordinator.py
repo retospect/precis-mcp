@@ -67,15 +67,16 @@ import logging
 import os
 import threading
 import time
+from dataclasses import replace
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from psycopg import Connection
 
 from precis import jobapi
-from precis.jobrows import lease as jobrow_lease
 from precis.utils import job_footprint
 from precis.utils.env import env_float
-from precis.workers import run_state
+from precis.workers import claim_holds, run_state
 from precis.workers.executors._common import (
     CANCELLED as _CANCELLED,
 )
@@ -87,9 +88,6 @@ from precis.workers.executors._common import (
 )
 from precis.workers.executors._common import (
     JOB_SUMMARY_KIND as _JOB_SUMMARY_KIND,
-)
-from precis.workers.executors._common import (
-    RUNNING as _RUNNING,
 )
 from precis.workers.executors._common import (
     SUCCEEDED as _SUCCEEDED,
@@ -119,25 +117,21 @@ from precis.workers.executors._common import (
     record_failure as _record_failure,
 )
 from precis.workers.executors._common import (
-    renew_lease_if_mine as _renew_lease_if_mine,
-)
-from precis.workers.executors._common import (
     set_meta as _set_meta,
 )
-from precis.workers.executors._common import (
-    set_status as _set_status,
-)
-from precis.workers.executors._yield import Done, Yield
 
 # ``_build_dispatch_context`` stays in ``claude_inproc`` so its helper
 # closures bind to that module's globals (which its tests patch); the
 # coordinator just reuses it.
-from precis.workers.executors.claude_inproc import _build_dispatch_context
+from precis.workers.executors._dispatch import _build_dispatch_context
+from precis.workers.executors._yield import Done, Yield
 from precis.workers.job_types import get_job_type, known_job_types
 
 if TYPE_CHECKING:
+    from precis.jobrun import Claim
     from precis.store.store import Store
     from precis.workers.executors._context import DispatchContext
+    from precis.workers.executors._yield import WakeWhen
 
 log = logging.getLogger(__name__)
 
@@ -222,12 +216,9 @@ def _children_wake_deadline_s(conn: Connection, child_job_ids: list[int]) -> flo
     known: list[float] = []
     if child_job_ids:
         for run in jobapi.runs(conn, jobapi.Where(ids=child_job_ids)):
-            resources = (run.params or {}).get("resources")
-            raw = resources.get("wall_seconds") if isinstance(resources, dict) else None
-            if jobapi.on_run():
-                from precis.workers.job_types.sandbox_run import effective_wall_seconds
+            from precis.jobapi import effective_wall_seconds
 
-                raw = effective_wall_seconds(jobapi.run_meta(run))
+            raw = effective_wall_seconds(jobapi.run_meta(run))
             if raw is None:
                 continue
             try:
@@ -340,22 +331,20 @@ class _LeaseKeepalive:
     ) -> None:
         self._store = store
         self._ref_id = ref_id
-        # Snapshot the claim-time lease identity rather than aliasing the
-        # live ``meta`` dict: ``_run_one`` hands that same dict to the
-        # dispatcher as ``ctx.meta``, which plugins are licensed to mutate
-        # in place — an unsynchronized cross-thread read of it could see a
-        # corrupted identity mid-renewal. renew_lease_if_mine only reads
-        # these three keys.
-        self._identity = {
-            k: meta.get(k) for k in ("lease_boot_id", "lease_process", "lease_host")
-        }
+        # The plugin may mutate its scratch dictionary on another thread.
+        self._grant = claim_holds.captured(meta)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
     def _renew_once(self) -> bool:
         with self._store.pool.connection() as conn:
-            ok = _renew_lease_if_mine(
-                conn, self._ref_id, self._identity, _LEASE_MINUTES * 60
+            if self._grant is None:
+                return False
+            ok = claim_holds.renew(
+                conn,
+                self._ref_id,
+                run_state.proof(self._grant),
+                timedelta(minutes=_LEASE_MINUTES),
             )
             conn.commit()
         return ok
@@ -451,19 +440,25 @@ def run_coordinator_pass(
             # valid checkpoint in meta.coordinator_state. Requeue-
             # from-checkpoint (sweeper re-queues a stale coordinator
             # instead of failing it) is future work.
-            if not jobapi.on_run():
-                jobrow_lease.stamp_coordinator_lease(
-                    conn, job_id=ref_id, lease_minutes=_LEASE_MINUTES
-                )
-                _set_status(store, ref_id, _RUNNING, conn=conn)
             conn.commit()
         claimed += 1
+        grant = claim_holds.captured(meta)
         try:
+            begin = run_state.begin(store, ref_id, grant)
+            if begin != "run":
+                if begin == "cancelled":
+                    ok += 1
+                else:
+                    failed += 1
+                continue
             # Built once here — the (store, ref_id, title, meta) cluster
             # this job needs, threaded onward as one DispatchContext rather
             # than four positional args.
-            ctx = _build_dispatch_context(
-                store, ref_id, title, meta, pass_deadline=deadline
+            ctx = replace(
+                _build_dispatch_context(
+                    store, ref_id, title, meta, lease_seconds=_LEASE_MINUTES * 60
+                ),
+                pass_deadline=deadline,
             )
             # gr204309: keep the claim-time lease alive for the whole
             # slice, not just its first _LEASE_MINUTES — see
@@ -473,33 +468,50 @@ def run_coordinator_pass(
                 # segment baselines on the thread running the job.
                 job_footprint.bind(ref_id)
                 try:
-                    _run_one(ctx)
+                    if _run_one(ctx) is False:
+                        failed += 1
+                        continue
                 finally:
                     job_footprint.unbind()
             ok += 1
-        except Exception as exc:  # pragma: no cover — defensive
+        except Exception as exc:
             failed += 1
             log.warning("coordinator: job %d raised: %s", ref_id, exc, exc_info=True)
-            try:
-                with store.pool.connection() as conn:
-                    _append_chunk(
-                        store,
-                        ref_id,
-                        _JOB_EVENT_KIND,
-                        f"runner: uncaught exception: {exc!r}",
-                        conn=conn,
-                    )
-                    run_state.finish(store, ref_id, _FAILED, conn=conn)
-                    conn.commit()
-            except Exception:  # pragma: no cover
-                log.warning("coordinator: failed to record failure", exc_info=True)
+            _record_uncaught(store, ref_id, grant, exc)
     return {"claimed": claimed, "ok": ok, "failed": failed}
+
+
+def _record_uncaught(
+    store: Store, ref_id: int, grant: Claim | None, exc: Exception
+) -> None:
+    """Record an uncaught slice exception as a failed run.
+
+    The pass logs the traceback before requesting this write.
+    A native run whose grant is gone or already
+    settled is left untouched. Errors while recording are logged and dropped.
+    """
+    try:
+        with store.pool.connection() as conn:
+            if grant is None or not run_state.finish(
+                store, ref_id, _FAILED, grant=grant, error=repr(exc), conn=conn
+            ):
+                return
+            _append_chunk(
+                store,
+                ref_id,
+                _JOB_EVENT_KIND,
+                f"runner: uncaught exception: {exc!r}",
+                conn=conn,
+            )
+            conn.commit()
+    except Exception:  # pragma: no cover
+        log.warning("coordinator: failed to record failure", exc_info=True)
 
 
 # ── Per-job dispatch ──────────────────────────────────────────────
 
 
-def _run_one(ctx: DispatchContext) -> None:
+def _run_one(ctx: DispatchContext) -> bool:
     """Dispatch a single claimed coordinator job.
 
     The coordinator path expects every job_type to declare its own
@@ -516,10 +528,13 @@ def _run_one(ctx: DispatchContext) -> None:
     meta)`` cluster.
     """
     store, ref_id, meta = ctx.store, ctx.ref_id, ctx.meta
+    grant = claim_holds.captured(meta)
     job_type_name = meta.get("job_type")
     if not job_type_name:
-        _record_failure(store, ref_id, "missing meta.job_type", gripe_rollback=None)
-        return
+        _record_failure(
+            store, ref_id, "missing meta.job_type", gripe_rollback=None, grant=grant
+        )
+        return False
     spec = get_job_type(str(job_type_name))
     if spec is None:
         _record_failure(
@@ -527,8 +542,9 @@ def _run_one(ctx: DispatchContext) -> None:
             ref_id,
             f"unknown job_type {job_type_name!r}; known: {known_job_types()}",
             gripe_rollback=None,
+            grant=grant,
         )
-        return
+        return False
 
     if spec.dispatch is None:
         _record_failure(
@@ -539,25 +555,11 @@ def _run_one(ctx: DispatchContext) -> None:
                 "has no spec.dispatch callable — plugin must export one"
             ),
             gripe_rollback=None,
+            grant=grant,
         )
-        return
+        return False
 
-    # Cooperative cancel check before doing real work. Cancel
-    # observed at every slice boundary, so a job that runs many
-    # short slices over a long lifetime effectively gets cancel-
-    # polled at every yield.
-    with store.pool.connection() as conn:
-        if _is_cancel_requested(conn, ref_id):
-            _append_chunk(
-                store,
-                ref_id,
-                _JOB_EVENT_KIND,
-                "runner: cancel requested before run",
-                conn=conn,
-            )
-            run_state.finish(store, ref_id, _CANCELLED, conn=conn)
-            conn.commit()
-            return
+    # The native boundary handles cancellation under its original grant.
 
     # The dispatcher returns Done | Yield (see _yield.py). A resumed
     # slice reads its checkpoint from ``ctx.meta['coordinator_state']``
@@ -565,7 +567,7 @@ def _run_one(ctx: DispatchContext) -> None:
     # the bug this method guards against — left the job stuck at
     # STATUS:running, never terminal, never re-queued.
     result = spec.dispatch(ctx, spec)
-    _persist_dispatch_result(store, ref_id, result, ctx=ctx)
+    return _persist_dispatch_result(store, ref_id, result, ctx=ctx)
 
 
 def _persist_dispatch_result(
@@ -574,7 +576,7 @@ def _persist_dispatch_result(
     result: Any,
     *,
     ctx: DispatchContext | None = None,
-) -> None:
+) -> bool:
     """Advance a coordinator job from its dispatcher's return.
 
     ``Done`` → write the ``job_summary`` chunk, merge final scalars into
@@ -585,83 +587,107 @@ def _persist_dispatch_result(
     condition fires). Any other return is a contract violation — fail
     loudly rather than leave the job pinned at ``STATUS:running``.
     """
+    grant = claim_holds.captured(ctx.meta) if ctx is not None else None
+    if grant is None:
+        return False
     if isinstance(result, Done):
-        with store.pool.connection() as conn:
-            _append_chunk(store, ref_id, _JOB_SUMMARY_KIND, result.summary, conn=conn)
-            if result.summary_meta:
-                _set_meta(conn, ref_id, **result.summary_meta)
-            if jobapi.on_run() and result.success and ctx is not None:
-                run_state.finish(
-                    store, ref_id, _SUCCEEDED, results=ctx.pending_results, conn=conn
-                )
-            else:
-                run_state.finish(
-                    store, ref_id, _SUCCEEDED if result.success else _FAILED, conn=conn
-                )
-            conn.commit()
-        return
-
+        return _persist_done(store, ref_id, result, ctx=ctx, grant=grant)
     if isinstance(result, Yield):
-        wake = result.wake_when
-        status = _STATUS_FOR_WAKE_KIND.get(wake.kind)
-        if status is None:
-            _record_failure(
-                store,
-                ref_id,
-                f"Yield with unknown wake kind {wake.kind!r}; "
-                f"known: {sorted(_STATUS_FOR_WAKE_KIND)}",
-                gripe_rollback=None,
-            )
-            return
-        # §H piece 5: a ``children_done`` park gets a ``meta.wake_deadline``
-        # computed NOW (park time) — the master's "a parent never blocks
-        # forever on a child". wake_runner treats a past-deadline parent as
-        # woken-degraded instead of waiting out a wake condition that may
-        # never fire (an unschedulable / permanently-stuck child never
-        # reaches a terminal STATUS on its own).
-        extra_meta: dict[str, Any] = {}
-        wake_document: dict[str, Any] = {"kind": wake.kind, "payload": wake.payload}
-        if wake.kind == "children_done":
-            child_ids = [int(c) for c in (wake.payload.get("child_job_ids") or [])]
-            with store.pool.connection() as budget_conn:
-                deadline_s = _children_wake_deadline_s(budget_conn, child_ids)
-            if jobapi.on_run():
-                wake_document["deadline"] = time.time() + deadline_s
-            else:
-                extra_meta["wake_deadline"] = time.time() + deadline_s
-        with store.pool.connection() as conn:
-            _set_meta(
-                conn,
-                ref_id,
-                coordinator_state=result.state,
-                **extra_meta,
-            )
-            # A park releases the claim: the lease stamped at claim (and
-            # renewed by _LeaseKeepalive during the slice) describes work
-            # the worker holds NOW, not this sleep. Left in place it
-            # expires while parked and reads as a dead claimant to the
-            # quest reconciler's reboot-orphan reap — gr507636: live
-            # waiting_time loops were cancelled mid-campaign on exactly
-            # that stale lease (wake_runner's _clear_lease only covers
-            # the re-queue side of the same window).
-            if not jobapi.on_run():
-                jobrow_lease.clear_lease(conn, job_id=ref_id)
-            run_state.park(
-                store,
-                ref_id,
-                status,
-                wake=wake_document,
-                conn=conn,
-            )
-            conn.commit()
-        return
-
+        return _persist_yield(store, ref_id, result, grant=grant)
     _record_failure(
         store,
         ref_id,
         f"dispatch returned {type(result).__name__}, expected Done|Yield",
         gripe_rollback=None,
+        grant=grant,
     )
+    return False
+
+
+def _persist_done(
+    store: Store,
+    ref_id: int,
+    result: Done,
+    *,
+    ctx: DispatchContext | None,
+    grant: Claim | None,
+) -> bool:
+    """Write the summary, merge final scalars and settle a ``Done`` job."""
+    with store.pool.connection() as conn:
+        state = _SUCCEEDED if result.success else _FAILED
+        if not run_state.finish(
+            store,
+            ref_id,
+            state,
+            grant=grant,
+            results=ctx.pending_results if result.success and ctx is not None else (),
+            conn=conn,
+        ):
+            return False
+        _append_chunk(store, ref_id, _JOB_SUMMARY_KIND, result.summary, conn=conn)
+        if result.summary_meta:
+            _set_meta(conn, ref_id, **result.summary_meta)
+        conn.commit()
+    return True
+
+
+def _persist_yield(
+    store: Store, ref_id: int, result: Yield, *, grant: Claim | None
+) -> bool:
+    """Checkpoint a ``Yield`` and park the job at its waiting status."""
+    wake = result.wake_when
+    status = _STATUS_FOR_WAKE_KIND.get(wake.kind)
+    if status is None:
+        _record_failure(
+            store,
+            ref_id,
+            f"Yield with unknown wake kind {wake.kind!r}; "
+            f"known: {sorted(_STATUS_FOR_WAKE_KIND)}",
+            gripe_rollback=None,
+            grant=grant,
+        )
+        return False
+    wake_document, extra_meta = _yield_wake(store, wake)
+    request = run_state.Parking(status, wake_document)
+    with store.pool.connection() as conn:
+        if not run_state.current(conn, ref_id, grant):
+            return False
+        # Cancel and checkpoint take the same row lock. If the
+        # operator won, settle and keep the last valid checkpoint.
+        if _is_cancel_requested(conn, ref_id):
+            return run_state.finish(store, ref_id, _CANCELLED, grant=grant, conn=conn)
+        if not run_state.park(store, ref_id, request, grant=grant, conn=conn):
+            return False
+        _set_meta(
+            conn,
+            ref_id,
+            coordinator_state=result.state,
+            **extra_meta,
+        )
+        # A park releases the claim: the lease stamped at claim (and
+        # renewed by _LeaseKeepalive during the slice) describes work
+        # the worker holds NOW, not this sleep. Left in place it
+        # expires while parked and reads as a dead claimant to the
+        # quest reconciler's reboot-orphan reap — gr507636: live
+        # waiting_time loops were cancelled mid-campaign on exactly
+        # that stale lease (wake_runner's _clear_lease only covers
+        # the re-queue side of the same window).
+        conn.commit()
+    return True
+
+
+def _yield_wake(store: Store, wake: WakeWhen) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build a park's wake document and its legacy extra metadata."""
+    # A parent waiting on an unschedulable child must eventually wake.
+    # Start that deadline when the parent parks.
+    extra_meta: dict[str, Any] = {}
+    wake_document: dict[str, Any] = {"kind": wake.kind, "payload": wake.payload}
+    if wake.kind == "children_done":
+        child_ids = [int(c) for c in (wake.payload.get("child_job_ids") or [])]
+        with store.pool.connection() as budget_conn:
+            deadline_s = _children_wake_deadline_s(budget_conn, child_ids)
+        wake_document["deadline"] = time.time() + deadline_s
+    return wake_document, extra_meta
 
 
 __all__ = ["run_coordinator_pass"]

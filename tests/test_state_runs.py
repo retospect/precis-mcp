@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import Mock
@@ -101,7 +102,7 @@ def test_finish_returns_the_ended_and_refunded_run(
 ) -> None:
     run = _run(connection)
     ended = state_runs.finish(
-        connection, run.id, HOLDER, state, error="detail", summary="result"
+        connection, run.id, run.claim, state, error="detail", summary="result"
     )
     assert ended == _get(connection, run.id)
     assert ended is not None
@@ -140,7 +141,7 @@ def test_finish_stores_only_measured_fields_and_records_memory_samples(
         return measured
 
     measurements[0].side_effect = take
-    ended = state_runs.finish(connection, run.id, HOLDER, "succeeded")
+    ended = state_runs.finish(connection, run.id, run.claim, "succeeded")
     assert ended is not None and ended.footprint == expected
     assert _get(connection, run.id).footprint == expected
     rss = measured["ru_maxrss_mb"]
@@ -162,13 +163,26 @@ def test_another_holder_is_refused_after_dropping_its_local_measurement(
 ) -> None:
     run = _run(connection)
     if action == "finish":
-        assert state_runs.finish(connection, run.id, OTHER, "failed") is None
+        assert (
+            state_runs.finish(
+                connection, run.id, replace(run.claim, holder=OTHER), "failed"
+            )
+            is None
+        )
         measurements[0].assert_called_once_with(run.id)
     elif action == "give_back":
-        assert state_runs.give_back(connection, run.id, OTHER) is False
+        assert (
+            state_runs.give_back(connection, run.id, replace(run.claim, holder=OTHER))
+            is False
+        )
         measurements[1].assert_called_once_with(run.id)
     else:
-        assert state_runs.park(connection, run.id, OTHER, "parked") is False
+        assert (
+            state_runs.park(
+                connection, run.id, replace(run.claim, holder=OTHER), "parked"
+            )
+            is False
+        )
         measurements[1].assert_called_once_with(run.id)
     assert _get(connection, run.id) == run
     assert _free(connection) == HELD
@@ -185,7 +199,7 @@ def test_give_back_folds_before_yielding_and_refunds(
         assert _free(connection) == HELD
 
     measurements[1].side_effect = fold
-    assert state_runs.give_back(connection, run.id, HOLDER, due_at=DUE) is True
+    assert state_runs.give_back(connection, run.id, run.claim, due_at=DUE) is True
     yielded = _get(connection, run.id)
     assert yielded.state == "yielded" and yielded.due_at == DUE
     assert yielded.claimed_by is None and yielded.reserved is None
@@ -205,7 +219,7 @@ def test_park_folds_before_waiting_and_keeps_wake_and_due_time(
 
     measurements[1].side_effect = fold
     assert (
-        state_runs.park(connection, run.id, HOLDER, state, wake=document, due_at=DUE)
+        state_runs.park(connection, run.id, run.claim, state, wake=document, due_at=DUE)
         is True
     )
     parked = _get(connection, run.id)
@@ -222,9 +236,9 @@ def test_invalid_states_raise_from_the_module_without_refunding(
     run = _run(connection)
     with pytest.raises(psycopg.errors.RaiseException), connection.transaction():
         if action == "finish":
-            state_runs.finish(connection, run.id, HOLDER, "queued")
+            state_runs.finish(connection, run.id, run.claim, "queued")
         elif action == "park":
-            state_runs.park(connection, run.id, HOLDER, "succeeded")
+            state_runs.park(connection, run.id, run.claim, "succeeded")
         else:
             state_runs.close(connection, run.id, "running")
     assert _get(connection, run.id) == run
@@ -344,7 +358,7 @@ def test_refund_clears_reservations_without_usable_slots(
     connection: psycopg.Connection[Any], reserved: Any
 ) -> None:
     run = _run(connection, reserved=reserved)
-    ended = state_runs.finish(connection, run.id, HOLDER, "succeeded")
+    ended = state_runs.finish(connection, run.id, run.claim, "succeeded")
     assert ended is not None and ended.reserved is None
     assert _free(connection) == HELD
 
@@ -357,12 +371,13 @@ def test_transition_and_refund_roll_back_together(
     with pytest.raises(RuntimeError, match="rollback"), connection.transaction():
         if action == "finish":
             assert (
-                state_runs.finish(connection, run.id, HOLDER, "succeeded") is not None
+                state_runs.finish(connection, run.id, run.claim, "succeeded")
+                is not None
             )
         elif action == "give_back":
-            assert state_runs.give_back(connection, run.id, HOLDER)
+            assert state_runs.give_back(connection, run.id, run.claim)
         elif action == "park":
-            assert state_runs.park(connection, run.id, HOLDER, "parked")
+            assert state_runs.park(connection, run.id, run.claim, "parked")
         elif action == "close":
             assert state_runs.close(connection, run.id, "failed") is not None
         else:

@@ -11,8 +11,10 @@ before the land, not at it.
 
 Files sealed before the lint existed can't be fixed — a sealed
 migration is never edited (docs/conventions/invariants.md) — so they
-are grandfathered in :data:`_SEALED_VIOLATORS`. A finding in any other
-file fails: fix the DDL, never widen the set.
+are grandfathered in :data:`_SEALED_VIOLATORS`. The 10.x cutover imports
+a separately deployed job ledger and an older schema with a newly
+flagged lock. Verify their exact released bytes and warning locations.
+Any new finding fails.
 
 Failure handling splits three ways (td636400 — a nonzero exit used to
 skip wholesale when no finding parsed, and to pass unread once every
@@ -32,6 +34,8 @@ parsed finding was sealed):
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -135,6 +139,45 @@ def _squawk_failure(
     return None
 
 
+def _released_warnings() -> set[str]:
+    """Accept only the diagnosed locations on the unmodified 10.5.3 files.
+
+    Job SQL moved from precis/jobrun into a top-level package. It now
+    participates in this scan for the first time. Do not ignore a whole
+    path or a whole rule. Keep running Squawk against every one of them.
+    """
+    snapshot = REPO_ROOT / "tests/data/released_sql_checks.json"
+    known: set[str] = set()
+    for path, record in json.loads(snapshot.read_text(encoding="utf-8")).items():
+        sql = (REPO_ROOT / path).read_bytes()
+        assert hashlib.sha256(sql).hexdigest() == record["sha256"], path
+        known.update(f"{path}:{item}" for item in record["warnings"])
+    return known
+
+
+def _unexpected(stdout: str, known: set[str]) -> list[str]:
+    return [
+        line
+        for line in stdout.splitlines()
+        if (match := _VIOLATION_RE.match(line))
+        and match.group(1) not in _SEALED_VIOLATORS
+        and " ".join(line.split()[:3]) not in known
+    ]
+
+
+def test_released_sql_still_rejects_new_findings() -> None:
+    known = _released_warnings()
+    warning = sorted(known)[0]
+    extra = warning.replace("warning:", "error:")
+    other = warning.rsplit(" ", 1)[0] + " new-rule"
+    moved = warning.replace(".sql:", ".sql:1")
+    assert _unexpected("\n".join((warning, extra, other, moved)), known) == [
+        extra,
+        other,
+        moved,
+    ]
+
+
 def test_migrations_pass_squawk() -> None:
     if os.environ.get("PRECIS_SQUAWK", "1") == "0":
         pytest.skip("PRECIS_SQUAWK=0 — the ship's escape hatch, honoured here")
@@ -164,7 +207,7 @@ def test_migrations_pass_squawk() -> None:
     violators = _violator_paths(proc.stdout)
     failure = _squawk_failure(proc, violators)
     assert failure is None, f"squawk errored during the lint pass — {failure}"
-    new = sorted(violators - _SEALED_VIOLATORS)
+    new = _unexpected(proc.stdout, _released_warnings())
     assert not new, (
         "squawk findings in migrations that postdate the lint — fix the "
         "DDL, never this list (CREATE TABLE/ADD COLUMN/CREATE INDEX with "

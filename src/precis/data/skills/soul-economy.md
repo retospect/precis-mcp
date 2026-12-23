@@ -29,9 +29,9 @@ budgets, model selections and compute holds remain in force.
 
 | Goal | Skill |
 |---|---|
-| Find existing evidence | [[precis-paper-help]] |
+| Find existing evidence | LEGACY guide `precis-paper-help` |
 | Inspect bounded computation | [[precis-job-help]] |
-| Record a numerical result and conditions | [[precis-measure-help]] |
+| Record a numerical result and conditions | LEGACY guide `precis-measure-help` |
 
 ## See also
 

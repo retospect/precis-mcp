@@ -71,7 +71,7 @@ If something genuinely did: first check the relevant `precis-*-help`
 skill — does the verb you wanted already exist? If it does, you found
 it; no gripe. If it genuinely does not, file exactly ONE gripe:
 
-    create {"path": "gripe/put", "text": "<the ideal call you wanted, and the calls you actually had to make instead>", "tags": ["friction", "friction-model:<your model>"]}
+    create {"path": "todo/put", "text": "<the ideal call you wanted, and the calls you actually had to make instead>", "tags": ["gripe", "friction", "friction-model:<your model>"]}
 
 If the hourly filing cap refuses the gripe, finish without retrying.
 

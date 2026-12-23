@@ -4,9 +4,7 @@
 :func:`precis.load.availability.evaluate_pools`: fresh quota urgency breaks
 ties among equally qualified, equally admitted offerings, and never beats a
 gate — pins, actual-vendor separation (me8891702), disabled offerings, lane
-caps, per-offering AGY pools and shared-pool windows (me8891694). The lane
-shadow (:func:`_lane_decide.shadow_stamp`) carries the same ledger and
-leaves ``pick_lane`` alone.
+caps, per-offering AGY pools and shared windows (me8891694).
 """
 
 from __future__ import annotations
@@ -18,14 +16,10 @@ from typing import Any
 import pytest
 
 from precis.load.overlay import DisplayOverlay, OfferingOverlay
-from precis.plans import lanes as lanes_mod
-from precis.plans.lanes import ANY_CLASS, Lane
 from precis.utils.llm import accounts, decide
 from precis.utils.llm.accounts import Pool
 from precis.utils.llm.policy import Requirement
 from precis.utils.llm.router import Tier
-from precis.workers.job_types import _lane_decide as ld
-from tests._lane_rows import _account_of
 
 NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
 H5 = 18_000
@@ -68,19 +62,6 @@ def _pool(
     return Pool(**base)
 
 
-def _lane(name: str, vendor: str, models: tuple[str, ...], **kw: Any) -> Lane:
-    return Lane(
-        name=name,
-        adapter=kw.pop("adapter", name),
-        credential_pool="subscription",
-        cap=kw.pop("cap", 2),
-        task_classes=frozenset({ANY_CLASS}),
-        vendor=vendor,
-        models=models,
-        **kw,
-    )
-
-
 def _offering(
     model: str, account: str, pools: tuple[str, ...], *, provider: str = "", **kw: Any
 ) -> decide.Offering:
@@ -113,8 +94,24 @@ def _ledger(
     raw rows it came from."""
     names = sorted({o.account or "" for o in offerings})
     accts = {
-        n: _account_of(
-            _lane(n, (vendors or {}).get(n, n), (), enabled=n not in disabled), 0
+        n: accounts.Account(
+            name=n,
+            vendor=(vendors or {}).get(n, n),
+            plan="subscription",
+            adapter=n,
+            profile=None,
+            api_key_ref=None,
+            concurrency=2,
+            task_classes=("*",),
+            models=(),
+            default_model=None,
+            enabled=n not in disabled,
+            entitlement={},
+            privacy={},
+            promo_expiry=None,
+            pools=(),
+            updated_at=NOW,
+            lane_rank=0,
         )
         for n in names
     }
@@ -443,103 +440,6 @@ def test_use_on_the_shared_window_shows_on_both_offerings() -> None:
         spent["binding_urgency"]
         < before["claude-opus-5-5"]["availability"]["binding_urgency"]
     )
-
-
-# ── 8. the lane shadow stamp ───────────────────────────────────────────
-
-SUB = _lane(
-    "claude-sub", "anthropic", ("claude-sonnet-5-5",), adapter="claude_p", cap=2
-)
-AGY = _lane("agy", "google", ("gemini-4-neon-high", "claude-sonnet-5-5-high"))
-TABLE = (SUB, AGY)
-STAMP_POOLS = (
-    _pool("llm:claude-sub:5h", 100.0, 10.0, seconds=H5),
-    _pool("llm:claude-sub:7d", *SPARING),
-    _pool("llm:agy:3p5h", 100.0, 10.0, seconds=H5),
-    _pool("llm:agy:3pweekly", *QUICK),
-    _pool("llm:agy:gemini5h", 0.0, 50.0, seconds=H5),
-    _pool("llm:agy:geminiweekly", 0.0, 50.0),
-)
-
-
-@pytest.fixture
-def stood(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Shadow mode on, the two-lane table stood with its pools and overlay."""
-    from precis.load import overlay_store
-
-    monkeypatch.setattr(decide, "mode_for", lambda kind: "shadow")
-    rows = [
-        _account_of(SUB, 0, pools=SHARED),
-        _account_of(AGY, 1, pools=AGY_ALL),
-    ]
-    monkeypatch.setattr(accounts, "list_accounts", lambda store: list(rows))
-    monkeypatch.setattr(accounts, "list_pools", lambda store: list(STAMP_POOLS))
-    state: dict[str, Any] = {"overlay": AGY_OVERLAY}
-    monkeypatch.setattr(overlay_store, "read_overlay", lambda store: state["overlay"])
-    return state
-
-
-def _stamp(**kw: Any) -> dict[str, Any] | None:
-    base: dict[str, Any] = dict(
-        task_class="code",
-        table=TABLE,
-        site="submit",
-        picked=("claude-sub", "claude-sonnet-5-5"),
-        counts={},
-        backoffs={},
-        now=NOW,
-    )
-    base.update(kw)
-    return ld.shadow_stamp(object(), **base)
-
-
-def test_stamp_carries_raw_pools_overlay_and_telemetry(stood: dict[str, Any]) -> None:
-    live = lanes_mod.pick_lane(None, "code", lanes=TABLE, counts={}, backoff={})
-    stamp = _stamp()
-    assert stamp is not None
-    assert stamp["chosen"]["key"] == AGY_CLAUDE
-    assert stamp["availability"]["binding_pool"] == "llm:agy:3pweekly"
-    assert stamp["availability"]["advice"] == "use quickly"
-    assert stamp["agree"] is False and stamp["lane_match"] is False
-    assert stamp["executed"] == "legacy"
-    reasons = {r["offering_key"]: r["reason"] for r in stamp["rejected"]}
-    assert reasons[AGY_GEMINI] == "pool exhausted"
-    # The live pick is the table's, untouched by the shadow.
-    assert lanes_mod.pick_lane(None, "code", lanes=TABLE, counts={}, backoff={}) == (
-        live
-    )
-    assert live is not None and live.name == "claude-sub"
-
-
-def test_stamp_honours_pins_vendor_and_caps(stood: dict[str, Any]) -> None:
-    pinned = _stamp(model_pin="claude-sonnet-5-5")
-    assert pinned is not None and pinned["pinned"] is True
-    assert pinned["chosen"]["key"] == "claude-sonnet-5-5@claude_p/claude-sub"
-    excluded = _stamp(exclude_vendor="anthropic", task_class="review")
-    assert excluded is not None
-    assert excluded["chosen"] is None
-    reasons = {r["offering_key"]: r["reason"] for r in excluded["rejected"]}
-    assert reasons[AGY_CLAUDE] == "vendor anthropic excluded by request"
-    full = _stamp(counts={"agy": 2})
-    assert full is not None
-    assert full["chosen"]["key"] == "claude-sonnet-5-5@claude_p/claude-sub"
-    reasons = {r["offering_key"]: r["reason"] for r in full["rejected"]}
-    assert reasons[AGY_CLAUDE] == "pool exhausted"
-
-
-def test_stamp_fails_open_on_a_broken_overlay_or_evaluator(
-    stood: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    stood["overlay"] = DisplayOverlay(1, (), "test", error="overlay missing")
-    stamp = _stamp()
-    assert stamp is not None  # account-wide pools: AGY bleeds, claude-sub runs
-    assert stamp["chosen"]["key"] == "claude-sonnet-5-5@claude_p/claude-sub"
-    from precis.load import availability
-
-    monkeypatch.setattr(availability, "evaluate_pools", lambda *a, **k: 1 / 0)
-    assert _stamp() is not None
-    monkeypatch.setattr(decide, "decide", lambda *a, **k: 1 / 0)
-    assert _stamp() is None
 
 
 def test_missing_required_pool_suppresses_positive_urgency_rank_boost() -> None:

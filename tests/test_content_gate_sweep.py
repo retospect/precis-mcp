@@ -443,10 +443,16 @@ def test_no_listing_door_shows_a_record_the_credential_refuses(
             title=f"Listed {name}",
             text=f"{_WORD} {name}",
             tags=[_LISTED, *open_tags],
+            data={"level": "human"} if cls.type == "seal" else None,
         )
         for name in ("shown", "refused")
     ]
     shown, refused = rows
+    if cls.type == "seal":
+        from precis.docstore.core import pin_seal
+
+        for row in rows:
+            pin_seal(content, row, content.put("memory", text="Target"))
     pool = SimpleNamespace(connection=lambda: nullcontext(content_db))
     door = cls(cast(ConnectionSource, pool), actor=ACTOR)
 

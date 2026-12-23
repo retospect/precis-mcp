@@ -31,9 +31,9 @@ an acronym from another session.
 
 | Goal | Skill |
 |---|---|
-| Author a structured document | [[precis-draft-help]] |
-| Produce a reader-facing deliverable | [[precis-draft-export-help]] |
-| Cite what supports the wording | [[precis-cite-paper-help]] |
+| Author a structured document | LEGACY guide `precis-draft-help` |
+| Produce a reader-facing deliverable | LEGACY guide `precis-draft-export-help` |
+| Cite what supports the wording | LEGACY guide `precis-cite-paper-help` |
 
 ## See also
 

@@ -300,8 +300,15 @@ def included_job_types() -> tuple[str, ...] | None:
     work keeps polling. Unset, blank, and commas-only values return None,
     leaving claims unrestricted by this setting.
     """
+    from precis.workers.services import selected
+
     raw = os.environ.get("PRECIS_INCLUDE_JOB_TYPES", "")
-    return tuple(sorted({t.strip() for t in raw.split(",") if t.strip()})) or None
+    allowed = {t.strip() for t in raw.split(",") if t.strip()}
+    assignment = selected()
+    if assignment is not None:
+        jobs = assignment.jobs
+        return tuple(sorted(jobs & allowed if allowed else jobs))
+    return tuple(sorted(allowed)) or None
 
 
 __all__ = [

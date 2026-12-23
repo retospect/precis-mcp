@@ -39,10 +39,7 @@ from precis.content import gate, registry
 from precis.content.document import DocumentHandler
 from precis.content.handler import ContentHandler, probe_record_type
 from precis.content.kinds.alert import AlertHandler
-from precis.content.kinds.concept import ConceptHandler
-from precis.content.kinds.gripe import GripeHandler
 from precis.content.kinds.memory import MemoryHandler
-from precis.content.kinds.message import MessageHandler
 from precis.content.kinds.todo import TodoHandler
 from precis.dispatch import Hub
 from precis.handlers.job import _JOB_DOOR, _JobDoor
@@ -50,6 +47,8 @@ from precis.runtime import PrecisRuntime
 from precis.store import Store
 from precis.store.revision_context import revision_context
 from precis.testing.content import ACTOR, register_type, registry_rows
+from tests._issue_fixture import IssueFixture
+from tests._issue_fixture import issue_registry as issue_registry
 
 GATE_SOURCE = Path(__file__).resolve().parents[1] / "src/precis/content/gate.py"
 JOB_SOURCE = Path(__file__).resolve().parents[1] / "src/precis/handlers/job.py"
@@ -174,14 +173,10 @@ def test_every_registered_door_satisfies_protocol() -> None:
     # such as comment_type, read_only_put, and tag_rules).
     assert _accepts_door_kind(AlertHandler) is AlertHandler
     assert _accepts_door(AlertHandler(pool, actor="test"))
-    assert _accepts_door_kind(ConceptHandler) is ConceptHandler
-    assert _accepts_door(ConceptHandler(pool, actor="test"))
-    assert _accepts_door_kind(GripeHandler) is GripeHandler
-    assert _accepts_door(GripeHandler(pool, actor="test"))
+    assert _accepts_door_kind(IssueFixture) is IssueFixture
+    assert _accepts_door(IssueFixture(pool, actor="test"))
     assert _accepts_door_kind(MemoryHandler) is MemoryHandler
     assert _accepts_door(MemoryHandler(pool, actor="test"))
-    assert _accepts_door_kind(MessageHandler) is MessageHandler
-    assert _accepts_door(MessageHandler(pool, actor="test"))
     assert _accepts_door_kind(TodoHandler) is TodoHandler
     assert _accepts_door(TodoHandler(pool, actor="test"))
 
@@ -478,7 +473,7 @@ def test_probe_record_type_without_door_judges_comments_by_root(
 
     # Owner-private root: owner's comment is named, another user's is absent.
     with monkeypatch.context() as scoped:
-        scoped.setattr(GripeHandler, "owner_private", True)
+        scoped.setattr(IssueFixture, "owner_private", True)
         assert (
             probe_record_type(
                 pool, admitted_comment.id, actor=ACTOR, viewer="user:caller"

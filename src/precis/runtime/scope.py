@@ -292,8 +292,6 @@ DOMAINS: dict[str, Domain] = {
                 "profile",
                 "machine",
                 "llm",
-                "calc",
-                "time",
                 "math",
                 "random",
                 "handle",

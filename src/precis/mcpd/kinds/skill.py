@@ -105,13 +105,6 @@ class Skill(Plugin):
         family: str | None = None,
         configured_only: bool | None = None,
         queries: list[str] | str | None = None,
-        folder: str | int | None = None,
-        canon: bool | None = None,
-        angle: float | None = None,
-        like: str | None = None,
-        n: int | None = None,
-        key: str | None = None,
-        bucket: Literal["hour", "day", "week", "month"] | None = None,
     ) -> str:
         """Rank skills by a goal, or fuse several phrasings of that goal.
 
@@ -138,13 +131,6 @@ class Skill(Plugin):
             queries: Additional phrasings of the same goal; each is searched and
                 their section hits are rank-fused, e.g. ["restore a database",
                 "test whether backups work"].
-            folder: Only refs in this folder or below it, by folder id or name, e.g. 12.
-            canon: Widen the terms to their taxon name and aliases, and rank that taxon's instances higher.
-            angle: Spray diverse hits at this cosine from like or q, e.g. 0.5.
-            like: Seed the spray from this ref or chunk, e.g. "me12".
-            n: With angle or like, how many spray hits, e.g. 8.
-            key: With view "meta", the one meta key whose values to list, e.g. "params".
-            bucket: With view "flow", the time bucket; "day" is the default.
 
         Returns:
             Ranked skill and section hits with slugs and next-read calls, or the

@@ -146,11 +146,11 @@ def test_readoption_of_an_unreclaimed_nonrunning_or_gone_run_writes_nothing(
         run = _reclaim(job_connection, run)
     assert run.claimed_by is not None
     if state == "yielded":
-        assert jobrun.yield_run(job_connection, run.id, run.claimed_by)
+        assert jobrun.yield_run(job_connection, run.id, run.claim)
     elif state == "failed":
-        assert jobrun.finish(job_connection, run.id, run.claimed_by, "failed")
+        assert jobrun.finish(job_connection, run.id, run.claim, "failed")
     elif state == "parked":
-        assert jobrun.wait(job_connection, run.id, run.claimed_by, "parked")
+        assert jobrun.wait(job_connection, run.id, run.claim, "parked")
     elif state == "cancel_requested":
         assert jobrun.cancel(job_connection, run.id) == "cancel_requested"
     number = -1 if state == "gone" else run.id

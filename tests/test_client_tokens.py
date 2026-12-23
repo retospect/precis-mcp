@@ -455,71 +455,40 @@ def test_capability_bearer_gates_calls_over_http(
     assert dispatched.call_count == 2
 
 
-def test_kind_gate_rejudges_the_kind_a_handle_resolves_to() -> None:
-    """A ``write:paper`` token must not edit a datasheet through a converted
-    ``pa<id>`` handle: the runtime re-runs the gate once handle routing has
-    rewritten ``kind=``, before any handler runs."""
-    from precis.runtime.dispatch import _KIND_GATE, DispatchMixin
+@pytest.mark.parametrize(
+    ("verb", "source", "target"),
+    [("edit", "memory", "todo"), ("get", "todo", "memory")],
+)
+def test_kind_gate_rejudges_the_kind_a_handle_resolves_to(
+    monkeypatch: pytest.MonkeyPatch, verb: str, source: str, target: str
+) -> None:
+    """Judge the resolved kind before any lookup can reach its handler."""
+    from precis.config import PrecisConfig
+    from precis.dispatch import Hub
+    from precis.runtime import PrecisRuntime
+    from precis.runtime.dispatch import _KIND_GATE
     from precis.tools.core import _capability_refusal
 
-    cap = CapabilityIdentity(3, 1, "papers", ("write:paper",))
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory,todo")
+    rt = PrecisRuntime(config=PrecisConfig(), hub=Hub())
+    cap = CapabilityIdentity(3, 1, source, (f"write:{source}",))
+    resolve = Mock(side_effect=AssertionError("handler reached past the gate"))
+    monkeypatch.setattr(rt, "_resolve_handler", resolve)
+    seen = []
 
-    def gate_for(stamp: CapabilityIdentity):
-        def run(verb: str, args: dict) -> None:
-            denied = _capability_refusal(stamp, verb, args)
-            if denied is not None:
-                raise denied
-
-        return run
-
-    class _Rt:
-        def _maybe_split_prefixed_id(self, args, *, verb=None):
-            args["kind"] = "datasheet"  # the converted handle's new kind
-
-        def _dispatch_resolved_kind(self, verb, args):
-            raise AssertionError("handler reached past the gate")
-
-    token = _KIND_GATE.set(gate_for(cap))
-    try:
-        with pytest.raises(Denied):
-            DispatchMixin._dispatch_inner_core(
-                cast(Any, _Rt()),
-                "edit",
-                {"kind": "paper", "id": "pa12"},
-            )
-    finally:
-        _KIND_GATE.reset(token)
-
-
-def test_kind_gate_rejudges_the_kind_a_retired_memory_redirects_to() -> None:
-    """A ``read:memory`` token must not follow a retired memory's successor
-    into ``md``: the gate re-runs after the tombstone redirect."""
-    from precis.runtime.dispatch import _KIND_GATE, DispatchMixin
-    from precis.tools.core import _capability_refusal
-
-    cap = CapabilityIdentity(3, 1, "mem", ("read:memory",))
-
-    def run(verb: str, args: dict) -> None:
-        denied = _capability_refusal(cap, verb, args)
+    def guard(action: str, payload: dict[str, Any]) -> None:
+        seen.append((action, payload.get("kind")))
+        denied = _capability_refusal(cap, action, payload)
         if denied is not None:
             raise denied
 
-    class _Rt:
-        def _maybe_split_prefixed_id(self, args, *, verb=None):
-            pass
-
-        def _redirect_retired_memory(self, args):
-            args["kind"], args["id"] = "md", "docs/x.md"
-
-        def _dispatch_resolved_kind(self, verb, args):
-            raise AssertionError("handler reached past the gate")
-
-    token = _KIND_GATE.set(run)
+    token = _KIND_GATE.set(guard)
     try:
+        ident = "td12" if target == "todo" else "me12"
         with pytest.raises(Denied):
-            DispatchMixin._dispatch_inner_core(
-                cast(Any, _Rt()), "get", {"kind": "memory", "id": "12"}
-            )
+            rt._dispatch_inner(verb, {"id": ident})
+        assert seen == [(verb, target)]
+        resolve.assert_not_called()
     finally:
         _KIND_GATE.reset(token)
 
@@ -543,12 +512,12 @@ def test_recall_live_feed_token_requires_the_exact_vaulted_credential(
     assert users.recall_live_feed_token("alice", store=store) is None
 
 
-@pytest.mark.parametrize("successor", ["md", "python", "memory"])
+@pytest.mark.parametrize("successor", ["todo", "seal", "memory"])
 @pytest.mark.parametrize("fails", [False, True])
 def test_resource_guard_binds_resolved_kind_gate(
     monkeypatch: pytest.MonkeyPatch, successor: str, fails: bool
 ) -> None:
-    """Resource dispatch cannot escape read:memory through a successor."""
+    """Resource dispatch carries the read scope through the resolved kind."""
     import asyncio
     from types import SimpleNamespace
 
@@ -561,7 +530,7 @@ def test_resource_guard_binds_resolved_kind_gate(
     from precis.mcp_identity import SCOPE_CAPABILITY
     from precis.mcp_modalities import _read_resource
     from precis.response import Response
-    from precis.runtime.dispatch import _KIND_GATE, DispatchMixin
+    from precis.runtime.dispatch import _KIND_GATE
 
     cap = CapabilityIdentity(3, 1, "mem", ("read:memory",))
     ctx = SimpleNamespace(
@@ -573,28 +542,36 @@ def test_resource_guard_binds_resolved_kind_gate(
     monkeypatch.setattr(mcp, "get_context", lambda: ctx)
     reached: list[str] = []
 
-    class Runtime:
-        hub = SimpleNamespace(handler_for=lambda kind: None)
+    from precis.config import PrecisConfig
+    from precis.content.kinds.memory import MemoryHandler
+    from precis.dispatch import Hub
+    from precis.runtime import PrecisRuntime
+    from precis.testing.content import ACTOR
 
-        def dispatch(self, verb: str, args: dict[str, Any], *, fold: bool) -> str:
-            return DispatchMixin._dispatch_inner_core(cast(Any, self), verb, args).body
+    memory = MemoryHandler(Mock(), actor=ACTOR)
+    hub = Hub()
+    memory._register_with(hub)
+    rt = PrecisRuntime(config=PrecisConfig(), hub=hub)
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory,seal,todo")
 
-        def _maybe_split_prefixed_id(self, args: dict[str, Any], *, verb: str) -> None:
-            pass
+    def get(**kwargs: Any) -> Response:
+        reached.append("memory")
+        if fails:
+            raise RuntimeError("handler failed")
+        return Response(body="allowed")
 
-        def _redirect_retired_memory(self, args: dict[str, Any]) -> None:
-            args["kind"], args["id"] = successor, "successor"
+    monkeypatch.setattr(memory, "get", get)
 
-        def _dispatch_resolved_kind(self, verb: str, args: dict[str, Any]) -> Response:
-            reached.append(args["kind"])
-            if fails:
-                raise RuntimeError("handler failed")
-            return Response(body="allowed")
+    def dispatch(verb: str, args: dict[str, Any], *, fold: bool) -> str:
+        # Simulate final type resolution inside the transport's worker thread.
+        return rt._dispatch_content(verb, args, kind=successor).body
+
+    monkeypatch.setattr(rt, "dispatch", dispatch)
 
     async def handler(request: Any) -> Any:
         # SDK synchronous resource callbacks may run in a worker thread.
         body = await anyio.to_thread.run_sync(
-            _read_resource, cast(Any, Runtime()), str(request.params.uri)
+            _read_resource, rt, str(request.params.uri)
         )
         return body
 

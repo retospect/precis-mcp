@@ -53,6 +53,20 @@ _UNWIRED_SLUGS = (
 )
 
 
+@pytest.fixture
+def file_guides(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests._skill_corpus import _md
+
+    files = {
+        f"precis-{kind}-help": _md(
+            front=f"kinds: [{kind}]", body=f"edit a {kind} document"
+        )
+        for kind in ("markdown", "plaintext", "tex", "python", "memory")
+    }
+    _install_corpus(monkeypatch, files)
+
+
+@pytest.mark.usefixtures("file_guides")
 def test_search_marks_unwired_skills_inline(skill: SkillHandler) -> None:
     """Unwired skills stay in the rows, each suffixed
     ``[not configured: ...]`` (gr51206); no row for an unwired slug
@@ -68,6 +82,7 @@ def test_search_marks_unwired_skills_inline(skill: SkillHandler) -> None:
     assert "Also matched in unwired skills" not in body
 
 
+@pytest.mark.usefixtures("file_guides")
 def test_search_configured_only_drops_unwired(skill: SkillHandler) -> None:
     skill.hub = _NoFileKindsHub()
     body = skill.search(q="edit", configured_only=True).body
@@ -98,7 +113,10 @@ def test_requires_gate_env_and_module(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _unmet_requirements(fm) == ["module=no_such_mod_xyz"]
 
 
-def test_gap_label_carries_loadability_reason() -> None:
+def test_gap_label_carries_loadability_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests._skill_corpus import _md
+
+    _install_corpus(monkeypatch, {"precis-patent-power": _md(front="kinds: [patent]")})
     from precis.handlers.skill import _availability_gap_parts
 
     class _L:
@@ -129,6 +147,45 @@ def test_search_omits_escalation_line_when_all_matches_wired(
     assert "[not configured" not in out.body
 
 
+@pytest.mark.parametrize(
+    ("declaration", "unavailable"),
+    [
+        ("kinds: [widget]", True),
+        ("kinds: [memory]", False),
+        ("kinds: []", False),
+        ("flavor: reference", False),
+    ],
+)
+def test_missing_plugin_kind_in_a_booted_catalogue(
+    monkeypatch: pytest.MonkeyPatch, declaration: str, unavailable: bool
+) -> None:
+    from precis.handlers.skill import _availability_gap
+    from tests._skill_corpus import _md
+
+    slug = "precis-widget-help"
+    _install_corpus(monkeypatch, {slug: _md(front=declaration)})
+    hub = _NoFileKindsHub()
+    # The boot gate ran for other kinds. Memory is loaded without a verdict.
+    hub.loadabilities = {"calc": _Loadability(True)}
+    gap = _availability_gap(slug, hub=hub)
+    if unavailable:
+        assert gap and "kind='widget'" in gap
+    else:
+        assert gap is None
+    # A CLI-only hub with no boot inventory cannot determine plugin state.
+    assert _availability_gap(slug, hub=Hub()) is None
+
+
+def test_skill_search_wrapper_rejects_unimplemented_operations() -> None:
+    import inspect
+
+    from precis.mcpd.kinds.skill import Skill
+
+    args = set(inspect.signature(Skill.search).parameters)
+    assert {"tags", "family", "q"} <= args
+    assert not args & {"folder", "canon", "angle", "like", "n", "key", "bucket"}
+
+
 def test_availability_gate_prefers_kinds_frontmatter_over_applies_to(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -146,8 +203,6 @@ def test_availability_gate_prefers_kinds_frontmatter_over_applies_to(
             ),
         },
     )
-    # ``nonexistent-kind`` must be *known* to the gate (registered, even
-    # if disabled) for it to fire at all — see ``_kind_is_known``.
     hub = _NoFileKindsHub()
     hub.loadabilities = dict(hub.loadabilities)
     hub.loadabilities["nonexistent-kind"] = _Loadability(False)

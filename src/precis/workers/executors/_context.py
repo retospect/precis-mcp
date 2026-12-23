@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from mcp_dispatch_pg import Content
+    from psycopg import Connection
 
     from precis.store.store import Store
 
@@ -152,6 +153,28 @@ class DispatchContext:
     #: with the terminal transition. Failed and yielded dispatches discard them.
     pending_results: list[dict[str, Any]] = field(default_factory=list, repr=False)
 
+    def _require_current(self, conn: Connection) -> None:
+        """Check the dispatch grant inside the transaction that will write."""
+        from precis.workers import claim_holds, run_state
+
+        if not run_state.current(conn, self.ref_id, claim_holds.captured(self.meta)):
+            self.meta["_lease_lost"] = True
+            raise RuntimeError("dispatch lost its claim")
+
+    def _parent_record(self, conn: Connection) -> int:
+        """A coordinator retry may have a run id distinct from its parent record."""
+        from precis import jobapi
+
+        self._require_current(conn)
+        run = jobapi.get(conn, self.ref_id)
+        if run is None or run.record is None or run.state != "running":
+            raise RuntimeError("dispatch has no active parent record")
+        return run.record
+
+    def _check_parent(self, conn: Connection, parent: int) -> None:
+        if self._parent_record(conn) != parent:
+            raise RuntimeError("dispatch parent changed before child submission")
+
     def spawn_child(
         self,
         job_type: str,
@@ -165,7 +188,7 @@ class DispatchContext:
 
         The coordinator fan-out primitive (good-search design §Gaps 1):
         a campaign slice spawns triage / verify children under itself
-        (``parent_id = self.ref_id``, riding the intent-vs-compute job lanes job-parent
+        (under its record, riding the intent-vs-compute job lanes job-parent
         extension — the parent must therefore be a *coordinator* job or
         ``JobHandler.put`` rejects) and later observes their terminal
         status on resume. Routed through :meth:`JobHandler.put` so
@@ -190,12 +213,14 @@ class DispatchContext:
         merged = dict(params)
         if model is not None:
             merged["model"] = model
-        handler = JobHandler(hub=Hub(store=self.store))
+        with self.store.pool.connection() as conn:
+            parent = self._parent_record(conn)
+        handler = JobHandler(hub=Hub(store=self.store), check_parent=self._check_parent)
         resp = handler.put(
             job_type=job_type,
             executor=executor,
             params=merged,
-            parent_id=self.ref_id,
+            parent_id=parent,
             idem_key=idem_key,
         )
         if resp.ref_id is None:  # pragma: no cover — put always reports the id
@@ -211,6 +236,7 @@ class DispatchContext:
         from precis.workers.executors._common import cas_meta
 
         with self.store.pool.connection() as conn:
+            self._require_current(conn)
             return cas_meta(conn, self.ref_id, key, expected, new)
 
     def meta_now(self) -> dict[str, Any] | None:

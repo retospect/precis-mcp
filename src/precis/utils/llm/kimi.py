@@ -539,14 +539,20 @@ def fetch_usage(
 
     import httpx
 
-    from precis.utils.http import polite_safe_get, polite_user_agent
+    from precis.utils.http import (
+        VendorError,
+        http_client,
+        polite_safe_get,
+        polite_user_agent,
+    )
+    from precis.utils.safe_fetch import SsrfBlocked
 
     headers = {
         "Authorization": f"Bearer {api_key.strip()}",
         "User-Agent": polite_user_agent(),
         "Accept": "application/json",
     }
-    with httpx.Client(timeout=timeout) as client:
+    with http_client(timeout=timeout) as client:
         for b in bases:
             try:
                 resp = polite_safe_get(
@@ -555,6 +561,18 @@ def fetch_usage(
                     headers=headers,
                     timeout=timeout,
                 )
+            except SsrfBlocked:
+                log.warning(
+                    "kimi.fetch_usage: outbound safety policy refused the endpoint"
+                )
+                return None
+            except VendorError as exc:
+                log.warning(
+                    "kimi.fetch_usage: provider unavailable (status=%s)", exc.status
+                )
+                if exc.status in (401, 403, 404):
+                    continue
+                return None
             except (httpx.HTTPError, OSError, ValueError):
                 log.debug("kimi.fetch_usage: request failed for %s", b, exc_info=True)
                 continue

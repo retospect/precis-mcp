@@ -1,11 +1,11 @@
 """Read record and parent pauses for a claim pass in its borrowed transaction.
 
-A run snapshot shares one batch read between record and parent gates. Its
-context ends with the claim call, so later passes see tag changes, and parallel
+A run snapshot shares one batch read between record and parent gates.
+After acquiring run locks a nested snapshot reads fresh tags. Parallel
 claimers never share connection-bound records. Raced-in ids read a new batch.
 """
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -26,7 +26,7 @@ _snapshot: ContextVar[tuple[Any, dict[int, set[str]], set[int]] | None] = Contex
 
 
 def _run_tags(
-    connection: Any, runs: Sequence[Run]
+    connection: Any, runs: Sequence[Run], *, fresh: bool = False
 ) -> tuple[dict[int, set[str]], set[int]]:
     from mcp_dispatch_pg.read import tags_of
 
@@ -35,7 +35,7 @@ def _run_tags(
     ids = sorted(
         {id for run in runs for id in (run.record, run.parent) if id is not None}
     )
-    cached = _snapshot.get()
+    cached = None if fresh else _snapshot.get()
     if cached is not None and cached[0] is connection and set(ids) <= cached[1].keys():
         return cached[1], cached[2]
     tags: dict[int, set[str]] = {id: set() for id in ids}
@@ -68,9 +68,11 @@ def _run_tags(
 
 
 @contextmanager
-def run_snapshot(connection: Any, runs: Sequence[Run]) -> Iterator[None]:
-    """Share core pause decisions for a claim call's record and parent ids."""
-    tags, terminal = _run_tags(connection, runs)
+def run_snapshot(
+    connection: Any, runs: Sequence[Run], *, fresh: bool = False
+) -> Iterator[None]:
+    """Share a batch of current core tags between the two pause predicates."""
+    tags, terminal = _run_tags(connection, runs, fresh=fresh)
     token = _snapshot.set((connection, tags, terminal))
     try:
         yield
@@ -101,6 +103,15 @@ def paused_records(connection: Any, runs: Sequence[Run]) -> set[int]:
     return {run.id for run in runs if run.record in paused}
 
 
+def _serves(run: Run, tag: str) -> bool:
+    """Only an intact declaration can exempt a run from its parent's wait."""
+    return (
+        tag.startswith("waiting-for:")
+        and isinstance(run.data, Mapping)
+        and tag == run.data.get(SERVES_PARENT_WAIT_KEY)
+    )
+
+
 def paused_parents(connection: Any, runs: Sequence[Run]) -> set[int]:
     """Return run ids gated by a parent's pause, except the wait each run serves.
 
@@ -114,13 +125,7 @@ def paused_parents(connection: Any, runs: Sequence[Run]) -> set[int]:
             for run in runs
             if run.parent is not None
             and run.parent not in terminal
-            and any(
-                not (
-                    tag.startswith("waiting-for:")
-                    and tag == (run.data or {}).get(SERVES_PARENT_WAIT_KEY)
-                )
-                for tag in core_tags.get(run.parent, ())
-            )
+            and any(not _serves(run, tag) for tag in core_tags.get(run.parent, ()))
         }
     ids = sorted({run.parent for run in runs if run.parent is not None})
     if not ids:
@@ -139,11 +144,5 @@ def paused_parents(connection: Any, runs: Sequence[Run]) -> set[int]:
         run.id
         for run in runs
         if run.parent is not None
-        and any(
-            not (
-                tag.startswith("waiting-for:")
-                and tag == (run.data or {}).get(SERVES_PARENT_WAIT_KEY)
-            )
-            for tag in tags.get(run.parent, ())
-        )
+        and any(not _serves(run, tag) for tag in tags.get(run.parent, ()))
     }

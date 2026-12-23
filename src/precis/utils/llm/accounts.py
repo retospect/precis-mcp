@@ -55,6 +55,8 @@ from precis import settings
 from precis.utils.llm import lane_out
 
 if TYPE_CHECKING:
+    from psycopg import Connection
+
     from precis.store import Store
 
 #: Pool keys this account/pool ledger reads: ``llm:<account>:<window>``,
@@ -382,6 +384,24 @@ def record_pool_report(
     return False
 
 
+def _usable_amount(key: str, amount: float | Decimal) -> bool:
+    """Whether ``key`` is a pool key and ``amount`` positive and finite.
+
+    Warns on either refusal with the pool-usage messages.
+    """
+    if not key.startswith(POOL_PREFIX):
+        log.warning("pool usage: unknown pool key %s", key)
+        return False
+    try:
+        numeric = float(amount)
+    except (OverflowError, TypeError, ValueError):
+        numeric = math.nan
+    if not math.isfinite(numeric) or numeric <= 0:
+        log.warning("pool usage: bad amount %r for %s", amount, key)
+        return False
+    return True
+
+
 def add_pool_usage(
     store: Store,
     key: str,
@@ -403,18 +423,30 @@ def add_pool_usage(
     Never inserts a row, never sets a limit: an unknown key warns and
     returns ``False``. The read-modify-write runs under ``FOR UPDATE``
     in one transaction, so concurrent feeders serialise on the row.
+    :func:`add_pool_usage_in` meters inside a locked run transaction.
     """
-    if not key.startswith(POOL_PREFIX):
-        log.warning("pool usage: unknown pool key %s", key)
-        return False
-    try:
-        numeric = float(amount)
-    except (TypeError, ValueError):
-        numeric = math.nan
-    if not math.isfinite(numeric) or numeric <= 0:
-        log.warning("pool usage: bad amount %r for %s", amount, key)
+    if not _usable_amount(key, amount):
         return False
     with store.pool.connection() as conn:
+        return add_pool_usage_in(conn, key, amount, source=source, now=now)
+
+
+def add_pool_usage_in(
+    conn: Connection,
+    key: str,
+    amount: float | Decimal,
+    *,
+    source: str = "estimate",
+    now: datetime,
+) -> bool:
+    """:func:`add_pool_usage` on the caller's open connection.
+
+    ``conn.transaction()`` is a savepoint when the caller already holds
+    a transaction, so a locked run commits its meter and mark together.
+    """
+    if not _usable_amount(key, amount):
+        return False
+    with conn.transaction():
         row = conn.execute(
             "SELECT reset_rule, resets_at FROM external_rate_limits "
             "WHERE provider = %s FOR UPDATE",
@@ -845,6 +877,7 @@ __all__ = [
     "ResetRule",
     "RollingReset",
     "add_pool_usage",
+    "add_pool_usage_in",
     "consume_cap",
     "format_reset_rule",
     "get_account",

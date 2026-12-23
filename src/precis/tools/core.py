@@ -35,7 +35,6 @@ from precis.content import gate as content_gate
 from precis.handlers._interpret import PREFIX as _INTERPRETED_PREFIX
 from precis.mcpd.verbcall import render_verb
 from precis.private_kinds import private_kind_of
-from precis.runtime.handle_deref import TEXT_PAYLOAD_MAX_BYTES
 from precis.store.types import _CATEGORIZER_AXES, _KIND_ALLOWED_AXES
 from precis.user_context import current_principal, user_actor_scope
 
@@ -491,7 +490,14 @@ def _dispatch_as_user(
             # The runtime routes by this same classification: a private kind
             # named anywhere in the call owns it, whatever kind= says.
             on_core = content_gate.route(payload)[1] is not None
-            if on_core:
+            # A mixed batch has no one kind until the runtime splits it.
+            # Do not send wrapper defaults (notably q=None) to each member.
+            mixed_get = (
+                verb == "get"
+                and content_address_resolved
+                and isinstance(payload.get("id"), list)
+            )
+            if on_core or mixed_get:
                 payload = {
                     key: value
                     for key, value in payload.items()
@@ -517,7 +523,7 @@ def _dispatch_as_user(
             try:
                 body, is_error = runtime.dispatch_with_status(
                     verb,
-                    filtered if on_core else payload,
+                    filtered if on_core or mixed_get else payload,
                     fold=_ctx_session(ctx) is not None
                     and private_kind_of(payload) is None,
                     **(
@@ -1063,13 +1069,11 @@ _SEARCH_PAGE_SIZE_MAX: int = 100
 # ``PaperHandler.search`` uses that gap to pick a mode-aware default;
 # every other handler keeps its declared default.
 
-# Resolved text references and literal text share one 2 MiB cap. The
-# boundary check lives at the tool surface so the runtime + handlers see
-# only validated input.
-_TEXT_PAYLOAD_MAX_BYTES: int = TEXT_PAYLOAD_MAX_BYTES
+# Enforce the wire limit before sending literal text to the worker.
+_TEXT_PAYLOAD_MAX_BYTES = 2 * 1024 * 1024
 
 
-def _check_text_payload_size(verb: str, text: str | None) -> str | None:
+def _check_text_payload_size(verb: str, text: str | None) -> _ToolReturn:
     """Reject oversize ``text=`` at the verb boundary.
 
     Returns an MCP-shaped validation-error envelope when ``text``
@@ -1102,12 +1106,7 @@ def _check_text_payload_size(verb: str, text: str | None) -> str | None:
 def _coerce_text_body(
     text: str | dict[str, Any] | list[Any] | None,
 ) -> str | dict[str, Any] | list[Any] | None:
-    """Preserve a handle envelope; JSON-serialize other coerced containers.
-
-    Ordinary dict/list text retains the existing bridge workaround. A dict
-    containing ``$ref`` reaches dispatch intact for validation, receipt
-    enforcement, and expansion into the handler's plain string argument.
-    """
+    """Restore bridge-coerced JSON. Keep archived envelopes intact for refusal."""
     if isinstance(text, dict) and "$ref" in text:
         return text
     if isinstance(text, (dict, list)):
@@ -1779,7 +1778,9 @@ def search(
 
     Full docs: get {"path": "skill/get", "id": "precis-search-help"}.
     """
-    if core_kind_for(kind) is not None or getattr(
+    # The first call can precede lazy runtime creation. Use the same
+    # configuration as routing, including wildcard and multi-kind search.
+    if core_kinds() or getattr(
         getattr(_runtime, "hub", None), "copied_database", False
     ):
         # All public search parameters default to None. Forward only supplied
@@ -2663,9 +2664,7 @@ def put(
     tags in the same call; todo also takes `id=[...]` there — one answer
     comment lands on every ask in the list (gr735227). Gripe comments can
     also update links.
-    `text={'$ref': '<handle>'}` reuses the body after a recent exact `get`.
-
-    Finding `mode='directed_mint'` previews a claim against an evidence chunk.
+    Pass literal text. Handle substitution is unavailable.
 
     Full reference: get {"path": "skill/get", "id": "precis-put-help"}.
     """
@@ -3139,7 +3138,7 @@ def edit(
 
     Anchors: `before=`, `after=`, `match=`, `nth=`. `base_sha=` guards
     against stale edits. `dry_run=True` previews; `reason=` records why.
-    `text={'$ref': '<handle>'}` uses the body from a recent exact `get`.
+    Pass literal text. Handle substitution is unavailable.
 
     Full reference: get {"path": "skill/get", "id": "precis-edit-help"}.
     """

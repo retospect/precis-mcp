@@ -1,14 +1,4 @@
-"""gr524633: a copied first-party package in ``site-packages`` must never
-shadow the vendored ``src/`` copy this venv edits.
-
-``seed-worktree-venv`` clones a sibling ``.venv`` wholesale, so one stale
-``site-packages/hexfold`` in the source venv lands in every fresh tree —
-and site-packages sits ahead of the editable ``.pth``'s ``src`` entry on
-``sys.path``, so ``import hexfold`` silently ran an old wheel that
-predates ``hexfold.wrap``. The seed now strips src-shadowing copies;
-this test is the belt: it checks the venv the suite actually runs in,
-so a shadow that arrives any other way fails loudly too.
-"""
+"""Check first-party imports and the independent dispatch distribution."""
 
 from __future__ import annotations
 
@@ -18,7 +8,7 @@ import json
 import tomllib
 from pathlib import Path
 
-import hexfold
+import mcp_dispatch
 import pytest
 
 _REPO = Path(__file__).resolve().parent.parent
@@ -76,24 +66,23 @@ def _assert_no_shadow(name: str, origin: Path | None) -> None:
     )
 
 
-def test_hexfold_resolves_from_installed_distribution() -> None:
-    """``hexfold`` comes from its installed distribution, outside ``src/``."""
-    distribution = importlib.metadata.distribution("hexfold")
-    assert hexfold.__file__ is not None
-    origin = Path(hexfold.__file__).resolve()
-    located = Path(str(distribution.locate_file("hexfold/__init__.py")))
+def test_mcp_dispatch_resolves_from_installed_distribution() -> None:
+    """``mcp_dispatch`` comes from its installed distribution, outside ``src/``."""
+    distribution = importlib.metadata.distribution("mcp-dispatch")
+    assert mcp_dispatch.__file__ is not None
+    origin = Path(mcp_dispatch.__file__).resolve()
+    located = Path(str(distribution.locate_file("mcp_dispatch/__init__.py")))
     assert origin == located.resolve()
     assert not _under(origin, _SRC)
 
 
-def test_hexfold_is_not_first_party_source() -> None:
-    """The first-party shadow guard no longer owns ``hexfold``."""
-    assert not (_SRC / "hexfold").exists()
+def test_mcp_dispatch_is_not_first_party_source() -> None:
+    """The first-party shadow guard no longer owns ``mcp_dispatch``."""
+    assert not (_SRC / "mcp_dispatch").exists()
 
 
 def test_no_first_party_package_is_shadowed() -> None:
-    """Every top-level ``src/`` package resolves under ``src/`` — hexfold
-    was the observed copy, but a seeded venv can carry any of them."""
+    """Every first-party package in an editable install resolves under src/."""
     if not _editable_install():
         pytest.skip("non-editable install: site-packages is the home")
     names = sorted(p.name for p in _SRC.iterdir() if (p / "__init__.py").is_file())

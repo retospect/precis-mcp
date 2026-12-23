@@ -60,9 +60,9 @@ class _Recorder:
 
 def test_forward_leaves_out_unset_arguments_and_the_frame() -> None:
     call = _Recorder()
-    values = {"self": object(), "call": call, "id": "ma_alpha", "view": None}
-    assert forward(call, "get", "machine", values) == "answer"
-    assert call.seen == [("get", "machine", {"id": "ma_alpha"})]
+    values = {"self": object(), "call": call, "id": "jo101", "view": None}
+    assert forward(call, "get", "job", values) == "answer"
+    assert call.seen == [("get", "job", {"id": "jo101"})]
 
 
 def test_forward_hands_a_renamed_argument_over_under_the_handlers_key() -> None:
@@ -98,56 +98,47 @@ def test_forward_sends_no_args_dict_when_no_target_needs_one() -> None:
 
 
 def test_dry_call_checks_the_keys_of_an_explicit_args_dict() -> None:
-    DryCall().verb("get", "machine", args={"rel": "related-to"})
+    DryCall().verb("get", "job", args={"view": "result"})
     with pytest.raises(AssertionError, match="takes no argument"):
-        DryCall().verb("get", "machine", args={"nonsense": 1})
+        DryCall().verb("get", "job", args={"nonsense": 1})
 
 
 def test_forward_keeps_falsy_values_that_are_set() -> None:
     call = _Recorder()
-    forward(call, "search", "machine", {"call": call, "q": "", "page_size": 0})
+    forward(call, "search", "job", {"call": call, "q": "", "page_size": 0})
     assert call.seen[0][2] == {"q": "", "page_size": 0}
 
 
-def test_machine_actions_reach_the_host_with_the_handlers_keys() -> None:
+def test_job_actions_reach_the_host_with_the_handlers_keys() -> None:
     dry = DryCall()
     check.integrity(
-        {"machine": KINDS["machine"]},
+        {"job": KINDS["job"]},
         tools=PRECIS_TOOLS,
         call=lambda: dry,
         builtin_skills=False,
         doc_limit=MAX_DOC,
     )
     assert {(c.verb, c.kind) for c in dry.calls} >= {
-        ("get", "machine"),
-        ("search", "machine"),
-        ("put", "machine"),
-        ("tag", "machine"),
-        ("link", "machine"),
+        ("get", "job"),
+        ("search", "job"),
+        ("put", "job"),
+        ("tag", "job"),
+        ("link", "job"),
     }
 
 
 def test_dry_call_refuses_a_key_the_handler_would_refuse() -> None:
     with pytest.raises(AssertionError, match="takes no argument"):
-        DryCall().verb("get", "machine", id="ma_alpha", nonsense=1)
+        DryCall().verb("get", "job", id="jo101", nonsense=1)
 
 
 def test_dry_call_routes_flat_keys_like_the_host() -> None:
-    cls = inventory.handler_kinds()["machine"]
-    # every key of machine's put is a parameter the handler declares and the
-    # core put carries: all go top-level
-    top, args = route(cls, "put", {"id": "gamma", "platform": "Linux", "role": "w"})
-    assert set(top) == {"id", "platform", "role"} and not args
-    top_get, _ = route(cls, "get", {"id": "ma_alpha", "extent": "fisheye"})
-    assert top_get == {"id": "ma_alpha", "extent": "fisheye"}
-
-
-@pytest.mark.needs_kind("pcb")  # no other handler reads `meta` from args
-def test_dry_call_refuses_a_flat_key_that_collides_with_a_core_parameter() -> None:
-    # pcb put reads `meta` from args, but a flat `meta` is the core put's own
-    # parameter and would go top-level
-    with pytest.raises(AssertionError, match=r"args\.<key>"):
-        DryCall().verb("put", "pcb", id="board", meta={"note": "a"})
-    dry = DryCall()
-    dry.verb("put", "pcb", id="board", args={"meta": {"note": "a"}})
-    assert dry.calls[0].args == {"meta": {"note": "a"}}
+    cls = inventory.handler_kinds()["job"]
+    # The same public fields survive a flat call and the dry-run check.
+    top, args = route(
+        cls, "put", {"text": "work", "parent_id": 321, "job_type": "report"}
+    )
+    assert set(top) | set(args) == {"text", "parent_id", "job_type"}
+    assert "text" in top and not top.keys() & args.keys()
+    top_get, rest = route(cls, "get", {"id": "jo101", "view": "result"})
+    assert top_get == {"id": "jo101", "view": "result"} and not rest

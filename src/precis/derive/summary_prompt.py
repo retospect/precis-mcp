@@ -649,16 +649,6 @@ def _reject_reason(
 GIST_REPAIR_ATTEMPTS = 2
 
 
-#: The length-overrun rejection :func:`_reject_reason` returns
-#: (``f"brief grossly over budget ({n} words)"``). It means the rung
-#: cannot compress to the gist budget — a capability miss, not a
-#: wording slip — so re-prompting the same model re-bills the same
-#: failure. With a bigger rung wired the first such verdict skips the
-#: repair turns and escalates straight away (output contract), and
-#: :class:`_RungHealth` counts it toward the per-model cooldown.
-_BRIEF_OVERRUN_PREFIX = "brief grossly over budget"
-
-
 class GistRejectedError(ValueError):
     """Every repair attempt still failed the output contract.
 

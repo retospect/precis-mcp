@@ -1709,7 +1709,7 @@ def test_claude_p_tier_timeout_table_is_total() -> None:
 
 def test_dispatch_local(monkeypatch: pytest.MonkeyPatch) -> None:
     # Patch the lazily-imported LlmClient so no server is hit.
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     seen: dict[str, object] = {}
 
@@ -1737,7 +1737,7 @@ def test_dispatch_local(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_dispatch_local_uses_explicit_messages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     seen: dict[str, object] = {}
 
@@ -1762,7 +1762,7 @@ def test_dispatch_local_threads_max_tokens(
 ) -> None:
     """A caller-pinned ``max_tokens`` overrides the LlmConfig default so a
     migrated direct-``LlmClient`` pass (paper_glossary=2000) keeps its budget."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     seen: dict[str, object] = {}
 
@@ -1812,7 +1812,7 @@ def test_dispatch_local_threads_tier_gen_default_temperature(
 ) -> None:
     """SMALL resolves to temperature 0.0 — the LlmConfig default this
     replaces was hardcoded, now it's tier-driven."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     seen: dict[str, object] = {}
 
@@ -1833,7 +1833,7 @@ def test_dispatch_local_explicit_temperature_overrides_tier_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An explicit LlmRequest.temperature wins over the tier default."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     seen: dict[str, object] = {}
 
@@ -1927,7 +1927,7 @@ def test_dispatch_local_routes_to_served_endpoint(
     """A reserved local slot that declares a direct ``endpoint`` (llama-swap)
     overrides the local route's URL + model — the Phase-2 litellm-retire flip.
     """
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
     from precis.utils.llm import local_serving as ls
 
     # A reserved slot carrying a direct endpoint + server-side model name.
@@ -1973,7 +1973,7 @@ def test_dispatch_local_slot_without_endpoint_uses_llama_swap(
     port: int,
 ) -> None:
     """A capacity-only slot lets the default alias reach llama-swap."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
     from precis.utils.llm import local_serving as ls
 
     monkeypatch.setattr(
@@ -2017,7 +2017,7 @@ def test_dispatch_acquires_slot_under_chain_rung_model_not_tier_alias(
     over to cloud, so SMALL never served local despite a resident 9B. Before the
     fix ``acquire`` saw ``"summarizer"`` and this slot lookup missed; now it sees
     the rung's served id and the call lands local."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
     from precis.utils.llm import local_serving as ls
 
     # SMALL chain: local 9B first (its served id ≠ the tier default "summarizer"),
@@ -2659,7 +2659,7 @@ def test_dispatch_client_routes_through_dispatch(
     """DispatchClient.complete folds a local completion through route,
     threading model + max_tokens, and returns a result carrying text +
     total_tokens (the summarize/classify/glossary passes' contract)."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
     from precis.utils.llm.router import DispatchClient
 
     seen: dict[str, object] = {}
@@ -2696,7 +2696,7 @@ def test_dispatch_client_threads_thinking_and_temperature(
 ) -> None:
     """DispatchClient's thinking/temperature fields reach the LlmRequest
     route resolves, same as max_tokens (gen-param passthrough)."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
     from precis.utils.llm.router import DispatchClient
 
     seen: dict[str, object] = {}
@@ -2795,7 +2795,7 @@ def test_dispatch_client_cloud_tier_raises_dispatch_error(
 def test_dispatch_client_raises_on_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """A route error (transport failure / breaker pause) surfaces as a raise,
     so the pass marks the item failed + retries — the raw-client contract."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
     from precis.utils.llm.router import DispatchClient
 
     class BoomClient:
@@ -2881,7 +2881,7 @@ def test_dispatch_log_call_false_skips_route_log(
 ) -> None:
     """log_call=False (the mechanical batch passes) skips the route-log so a
     corpus-scale backfill doesn't add a row per chunk."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
     from precis import route_log
 
     class FakeClient:
@@ -2909,7 +2909,7 @@ def test_dispatch_stamps_the_logged_request_hash_on_the_result(
     """``LlmResult.request_hash`` is what ``record_call`` actually logged — and
     ``None`` when logging is off (``log_call=False``), no store is bound, or the
     write returned nothing."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
     from precis import route_log
 
     class FakeClient:
@@ -3067,7 +3067,7 @@ def test_error_result_argv_too_long_is_flagged_not_paused() -> None:
 def test_failed_local_endpoint_skips_models_until_recovery(
     monkeypatch: pytest.MonkeyPatch, failure: OSError
 ) -> None:
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     clock = Mock(return_value=100.0)
     monkeypatch.setattr(router.time, "monotonic", clock)
@@ -3306,7 +3306,7 @@ def test_openai_tools_partial_timeout_keeps_endpoint_up(
 def test_dispatch_local_timeout_is_paused(monkeypatch: pytest.MonkeyPatch) -> None:
     """A request timeout on the LOCAL transport is unavailability —
     skip-and-retry, not a hard failure that can park the todo."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     class FakeClient:
         def __init__(self, config: object) -> None:
@@ -3333,7 +3333,7 @@ def test_dispatch_local_4xx_is_error_not_paused(
 ) -> None:
     """A 4xx (non-429) is a genuine semantic failure — it will fail identically
     on retry, so it must NOT be flagged paused."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     class FakeClient:
         def __init__(self, config: object) -> None:
@@ -3424,7 +3424,7 @@ def test_provider_registry_is_total() -> None:
 def test_dispatch_openai_compat(monkeypatch: pytest.MonkeyPatch) -> None:
     """A hosted model and a Claude model use different wires in one process."""
     import precis.secrets as secrets
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     seen: dict[str, object] = {}
 
@@ -3472,7 +3472,7 @@ def _openai_compat_with_body(
 ) -> router.LlmResult:
     """Run _dispatch_openai_compat over a fake HTTP 200 carrying ``body``."""
     import precis.secrets as secrets
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     class FakeTransport:
         def post_json(self, *a: Any, **kw: Any) -> dict[str, Any]:
@@ -3500,7 +3500,7 @@ def test_openai_compat_limiter_refusal_is_a_paused_rate_result(
     in-process retry budget: the limiter already waited 30 s, re-entering
     the same queue at once is pointless."""
     import precis.secrets as secrets
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
     from precis.utils.rate_limit import RateLimited
 
     class RefusingTransport:
@@ -3541,7 +3541,7 @@ def _dispatch_compat_at(
     """Run _dispatch_openai_compat over a fake HTTP 200 at ``base_url`` —
     ``_openai_compat_with_body`` with the host as a parameter."""
     import precis.secrets as secrets
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     global _REAL_LLM_CLIENT
     if _REAL_LLM_CLIENT is None:
@@ -3753,7 +3753,7 @@ def test_dispatch_openai_compat_thinking_off_disables_reasoning(
     documented ``reasoning.enabled: false`` switch, plus temperature 0.0 —
     the confirmed half of the capability tiers + placement chains no-thinking directive."""
     import precis.secrets as secrets
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     seen: dict[str, object] = {}
 
@@ -3788,7 +3788,7 @@ def test_dispatch_openai_compat_thinking_on_omits_reasoning_disable(
     no ``temperature`` (the provider's own default — the field is omitted,
     not pinned to 0)."""
     import precis.secrets as secrets
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     seen: dict[str, object] = {}
 
@@ -3820,7 +3820,7 @@ def test_dispatch_openai_compat_explicit_thinking_false_overrides_big_tier_defau
     """An explicit LlmRequest.thinking=False wins over BIG's thinking-on
     tier default, reaching the wire as the same reasoning-disabled block."""
     import precis.secrets as secrets
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     seen: dict[str, object] = {}
 
@@ -3903,7 +3903,7 @@ def test_dispatch_openai_compat_valid_base_url_still_dispatches(
     """The validation is a pure guard — a well-formed base url reaches the
     client unchanged (no regression on the working path)."""
     import precis.secrets as secrets
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     seen: dict[str, object] = {}
 
@@ -4026,7 +4026,7 @@ def test_dispatch_local_small_preserves_alias_with_url_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An explicitly configured proxy receives the original alias."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     seen: dict[str, object] = {}
 
@@ -4053,7 +4053,7 @@ def test_dispatch_local_small_stays_local_with_hosted_endpoint_configured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A hosted endpoint can coexist with the local summarizer alias."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     seen: dict[str, object] = {}
 
@@ -4076,7 +4076,7 @@ def test_dispatch_local_small_stays_local_with_hosted_endpoint_configured(
 def test_default_summarizer_endpoint_cools_down_after_refusal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
     from precis.utils.llm import local_serving
 
     monkeypatch.delenv("PRECIS_SUMMARIZE_LLM_URL", raising=False)
@@ -4530,7 +4530,7 @@ def test_dispatch_failover_all_rungs_timeout_is_paused(
     (see ``test_failover_ladder_small_has_no_claude_rung``), so its one
     OSS rung timing out exhausts the ladder — the result must still come back
     ``paused=True``, not a plain error that can park the caller's todo."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     class FakeClient:
         def __init__(self, config: object) -> None:
@@ -4560,7 +4560,7 @@ def test_dispatch_failover_all_rungs_4xx_stays_error_not_paused(
 ) -> None:
     """Same single-rung ladder, but a 4xx (non-429) semantic failure — it will
     fail identically on retry, so it must stay a plain error, not paused."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     class FakeClient:
         def __init__(self, config: object) -> None:
@@ -5753,7 +5753,7 @@ def test_dispatch_openai_compat_threads_the_pin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The booked endpoint on the request lands as extra_body on the wire.
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
     from precis.utils.llm.router import _dispatch_openai_compat
 
     captured: dict[str, object] = {}
@@ -5785,7 +5785,7 @@ def _compat_capture_client(
     monkeypatch: pytest.MonkeyPatch, captured: dict[str, object]
 ) -> None:
     """Wire a fake LlmClient that records the extra_body it was called with."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     class _FakeClient:
         def __init__(self, cfg: object) -> None:
@@ -5857,7 +5857,7 @@ def _local_capture_client(
     monkeypatch: pytest.MonkeyPatch, seen: dict[str, object]
 ) -> None:
     """Fake LlmClient recording the LlmConfig.timeout it was constructed with."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     class _FakeClient:
         def __init__(self, config: object) -> None:
@@ -5992,7 +5992,7 @@ def test_dispatch_openai_compat_uses_openrouter_key_for_openrouter_host(
     """End-to-end: pointing PRECIS_LLM_BASE_URL at OpenRouter alone (no other
     env change) resolves OPENROUTER_API_KEY, not PRECIS_LLM_API_KEY."""
     import precis.secrets as secrets
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
     from precis.utils.llm.router import _dispatch_openai_compat
 
     seen: dict[str, object] = {}
@@ -8243,7 +8243,7 @@ def test_local_rung_reasoning_effort_reaches_extra_body(
 ) -> None:
     """A rung's reasoning_effort is sent as extra_body; a rung without one
     calls complete(messages) exactly as before (no extra_body kwarg)."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     calls: list[dict[str, object]] = []
 
@@ -8892,7 +8892,7 @@ def test_route_advances_to_usable_rung_when_claude_missing(
         def complete(self, messages: list[dict[str, str]]) -> Any:
             return SimpleNamespace(text="local answered", total_tokens=3)
 
-    monkeypatch.setattr("precis.workers.llm_summarize.LlmClient", _FakeClient)
+    monkeypatch.setattr("precis.utils.llm.local_client.LlmClient", _FakeClient)
 
     out = route(LlmRequest(tier=Tier.BIG, prompt="x", tools_needed=False))
 
@@ -9738,7 +9738,7 @@ def _profile_fakes(
     LlmClient construction records (url, api_key, model); ``complete``
     raises OSError on the 'alpha' endpoint so a chain falls through."""
     import precis.secrets as secrets
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     class FakeClient:
         def __init__(self, config: object, **kw: object) -> None:
@@ -9830,7 +9830,7 @@ def test_chain_rung_without_profile_is_unchanged(
     """Acceptance pin: a rung naming no profile behaves exactly as today —
     env base url + the host-keyed vault key — and ``Rung.profile`` is None."""
     import precis.secrets as secrets
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     monkeypatch.setenv("PRECIS_LLM_BASE_URL", "https://openrouter.ai/api/v1")
     rungs, bad = router.parse_chain_rungs(
@@ -10016,7 +10016,7 @@ def test_profile_key_never_reaches_logs_or_errors(
         },
     )
     import precis.secrets as secrets
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     seen: dict[str, object] = {}
 
@@ -10156,7 +10156,7 @@ def _profile_wire_fakes(
     lands in ``seen``; the returned list accumulates each ``get_secret``
     name resolved — a refusal test asserts both stay empty."""
     import precis.secrets as secrets
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     resolved: list[str] = []
 
@@ -11302,21 +11302,29 @@ def test_claude_p_quota_refusal_notice_provenance(
     failure.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("window", "pool"),
+    [
+        ("weekly", "llm:claude-sub:7d"),
+        ("Fable", "llm:claude-sub:fable"),
+        ("session", "llm:claude-sub:5h"),
+    ],
+)
 def test_route_claude_p_quota_refusal_parks_pool(
     monkeypatch: pytest.MonkeyPatch,
+    window: str,
+    pool: str,
 ) -> None:
     """End-to-end per the gripe: a route() ``claude_p`` quota failure
     stamps ``parked_until`` = the parsed reset on the pool it names."""
     reset = datetime.now(UTC) + timedelta(hours=2)
     refusal = _claude_p_refusal(
-        "account quota exhausted: You've hit your weekly limit · resets 11:00am (UTC)",
+        f"account quota exhausted: You've hit your {window} limit · resets 11:00am (UTC)",
         retry_at=reset,
     )
     out, probes = _route_pool(monkeypatch, [Rung(Transport.CLAUDE_P)], [refusal])
     assert out.reason_class == "quota"
-    assert [call.args[1] for call in probes.failure.call_args_list] == [
-        "llm:claude-sub:7d"
-    ]
+    assert [call.args[1] for call in probes.failure.call_args_list] == [pool]
     assert probes.failure.call_args_list[0].kwargs["retry_at"] == reset
 
 

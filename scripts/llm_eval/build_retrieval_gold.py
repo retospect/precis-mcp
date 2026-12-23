@@ -187,6 +187,7 @@ def build_records(
     inject a stub, ``main`` wires ``endpoint_caller``.
     """
     from precis.mesh_eval.retrieval import GoldRecord, extract_chunk_handles
+
     from precis.utils.eye_render import render_eye
 
     stamp = at or datetime.now(UTC).isoformat()

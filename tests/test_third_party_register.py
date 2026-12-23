@@ -190,7 +190,17 @@ def test_register_landed_paths_exist() -> None:
 
 def test_register_rows_are_well_formed() -> None:
     rows = _register_rows()
-    assert rows, f"no table rows parsed from {_REGISTER.relative_to(_REPO_ROOT)}"
+    if not rows:
+        # All previously registered assets are on LEGACY. A missing register,
+        # a malformed row or a broken parser must still fail the check.
+        body = read_text(_REGISTER)
+        assert "The active register is empty." in body
+        assert [line for line in body.splitlines() if line.startswith("|")] == [
+            "| Piece | Source | Licence | Landed | Date | Notice |",
+            "|---|---|---|---|---|---|",
+        ]
+        legacy = _register_rows(_REGISTER.with_name("third-party-legacy.md"))
+        assert legacy and legacy[0].piece == "feynman recipe skill"
     bad = [
         row.piece or "(empty piece)"
         for row in rows

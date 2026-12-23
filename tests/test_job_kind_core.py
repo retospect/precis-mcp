@@ -28,7 +28,6 @@ from precis.content.kinds.memory import MemoryHandler
 from precis.dispatch import Hub
 from precis.errors import BadInput, Denied, NotFound, Unsupported
 from precis.handlers import job as job_handler
-from precis.handlers._numeric_ref import NumericRefHandler
 from precis.kind_gate import format_unavailable
 from precis.runtime import PrecisRuntime
 from precis.store import Store
@@ -151,6 +150,7 @@ def test_submit_read_find_list_and_cancel_on_core(
     assert "tags: project:example" in card and "Saffron harvest" in card
     assert f"parent {parent}" in card
     assert card == _call(runtime, "get", kind="job", id=f"jo{number}")
+    assert card == _call(runtime, "get", id=f"jo{number}")
 
     found = _call(runtime, "search", kind="job", q="saffron")
     assert f"jo{number} · STATUS:queued · {WORK}" in found
@@ -274,11 +274,19 @@ def test_a_worker_built_handler_sees_the_copied_layout(
             validate=check,
         ),
     )
+    from precis import liveness
+    from precis.workers import claim_holds
+
+    monkeypatch.setattr(
+        liveness, "worker_identity", lambda: (HOLDER.boot, HOLDER.process, HOLDER.host)
+    )
+    taken = jobrun.take(job_store_connection, number, HOLDER, timedelta(minutes=5))
+    assert taken is not None
     context = DispatchContext(
         store=store,
         ref_id=number,
         title="Coordinator",
-        meta={},
+        meta=claim_holds.metadata(taken),
         set_status=Mock(),
         append_chunk=Mock(),
         set_meta=Mock(),
@@ -289,6 +297,58 @@ def test_a_worker_built_handler_sees_the_copied_layout(
         context.spawn_child("core-kind-child", {})
     check.assert_not_called()
     assert not any(OLD.search(s) for s in recording.statements)
+
+
+def test_short_prompt_uses_job_writer_and_full_result_view(
+    copied, job_store_connection
+):
+    runtime, _, parent = copied
+    conn = job_store_connection
+    fields = dict(kind="job", job_type="llm_task", parent_id=parent)
+    assert "unknown params" in _refused(
+        runtime, "put", **fields, params={"prompt": "sum", "url": "elsewhere"}
+    )
+    assert "omit requires" in _refused(
+        runtime, "put", **fields, params={"prompt": "sum"}, requires={"other": 1}
+    )
+    _call(runtime, "put", **fields, params={"prompt": "sum", "target_node": "maple"})
+    [run] = jobrun.runs(conn, jobrun.Where(job_type=["llm_task"]))
+    assert run.target_host == "maple"
+    assert jobrun.take(conn, run.id, HOLDER, timedelta(minutes=5))
+    jobrun.result(
+        conn,
+        run.id,
+        HOLDER,
+        "job_result",
+        ACTOR,
+        title="Answer",
+        text="abc " * 200 + "end-marker",
+    )
+    assert jobrun.finish(conn, run.id, HOLDER, "succeeded")
+    assert "end-marker" not in _call(runtime, "get", kind="job", id=run.id)
+    assert "end-marker" in _call(runtime, "get", kind="job", id=run.id, view="result")
+
+
+def test_session_submit_checks_offers_and_restricts_job_types(copied, monkeypatch):
+    from precis.workers import fleet
+
+    runtime, _, parent = copied
+    fields = dict(kind="job", parent_id=parent)
+    monkeypatch.setenv("PRECIS_JOB_LLM_ONLY", "1")
+    assert "only short LLM" in _refused(runtime, "put", **fields, job_type=WORK)
+    fields["job_type"] = "llm_task"
+    for prompt in [" ", "x" * 8193]:
+        assert "nonempty" in _refused(
+            runtime, "put", **fields, params={"prompt": prompt}
+        )
+    worker = fleet.Worker("maple", 30, "v1", ("llm_task",), "tiny", 1, 0, False)
+    monkeypatch.setattr(fleet, "snapshot", lambda conn: (worker,))
+    report = _call(runtime, "get", kind="job", id="/workers")
+    assert "maple" in report and "Busy" in report
+    assert "No eligible" in _refused(
+        runtime, "put", **fields, params={"prompt": "sum", "target_node": "oak"}
+    )
+    assert "queued" in _call(runtime, "put", **fields, params={"prompt": "sum"})
 
 
 def test_the_card_shows_result_bodies_data_and_the_newest_outputs(
@@ -423,26 +483,45 @@ def _door(runtime: PrecisRuntime) -> job_handler.JobHandler:
     return door
 
 
-SCOPED = "scoped plan passes are not on the new layout yet"
+def test_native_job_door_accepts_job_ids_and_refuses_record_mutations(
+    copied: tuple[PrecisRuntime, RecordingConnection, int],
+) -> None:
+    runtime, recording, _ = copied
+    door = _door(runtime)
+    assert [door._copied_id(value) for value in (17, "17", "job:17", "jo17")] == [
+        17
+    ] * 4
+    for bad in (None, False, "td17", "jc17", "broken", [17]):
+        with pytest.raises(BadInput):
+            door._copied_id(bad)
+    selectors: list[int | list[int | str]] = [17, [17]]
+    for selector in selectors:
+        with pytest.raises(Unsupported, match="job link"):
+            door.link(id=selector, target="td1")
+        with pytest.raises(BadInput, match="does not accept"):
+            door.link(id=selector, target="td1", reason="never stored")
+    with pytest.raises(Unsupported, match="job delete"):
+        door.delete(id=17, dry_run=True)
+    assert not any(OLD.search(s) for s in recording.statements)
 
 
-def test_a_plan_dispatch_without_roots_queues_on_core(
+UNAVAILABLE_PLAN = "unknown job_type 'plan_dispatch'"
+
+
+def test_archived_plan_pass_cannot_submit_on_core(
     copied: tuple[PrecisRuntime, RecordingConnection, int],
     job_store_connection: psycopg.Connection[Any],
 ) -> None:
-    """The ordinary full pass submits through the copied door: plan_dispatch
-    carries no store-backed submit check for it to refuse (gr8889465)."""
-    from precis.workers.job_types import plan_dispatch as tick
-
+    """A missing provider cannot schedule work by the old service name."""
     runtime, recording, parent = copied
-    created = _call(runtime, "put", kind="job", job_type=tick.NAME, parent_id=parent)
-    match = re.search(r"created job id=(\d+) \(STATUS:queued", created)
-    assert match, created
-    runs = jobapi.runs(job_store_connection, jobapi.Where(job_type=tick.NAME), limit=5)
-    assert [run.id for run in runs] == [int(match.group(1))]
-    assert not any(OLD.search(s) for s in recording.statements), [
-        s for s in recording.statements if OLD.search(s)
-    ]
+    body = _refused(
+        runtime, "put", kind="job", job_type="plan_dispatch", parent_id=parent
+    )
+    assert UNAVAILABLE_PLAN in body
+    assert not jobapi.runs(
+        job_store_connection, jobapi.Where(job_type="plan_dispatch"), limit=5
+    )
+    assert not any(OLD.search(s) for s in recording.statements)
 
 
 @pytest.mark.parametrize("roots", [[], [4]], ids=repr)
@@ -451,23 +530,20 @@ def test_a_plan_dispatch_with_roots_is_refused_on_core(
     job_store_connection: psycopg.Connection[Any],
     roots: list[int],
 ) -> None:
-    """The copied door refuses a roots param with the scoped sentence, not
-    the generic old-store refusal, and queues nothing (gr8889465)."""
-    from precis.workers.job_types import plan_dispatch as tick
-
+    """A roots parameter cannot reactivate an archived type."""
     runtime, recording, parent = copied
     body = _refused(
         runtime,
         "put",
         kind="job",
-        job_type=tick.NAME,
+        job_type="plan_dispatch",
         parent_id=parent,
         params={"roots": roots},
     )
-    assert SCOPED in body, body
+    assert UNAVAILABLE_PLAN in body, body
     assert "old store" not in body, body
     assert not jobapi.runs(
-        job_store_connection, jobapi.Where(job_type=tick.NAME), limit=5
+        job_store_connection, jobapi.Where(job_type="plan_dispatch"), limit=5
     )
     assert not any(OLD.search(s) for s in recording.statements), [
         s for s in recording.statements if OLD.search(s)
@@ -480,14 +556,8 @@ def test_a_plan_dispatch_naming_a_tree_writes_nothing_on_core(
     job_store_connection: psycopg.Connection[Any],
     marked: bool,
 ) -> None:
-    """Codex's S3a case through the copied job door: a child sits under an
-    UNMARKED tracking tree and a plan_dispatch job names that tree in roots
-    (the loader would take the tracking parent as a plan root and, factory
-    armed, resolve the child to run_slice). Refused with the scoped sentence,
-    nothing minted, no status written. The control names a real plan root
-    and is refused the same way: any roots key refuses (gr8889465)."""
+    """Both a tracking tree and a named plan root remain untouched."""
     from precis.todocore.plan import ROOT_TAG
-    from precis.workers.job_types import plan_dispatch as tick
 
     runtime, recording, _ = copied
     conn = job_store_connection
@@ -503,12 +573,12 @@ def test_a_plan_dispatch_naming_a_tree_writes_nothing_on_core(
         runtime,
         "put",
         kind="job",
-        job_type=tick.NAME,
+        job_type="plan_dispatch",
         parent_id=tree.id,
         params={"roots": [tree.id]},
     )
-    assert SCOPED in body, body
-    assert not jobapi.runs(conn, jobapi.Where(job_type=tick.NAME), limit=5)
+    assert UNAVAILABLE_PLAN in body, body
+    assert not jobapi.runs(conn, jobapi.Where(job_type="plan_dispatch"), limit=5)
     assert not jobapi.runs(conn, jobapi.Where(job_type="run_slice"), limit=5)
     writes = re.compile(r"^\s*(?:INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
     assert not [s for s in recording.statements if writes.search(s)]
@@ -1270,20 +1340,11 @@ def test_a_child_grant_reads_no_todo_status_from_a_slice_rejection(
     job_store_connection: psycopg.Connection[Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """run_slice._todo_rejection names the todo and its terminal status in
-    the failure reason. A grant on the child alone reads that it failed,
-    never the todo's id or disposition."""
-    from precis.workers.job_types import run_slice
-
+    """A stored failure reason can mention the parent and its terminal status."""
     runtime, _, parent = copied
     conn = job_store_connection
     child = _submit(runtime, parent)
-    monkeypatch.setattr(run_slice, "_todo_ref", lambda store, todo_id: object())
-    monkeypatch.setattr(
-        run_slice, "_terminal_status", lambda store, todo_id: "won't-do"
-    )
-    reason = run_slice._todo_rejection(object(), parent)
-    assert reason is not None and str(parent) in reason and "won't-do" in reason
+    reason = f"run_slice: todo {parent} is closed (STATUS:won't-do)"
     assert jobrun.close(conn, child, "failed", error=reason)
     _slice_grant(runtime, monkeypatch, f"jo{child}")
     card = _scoped_read(runtime, child)
@@ -1313,7 +1374,7 @@ def test_an_id_max_continuation_reads_no_more_than_the_scan_budget(
     assert limits and max(x or 0 for x in limits) <= 2, limits
 
 
-def test_a_legacy_kind_skipped_for_a_missing_root_keeps_the_layout_reason(
+def test_an_archived_kind_is_absent_even_without_a_configured_root(
     store: Store,
     content_db: psycopg.Connection[Any],
     monkeypatch: pytest.MonkeyPatch,
@@ -1323,7 +1384,8 @@ def test_a_legacy_kind_skipped_for_a_missing_root_keeps_the_layout_reason(
     prepare_boot(monkeypatch, store, content_db, enabled="memory")
     copied_ledger(content_db)
     hub = boot_hub(store)
-    assert hub.loadabilities["markdown"].reason == "not on the new layout yet"
+    assert "markdown" not in hub.loadabilities
+    assert hub.handler_for("markdown") is None
 
 
 def test_a_hand_built_hub_reads_the_copy_ledger(
@@ -1346,14 +1408,12 @@ def test_without_the_run_switch_the_kind_is_unavailable_and_never_built(
     prepare_boot(monkeypatch, store, content_db, enabled="memory")
     copied_ledger(content_db)
     base = Mock(side_effect=AssertionError("job handler constructed"))
-    real = NumericRefHandler.__init__
-
-    def guarded(self: NumericRefHandler, *, hub: Any) -> None:
-        if self.kind == "job":
-            base()
-        real(self, hub=hub)
-
-    monkeypatch.setattr(NumericRefHandler, "__init__", guarded)
+    monkeypatch.setattr(
+        job_handler.JobHandler,
+        "store",
+        property(None, lambda self, value: base()),
+        raising=False,
+    )
     hub = boot_hub(store)
     assert hub.handler_for("job") is None
     verdict = hub.loadabilities["job"]

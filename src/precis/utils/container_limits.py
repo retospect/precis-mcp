@@ -49,7 +49,9 @@ from __future__ import annotations
 import logging
 import math
 import os
+import sys
 from collections.abc import Callable, Mapping
+from types import ModuleType
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -122,7 +124,8 @@ def job_estimate_mb(meta: Mapping[str, Any] | None) -> float | None:
     """The bumped footprint estimate stamped by the memory-kill requeue
     policy (gr595538), or ``None`` when the job carries none.
 
-    Reads ``meta.footprint_req`` — MiB, a number — the requeue writes after
+    Reads the memory field of a structured request, or the numeric MiB
+    estimate that an older requeue writes after
     a ``KILLED_FOR_MEMORY`` kill. Spawn paths pass it as ``mem_mb`` so
     the retry can use the larger cap within the operator ceiling.
     Missing or non-numeric values read as ``None``.
@@ -130,6 +133,10 @@ def job_estimate_mb(meta: Mapping[str, Any] | None) -> float | None:
     if not meta:
         return None
     raw = meta.get("footprint_req")
+    if isinstance(raw, Mapping):
+        raw = raw.get("mem_mb")
+        if type(raw) is not int or raw > 2**31 - 1:
+            return None
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         return None
     return float(raw) if raw > 0 and math.isfinite(raw) else None
@@ -239,10 +246,25 @@ def container_limit_flags(
     return flags
 
 
+def _lower_rlimit(resource: ModuleType, what: int, cap: int, strict: bool) -> bool:
+    """Lower one rlimit to ``cap`` after fork. Strict mode also lowers the hard
+    limit under any tighter inherited soft limit and returns False when the
+    kernel reports a different pair. Lets ``ValueError`` and ``OSError`` rise."""
+    inherited, hard = resource.getrlimit(what)
+    soft = cap if hard == resource.RLIM_INFINITY else min(cap, hard)
+    if strict:
+        if inherited != resource.RLIM_INFINITY:
+            soft = min(soft, inherited)
+        hard = soft
+    resource.setrlimit(what, (soft, hard))
+    return not strict or resource.getrlimit(what) == (soft, hard)
+
+
 def mem_limit_preexec(
     mem_mb: float | None = None,
     *,
     address_space: bool = False,
+    strict: bool = False,
 ) -> Callable[[], bool] | None:
     """A ``preexec_fn`` capping a bare subprocess's memory (gr595537).
 
@@ -254,7 +276,12 @@ def mem_limit_preexec(
     hundreds of GiB of *virtual* space never resident, so an address-space
     cap would kill GPU jobs outright —
     :func:`precis_pathway.runner._apply_memory_cap` made the same call.
-    The soft limit clamps under an inherited hard one — a child never
+    For a structured launch, strict mode requires Linux RLIMIT_DATA.
+    It lowers both limits, respects any tighter inherited limit and verifies
+    the kernel's answer. The launcher must abort if the callback returns
+    false. A process data limit does not bound the combined memory of a tree.
+
+    In legacy mode the soft limit clamps under an inherited hard one — a child never
     *raises* its ceiling. A kernel refusal (possible on Darwin, gr700449)
     leaves that limit unchanged. The callback returns whether all requested
     limits were applied. Popen ignores the result, so a child can run without
@@ -275,6 +302,8 @@ def mem_limit_preexec(
         return None
     import resource
 
+    if strict and (sys.platform != "linux" or not hasattr(resource, "RLIMIT_DATA")):
+        return None
     cap = math.ceil(mb * _MIB)
     limits: list[int] = []
     if hasattr(resource, "RLIMIT_DATA"):
@@ -288,9 +317,8 @@ def mem_limit_preexec(
         applied = True
         for what in limits:
             try:
-                _soft, hard = resource.getrlimit(what)
-                soft = cap if hard == resource.RLIM_INFINITY else min(cap, hard)
-                resource.setrlimit(what, (soft, hard))
+                if not _lower_rlimit(resource, what, cap, strict):
+                    return False
             except (ValueError, OSError):
                 # Popen runs this after fork, when logging locks may be held.
                 applied = False

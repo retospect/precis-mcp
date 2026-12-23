@@ -25,7 +25,7 @@ from precis.content.handler import ContentHandler
 from precis.dispatch import Hub
 from precis.mcpd import _inventory as inventory
 from precis.mcpd.host import Host, build_dispatch
-from precis.mcpd.kinds import KINDS, all_kinds
+from precis.mcpd.kinds import all_kinds
 from precis.protocol import Response
 from precis.runtime import PrecisRuntime
 from precis.testing.content import (
@@ -94,7 +94,7 @@ def partner_of(kind: str) -> str:
     It is not the next kind in sorted order: a kind landing must never change
     what another kind's test means.
     """
-    return "gripe" if kind == "memory" else "memory"
+    return "todo" if kind == "memory" else "memory"
 
 
 def _supported(kind: str) -> tuple[str, ...]:
@@ -199,18 +199,10 @@ def test_registration_selects_each_kinds_storage_surface(
     selected = all_kinds()
     served = build_dispatch().registry
     for kind in CORE_KINDS:
-        old = KINDS.get(kind)
-        if old is None:
-            # A declared kind has no old wrapper: nothing selects it, named or not.
+        if kind not in registry.BUILTINS or kind not in chosen:
             assert kind not in selected, (kind, enabled)
             continue
-        if kind in chosen:
-            expected = core_wrapper(kind).WRAPPER
-            assert old is not expected
-        else:
-            # Without importing this kind's core wrapper.
-            expected = old
-            assert not old.__module__.endswith("_core"), (kind, enabled)
+        expected = core_wrapper(kind).WRAPPER
         assert selected[kind] is expected, (kind, enabled)
         package = served.package(kind)
         assert package.actions["get"].fn.__module__ == expected.__module__, kind
@@ -271,7 +263,9 @@ def calls(kind: str) -> dict[str, dict[str, Any]]:
             "without": ["project:old"],
             "view": "index" if index else "summary",
         },
-        "put": {
+        "put": {"id": "me12", "level": "human", "expect": "1" * 64}
+        if kind == "seal"
+        else {
             "text": "A claim",
             "tags": ["SPACE:repo-dev"],
             **_data(handler, None),
@@ -300,7 +294,16 @@ def nulls(kind: str) -> dict[str, dict[str, Any]]:
     return {
         "get": {"id": first, "view": None, "mark": None},
         "search": {"q": None, "mode": None, "since": None, "where": None},
-        "put": {"text": "body", "title": None, "meta": None, **_data(handler, None)},
+        "put": {
+            "id": "me12",
+            "level": "human",
+            "expect": "1" * 64,
+            "vendor": None,
+            "model": None,
+            "text": None,
+        }
+        if kind == "seal"
+        else {"text": "body", "title": None, "meta": None, **_data(handler, None)},
         "edit": {"id": first, "text": "body", "title": None, "meta": None},
         "tag": {"id": first, "add": ["test"], "remove": None},
         "link": {"id": first, "target": 13, "relation": "cites", "note": None},

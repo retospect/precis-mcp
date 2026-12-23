@@ -155,13 +155,13 @@ def test_pair_candidates_need_store() -> None:
 
 
 def test_voice_section_markers() -> None:
-    """Shared voice guidance stays discoverable from the narration skill."""
+    """Shared voice guidance stays discoverable from the voice guide."""
     from pathlib import Path
 
     skills = Path(__file__).resolve().parents[1] / "src/precis/data/skills"
     text = (skills / "precis-word-handles-help.md").read_text(encoding="utf-8")
     assert "## Talking by voice: name things, keep handles recoverable" in text
     assert "never read" in text
-    assert "precis-word-handles-help" in (skills / "precis-voice.md").read_text(
-        encoding="utf-8"
-    )
+    assert "precis-word-handles-help" in (
+        skills / "precis-voice-chat-help.md"
+    ).read_text(encoding="utf-8")

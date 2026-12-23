@@ -159,7 +159,7 @@ content interface; new tests seed through helpers. Counts cannot rise or
 appear in new files. Fallen counts and vanished files require regeneration:
 `uv run python -m tests.test_content_sql_ratchet --write`, which refuses
 increases. Source exemptions are `src/precis/migrations/`, `src/precis/port/`,
-`src/precis/docstore/`, `src/precis/jobrun/`, `src/precis/testing/` and
+`src/precis/docstore/`, `src/precis_jobrun/`, `src/precis/testing/` and
 `src/precis/jobrows/names.py`.
 The separate test-write baseline exempts `tests/test_port_` and
 `tests/test_jobrun_` files. Adjacent literals, f-strings and outermost `+`
@@ -171,7 +171,7 @@ partitions and interpolated `core.{name}` count; DDL such as `CREATE TABLE
 core.x` too, and in tests it counts as a write) in
 `tests/content_core_sql_baseline.json`, with its own `.d/` delta directory.
 A bare dotted key with no SQL word (`core.fsmonitor=false`) is not SQL.
-Only the storage owners (`migrations`, `port`, `docstore`, `jobrun`,
+Only the storage owners (`migrations`, `port`, `docstore`, `precis_jobrun`,
 `testing`) may name a core table; todorows and the jobrows names exemption do
 not extend to it. `--delta`, `--fold` and `--write` act on both fences, and
 check both before either file changes. The

@@ -2,7 +2,7 @@
 
 ``build_dispatch()`` makes the library's :class:`~mcp_dispatch.Dispatch` with
 the four tools (``get search create destroy``), every kind wrapper of
-``precis.mcpd.kinds.all_kinds()``, and precis-static's ``calc`` and ``time``.
+``precis.mcpd.kinds.all_kinds()``.
 :class:`Host` runs one request on it: help, one call, or a batch.
 
 What the host adds to the library's own dispatch:
@@ -10,7 +10,7 @@ What the host adds to the library's own dispatch:
 * each item gets a :class:`~precis.mcpd.call.PrecisCall`, so an action reaches
   today's core verbs (identity, scopes, ledger, retry, hint footer, answer
   fitting); images and ``isError`` come from ``PrecisCall.result``;
-* an old-form call (``kind=``), a handle without a path, a handle code for a
+* an old-form call (``kind=``), a handle code for a
   kind, are refused with the exact new call (:func:`bare_refusal`), as is a
   retired argument spelling on a kind served from core
   (:func:`retired_refusal`, e.g. ``extent`` on ``memory/get``);
@@ -21,7 +21,7 @@ What the host adds to the library's own dispatch:
 * a batch of writes is checked whole before any runs, and its answer has
   ``isError`` only when every item failed;
 * one error dialect: a refusal reads ``[error:Code] message`` then
-  ``  next: <call>``, whoever raised it (the library and precis-static say
+  ``  next: <call>``, whoever raised it (the library says
   ``hint:``; precis says ``next:``, as does the library's own help).
 
 Not here: the FastMCP tool objects (``precis.mcpd.tools``), the texts
@@ -31,7 +31,6 @@ server).
 
 from __future__ import annotations
 
-import inspect
 import json
 import os
 from collections.abc import Callable, Mapping, Sequence
@@ -47,16 +46,16 @@ from mcp_dispatch.registry import (
     Help,
     Registry,
     failed,
+    get_scope,
     label,
     repaired,
     report,
 )
 from mcp_dispatch.tags import SHARE, standard_tools
 
-from precis.mcpd import texts
+from precis.mcpd import routes, texts
 from precis.mcpd.call import PrecisCall
 from precis.mcpd.calls import render
-from precis.mcpd.static_host import register_static
 from precis.mcpd.verbcall import TOOL, kind_of_handle, render_verb
 from precis.mcpd.wire import LEGACY_VERBS, TOOL_DEFAULT_VERB, TOOL_VERBS, path_parts
 
@@ -80,13 +79,7 @@ _NOT_ARGS = frozenset({"ctx", "call", "kind"})
 
 
 def build_dispatch(kinds: Mapping[str, type[Plugin]] | None = None) -> Dispatch:
-    """The library's host for precis: four tools, no library guides, every
-    kind wrapper, precis-static's calc (guarded) and time.
-
-    ``kinds`` replaces ``precis.mcpd.kinds.all_kinds()`` (tests). The list is
-    explicit: ``find_plugins()`` is not called, because precis-static's own
-    entry points (``random``, ``chem``, ``words``) would clash with precis's.
-    """
+    """Compose the configured wrappers and the host's four MCP tools."""
     tools = tuple(t for t in standard_tools(texts.TOOLS) if t.name != SHARE)
     dispatch = Dispatch(
         tools,
@@ -95,13 +88,36 @@ def build_dispatch(kinds: Mapping[str, type[Plugin]] | None = None) -> Dispatch:
         builtin_skills=False,
         doc_limit=12_000,
     )
+    optional: set[str] = set()
     if kinds is None:
-        from precis.mcpd.kinds import all_kinds
+        from precis.mcpd.kinds import all_kinds, reserved_names
 
         kinds = all_kinds()
+        optional = set(kinds) - reserved_names()
     for name, plugin in kinds.items():
-        dispatch.add(name, plugin)
-    register_static(dispatch.registry)
+        if name not in optional:
+            dispatch.add(name, plugin)
+            continue
+        try:
+            dispatch.add(name, plugin)
+        except (
+            Exception
+        ) as exc:  # isolate an optional plugin's constructor and metadata
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "optional wrapper %r skipped during registration (%s)",
+                name,
+                type(exc).__name__,
+            )
+    from precis.content import registry as content_registry
+
+    for name in dispatch.registry.names():
+        if name in content_registry.entries():
+            dispatch.registry.register_get(
+                name, codes=(content_registry.entries()[name].code,)
+            )
+    dispatch.registry.resolve_alias = routes.owner
     dispatch.add_initial_message(texts.INSTRUCTIONS)
     return dispatch
 
@@ -130,9 +146,8 @@ def runtime_unavailable() -> dict[str, str]:
 
 
 def _copied_cross_kind_kinds(runtime: Any) -> tuple[str, ...] | None:
-    """Available copied-database cross-kind search kinds for ``runtime``, or
-    ``None`` when ``runtime`` is not on a copied database."""
-    if not getattr(getattr(runtime, "hub", None), "copied_database", False):
+    """An initialized host reports only the core handlers it can search."""
+    if runtime is None:
         return None
     selector = getattr(runtime, "copied_cross_kind_kinds", None)
     if selector is None:
@@ -141,8 +156,7 @@ def _copied_cross_kind_kinds(runtime: Any) -> tuple[str, ...] | None:
 
 
 def runtime_copied_cross_kind_kinds() -> tuple[str, ...] | None:
-    """Available copied-database cross-kind search kinds on the process
-    runtime, or ``None`` when it is not on a copied database."""
+    """Names used for cross-kind search help on the running host."""
     from precis.tools import core
 
     return _copied_cross_kind_kinds(core._get_runtime())
@@ -416,7 +430,13 @@ class RankedSearch:
     arguments: dict[str, Any]
 
 
-_Resolved = Bound | Help | RankedSearch
+@dataclass(frozen=True)
+class Archived:
+    handle: str
+    mark: str | None
+
+
+_Resolved = Bound | Help | RankedSearch | Archived
 
 
 @dataclass(frozen=True)
@@ -463,44 +483,12 @@ def _mode_choices(kind: str, action: Action) -> tuple[str, ...]:
 
 
 def _cross_kind_keys(copied_kinds: Sequence[str] | None) -> tuple[str, ...]:
-    """Keys the served cross-kind search accepts beyond ``q``, derived from
-    its declaration (gr8888457).
+    """Read accepted search fields directly from the core query shape."""
+    if copied_kinds is not None and not copied_kinds:
+        return ()
+    from precis.content import _search as content_search
 
-    ``copied_kinds`` is ``None`` on an uncopied database; on a copied database
-    it is the selection from
-    :meth:`~precis.runtime.dispatch.DispatchMixin.copied_cross_kind_kinds`.
-    When no copied handler is available, ``_dispatch_copied`` refuses with
-    ``Unsupported`` before checking keys, so help omits the key list. When at
-    least one handler is available, copied cross-kind search dispatches to
-    ``ContentHandler.search``, whose ``_Query`` dataclass owns the accepted
-    keys. On an uncopied database, it uses the legacy fan-out
-    (``_FAN_OUT_CONSUMED``) and source-search triggers
-    (``_SOURCE_SEARCH_TRIGGERS`` & ``_SOURCE_SEARCH_CONSUMED``), intersected
-    with the public ``core.search`` parameters so internal channels stay out
-    of help.
-    """
-    if copied_kinds is not None:
-        if not copied_kinds:
-            return ()
-        from precis.content import _search as content_search
-
-        return tuple(f.name for f in fields(content_search._Query) if f.name != "q")
-    from precis.runtime import search as runtime_search
-    from precis.tools import core
-
-    accepted = runtime_search._FAN_OUT_CONSUMED | (
-        runtime_search._SOURCE_SEARCH_TRIGGERS & runtime_search._SOURCE_SEARCH_CONSUMED
-    )
-    sorts = runtime_search._SOURCE_SEARCH_SORTS
-    items: list[str] = []
-    for name in inspect.signature(core.search).parameters:
-        if name == "q" or name not in accepted:
-            continue
-        if name == "sort" and sorts:
-            items.append(f"sort ({' or '.join(sorts)})")
-        else:
-            items.append(name)
-    return tuple(items)
+    return tuple(f.name for f in fields(content_search._Query) if f.name != "q")
 
 
 def _cross_kind(t: Any) -> bool:
@@ -561,7 +549,7 @@ class Host:
         """``(verb, kind, view)`` of a request in today's words: the common
         verb, kind and view of a batch's items, else ``batch`` and ``None``."""
         try:
-            batch = self.registry.batch(arguments, tool)
+            batch = routes.batch(self.registry, tool, arguments)
         except DispatchError:
             return tool, None, None
         items = [arguments] if batch is None else batch.calls
@@ -581,13 +569,52 @@ class Host:
         """Run one request: help, one call, or a batch. Blocking: the caller
         runs it off the event loop."""
         try:
-            batch = self.registry.batch(arguments, tool)
+            batch = routes.batch(self.registry, tool, arguments)
+            if tool == SEARCH and batch is not None and "calls" not in arguments:
+                from precis.mcpd import search_union
+
+                joined = search_union.page(self.registry, arguments, batch.calls, ctx)
+                if joined is not None:
+                    return joined
         except DispatchError as exc:
             return _result(render_error(exc), True, [])
         if batch is not None:
-            return self._batch(tool, batch, ctx)
+            if "calls" in arguments:
+                if tool == SEARCH:
+                    submitted = self.registry.batch(arguments, tool)
+                    if submitted and len(submitted.calls) < len(batch.calls):
+                        # Authorization saw all the individual producers. Page
+                        # and report each original query as one search.
+                        return self._combine(
+                            submitted,
+                            False,
+                            [
+                                self._search_member(item, ctx)
+                                for item in submitted.calls
+                            ],
+                        )
+                return self._batch(tool, batch, ctx)
+            if len(batch.calls) > 1:
+                if tool == "get":
+                    with get_scope([str(c["id"]) for c in batch.calls]):
+                        return self._batch(tool, batch, ctx)
+                return self._batch(tool, batch, ctx)
+            arguments = batch.calls[0]
         done = self._finish(self._plan(tool, arguments), tool, ctx)
         return _result(done.text, done.is_error, done.images)
+
+    def _search_member(self, item: Mapping[str, Any], ctx: Any) -> _Done:
+        if "calls" in item:
+            return self._finish(self._plan(SEARCH, item), SEARCH, ctx)
+        reply = self.execute(SEARCH, item, ctx)
+        if isinstance(reply, str):
+            return _Done(label(item, SEARCH), reply, False)
+        return _Done(
+            label(item, SEARCH),
+            "\n".join(c.text for c in reply.content if isinstance(c, TextContent)),
+            bool(reply.isError),
+            [c for c in reply.content if isinstance(c, ImageContent)],
+        )
 
     def _batch(self, tool: str, batch: Batch, ctx: Any) -> str | CallToolResult:
         plans = [self._plan(tool, item) for item in batch.calls]
@@ -595,18 +622,24 @@ class Host:
         writes = self.registry.tools[tool].writes
         held = writes and any(isinstance(p.target, DispatchError) for p in plans)
         dones: list[_Done] = []
-        spent = 0
         for plan in plans:
             if held and isinstance(plan.target, Bound):
                 done = _Done(plan.label, f"[error:NotRun] {texts.NOT_RUN}", True)
             else:
                 done = self._finish(plan, tool, ctx)
+            dones.append(done)
+        return self._combine(batch, writes, dones)
+
+    def _combine(
+        self, batch: Batch, writes: bool, dones: list[_Done]
+    ) -> str | CallToolResult:
+        spent = 0
+        for index, done in enumerate(dones):
             size = len(done.text.encode("utf-8"))
             if spent and spent + size > self.batch_bytes:
-                done = self._omitted(writes, done)
+                dones[index] = self._omitted(writes, done)
             else:
                 spent += size
-            dones.append(done)
         text = repaired(batch.repairs, report([(d.label, d.text) for d in dones]))
         images = [image for d in dones for image in d.images]
         return _result(text, all(d.is_error for d in dones), images)
@@ -624,6 +657,43 @@ class Host:
             return _Done(plan.label, render_error(target), True)
         if isinstance(target, Help):
             return _Done(plan.label, target.text, False)
+        if isinstance(target, Archived):
+            from importlib import import_module
+
+            from precis.dispatch import content_viewer
+            from precis.errors import PrecisError
+            from precis.runtime.dispatch import request_actor
+            from precis.tools import core
+
+            runtime = core._get_runtime()
+            store = runtime.hub.live_store
+            if store is None:
+                return _Done(
+                    plan.label,
+                    "[error:Unavailable] Historical reader needs a store\n  next: use a host with an archive",
+                    True,
+                )
+            try:
+                reader = import_module("precis.content.archive")
+                result = reader.read(
+                    store.pool,
+                    target.handle,
+                    actor=request_actor,
+                    viewer=lambda: content_viewer(store),
+                    groups=None,
+                    mark=target.mark,
+                )
+            except PrecisError as exc:
+                return _Done(plan.label, runtime.render_error(exc), True)
+            except ModuleNotFoundError as exc:
+                if exc.name != "precis.content.archive":
+                    raise
+                return _Done(
+                    plan.label,
+                    "[error:Unavailable] Historical reader unavailable\n  next: use a host with the archive reader",
+                    True,
+                )
+            return _Done(plan.label, result.body, False)
         try:
             if isinstance(target, Bound):
                 call = PrecisCall(ctx, tool, supplied=target.supplied)
@@ -662,12 +732,33 @@ class Host:
             raise _bad(
                 'a call inside "calls" is one call: it cannot hold "calls" itself'
             )
+        if tool == "get" and "path" not in item and "id" in item and "kind" not in item:
+            routes_for_get = self.registry.route_get(item)
+            if len(routes_for_get) != 1:
+                raise _bad("Use batch execution for multiple ids", 'get {"path":"?"}')
+            item = routes_for_get[0]
         refusal = bare_refusal(self.registry, tool, item) or retired_refusal(tool, item)
         if refusal is not None:
             raise refusal
         path = item.get("path")
         if isinstance(path, str) and path.strip().endswith("?"):
             return Help(_cap(self._help(path.strip()[:-1])))
+        if tool == "get" and isinstance(path, str) and path.endswith("/get"):
+            kind = path.split("/")[0]
+            if kind not in self.registry.names() and routes.archive(
+                kind, item.get("id")
+            ):
+                if set(item) - {"path", "id", "mark"} or item.get("mark") not in (
+                    None,
+                    "read",
+                ):
+                    raise _bad(
+                        "Historical reads take only an id and optional read mark",
+                        'get {"id":"gr1"}',
+                    )
+                return Archived(str(item["id"]), item.get("mark", "read"))
+            if path == "skill/get" and str(item.get("id", "")).startswith("sk:"):
+                item = {**item, "id": str(item["id"])[3:]}
         if tool == SEARCH:
             ranked = self._ranked_search(item)
             if ranked is not None:
@@ -740,13 +831,7 @@ class Host:
         return "\n".join(lines)
 
     def _copied_cross_kind_kinds(self) -> tuple[str, ...] | None:
-        """Available copied-database cross-kind search kinds, or ``None``
-        when the served runtime is not on a copied database.
-
-        Uses the injected probe when set (``get_host()`` wires the live
-        runtime); otherwise inspects an already-initialized runtime without
-        booting one, so dry help needs no store.
-        """
+        """Ask the live host or use the core query shape for offline help."""
         if self.copied_cross_kind_kinds is not None:
             found = self.copied_cross_kind_kinds()
             return None if found is None else tuple(found)

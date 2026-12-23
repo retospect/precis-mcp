@@ -29,10 +29,10 @@ integrations and operational authority.
 
 | Goal | Skill |
 |---|---|
-| Work through code and artifacts | [[precis-python-help]] |
-| Read and edit code by structure | [[precis-python-help]] |
+| Work through code and artifacts | LEGACY guide `precis-python-help` |
+| Read and edit code by structure | LEGACY guide `precis-python-help` |
 | Submit or inspect bounded computation | [[precis-job-help]] |
-| Read or record sourced numerical results | [[precis-measure-help]] |
+| Read or record sourced numerical results | LEGACY guide `precis-measure-help` |
 
 ## See also
 

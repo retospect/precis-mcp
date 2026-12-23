@@ -1,16 +1,4 @@
-"""Merged/superseded handle redirect (B) + bare-numeric ref_id fallback (A1).
-
-Both features fix confusion mined from prod plan_tick transcripts:
-
-* **B** — after a dedup merge the loser carries ``meta.superseded_by`` and is
-  soft-deleted; a handle / link to it must *transparently* resolve to the live
-  survivor (not hard-fail ``NotFound``) and nudge the agent to adopt the
-  survivor handle.
-* **A1** — a slug-addressed kind (paper/draft/…) passed a *bare number* (the
-  ``pa`` prefix stripped off a handle) resolves it as the ref_id it almost
-  certainly is, and admonishes so the habit — and bare numbers in cited text —
-  doesn't take hold.
-"""
+"""Resolve superseded IDs and numeric references in stored paper records."""
 
 from __future__ import annotations
 
@@ -18,9 +6,8 @@ import pytest
 
 from precis.dispatch import Hub
 from precis.errors import NotFound
-from precis.handlers._slug_ref_shared import resolve_live_slug_ref
 from precis.store import Store
-from precis.utils.link_target import parse_link_target
+from precis.utils.slug_ref import resolve_live_slug_ref
 
 
 def _seed_paper(store: Store, slug: str) -> int:
@@ -71,34 +58,11 @@ def test_resolve_handle_chain(store: Store) -> None:
     assert resolved is not None and resolved.ref_id == final
 
 
-def test_link_target_redirects_merged_prefixed(store: Store, hub: Hub) -> None:
-    survivor = _seed_paper(store, "survivor2023")
-    loser = _seed_paper(store, "loser2023")
-    _merge(store, loser, survivor)
-    with hub.request_scope(verb="link"):
-        tgt = parse_link_target(f"paper:pa{loser}", store=store)
-        assert tgt.ref_id == survivor
-        assert tgt.redirected_from is not None
-        hints = hub.hints.collect()
-    assert any(
-        h.text == f"resolved pa{loser} -> pa{survivor} (superseded)" for h in hints
-    )
-
-
-def test_link_target_redirects_bare_handle(store: Store) -> None:
-    survivor = _seed_paper(store, "survivor2024")
-    loser = _seed_paper(store, "loser2024")
-    _merge(store, loser, survivor)
-    tgt = parse_link_target(f"pa{loser}", store=store)
-    assert tgt.ref_id == survivor
-
-
-def test_link_target_still_raises_when_no_survivor(store: Store) -> None:
+def test_no_survivor_for_a_retired_reference(store: Store) -> None:
     """A soft-deleted ref with *no* ``superseded_by`` still hard-fails."""
     dead = _seed_paper(store, "dead2025")
     store.retire_ref(dead)
-    with pytest.raises(NotFound):
-        parse_link_target(f"paper:pa{dead}", store=store)
+    assert store.follow_supersede(dead) is None
 
 
 # ── A1: bare-numeric ref_id fallback + admonish hint ───────────────────

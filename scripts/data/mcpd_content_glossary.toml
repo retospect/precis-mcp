@@ -14,13 +14,20 @@ mode = 'Operation spelling, e.g. "replace".'
 remove = 'Whether to remove this edge; omitted means add, e.g. false.'
 
 [get]
+max_fanout = 'Show hubs with more than this many links without expanding them, e.g. 20.'
+working = 'Read your private draft for each focus, e.g. true. Defaults to committed text.'
+before = 'Show older visible log entries before this piece handle, e.g. "tc12".'
 depth = 'Fisheye hop depth, an integer from 1 to 3; default 1. Without a view it reads the fisheye, e.g. 1.'
 limit = 'Positive fisheye neighbourhood cap (default 60; without a view it reads the fisheye); kinds declaring /open also use this as a page size from 1 to 100 (default 10); kinds keeping a body use it as the size of the body window, e.g. 10.'
 offset = 'Nonnegative page offset for id="/open"; kinds keeping a body also use it as the first piece (0-based) of the body window; default 0, e.g. 10.'
 mark = 'Read attention marker; null skips attention, e.g. "read".'
-view = 'Omitted, one handle reads as the depth-1 fisheye; a list reads full. full is title plus exact text alone; meta is Record JSON, links lists edges, history is change JSON; fisheye composes depth/limit, e.g. "full".'
+view = 'Default is a shared depth-1 fisheye. full is title plus exact text alone; meta is Record JSON, links lists edges, history is change JSON; fisheye composes depth/limit, e.g. "full".'
 
 [search]
+sort = 'Sort lexical matches or listings by newest first, e.g. "recency".'
+root = 'Return reply handles under this action, e.g. "td12".'
+sealed = 'Restrict memory revisions by seal state, e.g. "human", "robo", "stale", "unsealed".'
+doable = 'Return open todo leaves with no active dependencies outside quarantine, e.g. true.'
 q = 'Query text; absent, blank or * lists records, e.g. "migration".'
 mode = 'Words/meaning combination; spelling ignores case and surrounding whitespace. Meaning needs an embedder; both discloses lexical fallback, e.g. "both".'
 without = 'Exclude records carrying these tag names, e.g. ["STATUS:closed"].'
@@ -36,12 +43,18 @@ view = 'Search projection; lists use the kind default, queries use summary. Wher
 count = 'true counts records; a nonempty string counts a tag namespace. Counts with q refuse, e.g. "SPACE".'
 
 [put]
+level = 'Seal level, human or robo, e.g. "robo".'
+vendor = 'Verifier vendor matching the independent review, e.g. "openai".'
+model = 'Verifier model matching the independent review, e.g. "gpt-6".'
+expect = 'Current memory hash required to sign it, e.g. "<64 hex>".'
+links = 'Typed links added atomically alongside link, e.g. [{"target":"me12", "rel":"cites"}].'
 id = 'Existing record to append to: a comment where the kind declares comments (tags and link apply to that record), or pieces at the end of its body where the kind keeps one, e.g. 12.'
 link = 'One existing readable record to link on creation; never lazily creates targets, e.g. "me12".'
 parent_id = 'Existing live record of this kind, one you may write, to create the new record under as its structural parent (what tree and plan reads follow; not a graph link); not with id. One that is missing, of another kind, or not yours to see or write answers as absent; a retired one you may see answers Gone; one in a plan, live or closed, is refused (put the todo without parent_id and link it to the plan node); a parent 9 deep takes no child; more than one handle is refused, e.g. "td12".'
 pieces = 'Ordered body pieces, each {"type"?, "title"?, "text"}, where the kind keeps a body; with id they are appended at its end, e.g. [{"text": "First paragraph."}].'
 
 [edit]
+parent = 'Move this todo under a live writable todo atomically with the edit. Requires expect. Only the factory may place work within an existing plan.'
 mode = 'replace updates text/title/data; find-replace splices find with text. Both modes also support one exact old/new anchor where applicable, e.g. "replace".'
 old = 'Nonempty exact passage occurring once; pass with new and without text, e.g. "old claim".'
 new = 'Replacement for old; empty text deletes the anchor, e.g. "revised claim".'

@@ -37,26 +37,10 @@ _NOT_YET_H = re.compile(
 _CALLOUT = re.compile(r"^\s*(?:[-*>]\s+)?\**(?:Note|Important|Tip)\**\s*:", re.M)
 
 # Frozen on 2026-10-17: files still carrying `last-updated:` frontmatter.
-_LAST_UPDATED_ALLOWLIST = frozenset(
-    {
-        "precis-adversarial-reviewer.md",
-        "precis-citation-reviewer.md",
-        "precis-claim-adversary.md",
-        "precis-draft-reviewer.md",
-        "precis-review-authoring.md",
-    }
-)
+_LAST_UPDATED_ALLOWLIST: frozenset[str] = frozenset()
 # Frozen on 2026-10-17: internal-name occurrences per skill (mostly worked
 # examples quoting a memory). Counts may only shrink; delete at zero.
-_INTERNAL_ALLOWLIST = {
-    "precis-cad-help.md": 1,
-    "precis-common-reviewer.md": 1,
-    "precis-firstline-help.md": 4,
-    "precis-pres-help.md": 1,
-    "precis-put-help.md": 1,
-    "precis-tags.md": 1,
-    "precis-voice.md": 1,
-}
+_INTERNAL_ALLOWLIST = {"precis-firstline-help.md": 4}
 _INTERNAL_EXEMPT = {"precis-toon.md"}
 
 

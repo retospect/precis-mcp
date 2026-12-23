@@ -9,10 +9,10 @@ answers:
   - how do I update a thread node's resume state?
   - how do I retire a finished or superseded memory node?
   - where does a coined repo-dev term go?
-applies-to: writes to the repo-dev memory graph (memory and taxon kinds)
+applies-to: writes to the repo-dev memory graph
 status: active
 tags: [workflow]
-kinds: [memory, taxon]
+kinds: [memory]
 governs: factory
 ---
 
@@ -90,15 +90,6 @@ destroy {"path": "memory/delete", "id": "me<old>", "replaced_by": "me<successor>
 Omit `replaced_by` when there is no replacement memory. Retirement keeps tags
 and edges; restore with `memory/delete` and `restore=true`.
 
-## A coined term is a taxon
-
-A coined or overloaded term is a taxon, not a memory line and not a
-file (the glossary file is retired, Reto 2026-11-03, gr559340). Look it
-up with `search {"t": "taxon", "q": "<term>", "under": "tn559460"}`. Add
-it in the session that coins it — `create {"path": "taxon/put", "text": "<term> — <gloss> → <start-here anchor> · skill <name>", "meta": {"pointer": "<anchor>", "aliases": ["<legacy name>"]}, "link": "taxon:<hub tn>", "rel": "specialises"}`; the hub nodes are the children of `tn559460`, one
-per memory hub plus Projects & quests for nicknames. A rename makes the
-old name an alias; a retired term is deleted.
-
 ## A spec is not a memory fact
 
 Specifications live under the Specifications hub me568215 (programme roots,
@@ -107,14 +98,17 @@ then spec roots); write one with [[precis-spec-help]], not this recipe
 
 ## With evidence edit, on suspicion gripe
 
-A recalled node is wonky, inconsistent or unclear → first file
-a `create {"path": "gripe/put", "project": "memory", "link": "meN", "rel": "raises-concern-about", "text": "memory: <symptom>\nGoal: <goal>\nRoute: <query or link> -> meN said <claim>; <query or link> -> meM said <claim>"}`.
-Name every involved handle in the body and explicitly link each additional
-ref with `create {"path": "gripe/link", "id": "<G>", "target": "meM", "rel": "raises-concern-about"}`.
-Learned the truth with evidence → anchored `create {"path": "memory/edit", "id": "me<N>", "old": "<wrong claim>", "new": "<correct claim and evidence>"}` and full readback, following [[precis-memory-help]] "A recalled
-memory misled me" and [[precis-fix-memory-gripe-help]]. Do not edit a
-human-origin node; hold and ask. Suspicion alone goes to the gardener, never
-a coder.
+When two routes disagree, report the symptom, goal and claims on a
+todo tagged `gripe` and `project:memory`. Link each relevant memory.
+
+```text
+create {"path":"todo/put","tags":["gripe","project:memory"],"text":"Memory gives conflicting release dates\nGoal: schedule verification\nRoute: me123 says Monday, me456 says Tuesday\nfix: me123 (check the date)","links":[{"target":"me123","rel":"related-to"},{"target":"me456","rel":"related-to"}]}
+```
+
+With evidence, read the current hash and use it as `expect` on
+`memory/edit`. Verify the full text after the change. Ask before changing
+a human-authored node. Follow [[precis-memory-help]] and
+[[precis-fix-memory-gripe-help]] for replay and review.
 
 Policy (what belongs in memory at all, authority of old nodes): AGENTS.md
 §"Repo-dev graph memory". Periodic cleanup: [[reconsolidate]].

@@ -25,6 +25,8 @@ from __future__ import annotations
 import re
 
 import pytest
+from mcp_dispatch import DispatchError
+from mcp_dispatch.registry import Registry
 
 from precis.mcpd import calls as dispatch_calls
 from precis.mcpd.wire import Refusal, route_call
@@ -272,34 +274,41 @@ def _corpus_call_parses(call: str) -> None:
         return
     tool, path, params = dispatch_calls.parse(call)
     arguments = params if path is None else {"path": path, **params}
-    routed = route_call(tool, arguments)
-    if isinstance(routed, Refusal):
-        raise CommandParseError(routed.reason)
+    from precis.mcpd.routes import owner
+
+    registry = Registry()
+    registry.resolve_alias = owner
+    batch = registry.batch(arguments, tool)
+    for item in (arguments,) if batch is None else batch.calls:
+        routed = route_call(tool, item)
+        if isinstance(routed, Refusal):
+            raise CommandParseError(routed.reason)
 
 
 def test_skill_corpus_call_examples_parse() -> None:
-    """Every non-placeholder call example in the skill docs parses.
+    """Parse every concrete example, including each member of a batch.
 
-    The floor guards against the sweep silently going vacuous (e.g. a
-    path typo that makes ``glob()`` return nothing). The 1% failure
-    tolerance absorbs a handful of markdown line-wrap artifacts and
-    placeholders nested inside a dict/list literal that the
-    bareword filter doesn't reach into — none of them are real
-    ``command`` shapes an agent would ever send.
+    The retained guides had 134 non-placeholder calls before adding
+    the live status link. Keep examples of all four tool families.
     """
     calls = _skill_corpus_calls()
-    assert len(calls) >= 300, (
+    assert len(calls) >= 134, (
         f"only {len(calls)} call examples found in the skill corpus — "
         "sweep may have gone vacuous (path or extraction regression)"
     )
+    assert {call.split(" ", 1)[0] for call in calls} >= {
+        "get",
+        "search",
+        "create",
+        "destroy",
+    }
     failures = []
     for call in calls:
         try:
             _corpus_call_parses(call)
-        except (CommandParseError, ValueError) as e:
+        except (CommandParseError, ValueError, DispatchError) as e:
             failures.append((call, str(e)))
-    ok = len(calls) - len(failures)
-    assert ok / len(calls) >= 0.99, (
+    assert not failures, (
         f"{len(failures)}/{len(calls)} skill-corpus call examples failed to "
         f"parse: {failures[:10]}"
     )

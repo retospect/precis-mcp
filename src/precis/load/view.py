@@ -42,18 +42,8 @@ from precis.utils.llm.accounts import (
     Pool,
     list_pools,
     pool_stale_after_s,
-    record_pool_report,
     report_is_stale,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class Recorded:
-    key: str
-    outcome: str
-    #: A requested write that did not happen because something broke (not a
-    #: skip or an older report): ``precis load --record`` exits nonzero on it.
-    failed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,11 +52,11 @@ class LoadView:
     availability: AvailabilityReport
     serving: serving.ServingBlock
     hosts: hosts.HostsBlock
-    #: Live probe readings (``--live`` / ``--record``); empty by default,
-    #: when the view reads only the cached ledger.
+    #: Live readings are present only when the caller asks for --live.
     readings: tuple[WindowReading, ...] = ()
     pools_note: str | None = None
-    recorded: tuple[Recorded, ...] = ()
+    #: The common report format includes writes. This reader cannot make any.
+    recorded: tuple[()] = ()
 
 
 def default_probes(store: Any | None) -> list[QuotaProbe]:
@@ -83,13 +73,11 @@ def default_probes(store: Any | None) -> list[QuotaProbe]:
 
 @dataclass(frozen=True, slots=True)
 class PoolBook:
-    """The pool rows plus the ledger's staleness threshold; ``error`` is set
-    when the lookup itself failed (distinct from a missing row)."""
+    """The cached pool rows and their freshness threshold."""
 
     pools: dict[str, Pool]
     note: str | None = None
     stale_after_s: int = DEFAULT_STALE_AFTER_S
-    error: str | None = None
 
 
 #: Database, transport and checkout-refusal errors at ledger boundaries.
@@ -106,7 +94,7 @@ def _pools(store: Any | None) -> PoolBook:
         )
     except _STORE_ERRORS as exc:
         name = type(exc).__name__
-        return PoolBook({}, f"pool rows unreadable ({name})", error=name)
+        return PoolBook({}, f"pool rows unreadable ({name})")
 
 
 def _overlay(store: Any | None) -> DisplayOverlay:
@@ -252,43 +240,6 @@ def collect(
     )
 
 
-def record(store: Any, view: LoadView) -> LoadView:
-    """``--record``: pass each numbered reading with an existing percent pool to
-    ``record_pool_report``. The only write; never creates a pool row."""
-    book = _pools(store)
-    done: list[Recorded] = []
-    for r in view.readings:
-        key = POOL_KEYS.get((r.vendor, r.window))
-        if r.percent_left is None or key is None:
-            continue
-        pool = book.pools.get(key)
-        if book.error is not None:
-            done.append(Recorded(key, f"failed: pool lookup ({book.error})", True))
-        elif pool is None:
-            done.append(Recorded(key, "skipped: no pool row"))
-        elif pool.unit != "percent":
-            done.append(Recorded(key, f"skipped: pool unit is {pool.unit}"))
-        elif r.measured_at is None:
-            done.append(Recorded(key, "skipped: undated reading"))
-        else:
-            try:
-                ok = record_pool_report(
-                    store,
-                    key,
-                    used=100.0 - r.percent_left,
-                    remaining=r.percent_left,
-                    limit=100,
-                    source="provider",
-                    reported_at=r.measured_at,
-                    resets_at=r.resets_at,
-                )
-            except _STORE_ERRORS as exc:
-                done.append(Recorded(key, f"failed ({type(exc).__name__})", True))
-                continue
-            done.append(Recorded(key, "recorded" if ok else "ignored: older report"))
-    return dataclasses.replace(view, recorded=tuple(done))
-
-
 # ── render ──────────────────────────────────────────────────────────────
 
 
@@ -385,8 +336,6 @@ def render(view: LoadView) -> str:
             f"slices {_num(h.slices_running, '{:.0f}'):>3}  "
             f"{fmt_age(h.age_s)}{'  STALE' if h.stale else ''}"
         )
-    if view.recorded:
-        out += ["", "RECORDED"] + [f"{x.key}: {x.outcome}" for x in view.recorded]
     return "\n".join(out)
 
 

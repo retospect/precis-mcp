@@ -22,7 +22,6 @@ from precis.content.handler import ContentHandler
 from precis.mcpd import calls
 from precis.mcpd._inventory import (
     RUNTIME_EDIT_MODES,
-    STATIC_BASES,
     Arg,
     KindFacts,
     argument_differences,
@@ -257,19 +256,12 @@ def render_module(
             render_method(kind, verb, facts, params, views.get(kind, {}).get(verb, []))
         )
         hints.extend(p.hint for p in params)
-    base = STATIC_BASES.get(kind)
-    parent = "Plugin"
-    if base:
-        parent = "Static" + class_name(kind)
-    elif kind == "oracle":
-        parent = "OracleFiles"
     dispatch_imports = {TOOL[v].upper() for v in verbs if v != "search"}
     if dispatch_imports:
         dispatch_imports.add("action")
     if "search" in verbs:
         dispatch_imports.add("searches")
-    if parent == "Plugin":
-        dispatch_imports.add("Plugin")
+    dispatch_imports.add("Plugin")
     lines = [
         f'"""{cls.__module__}.{cls.__qualname__}"""',
         "",
@@ -286,12 +278,7 @@ def render_module(
             "from mcp_dispatch import " + ", ".join(sorted(dispatch_imports)),
         ]
     )
-    if base:
-        module, name = base.rsplit(".", 1)
-        lines.append(f"from {module} import {name} as {parent}")
     lines.append("")
-    if parent == "OracleFiles":
-        lines.append("from precis.data.oracle import OracleFiles")
     if any("Ids" in hint for hint in hints):
         lines.append("from precis.mcpd.kinds._common import Ids")
     lines.extend(
@@ -304,7 +291,7 @@ def render_module(
             "EXCLUDED: dict[str, dict[str, str]] = {}",
             "",
             "",
-            f"class {class_name(kind)}({parent}):",
+            f"class {class_name(kind)}(Plugin):",
             f'    """{facts.title}."""',
             "",
             "\n\n".join(methods),

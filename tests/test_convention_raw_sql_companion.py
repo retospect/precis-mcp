@@ -25,14 +25,7 @@ _SQL = re.compile(
     re.S | re.I,
 )
 
-_GRANDFATHERED = frozenset(
-    {
-        "claim_render", "design_turn", "env_context", "nav",
-        "agentlogs", "cad",
-        "clusters", "design", "drafts", "factory", "items", "papers",
-        "preview", "refs",
-    }
-)  # fmt: skip
+_GRANDFATHERED: frozenset[str] = frozenset()
 
 
 def has_raw_sql(source: str) -> bool:

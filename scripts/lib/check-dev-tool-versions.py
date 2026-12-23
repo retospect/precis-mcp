@@ -1,4 +1,4 @@
-"""scripts/lib/check-dev-tool-versions.py — verify installed dev tools match uv.lock, git floor, ripgrep pin, and sshd.
+"""scripts/lib/check-dev-tool-versions.py — verify installed dev tools match uv.lock, git floor and ripgrep pin.
 
 Run as the last step of the ``precis-dev`` image build (both as the final
 ``RUN`` instruction in ``docker/Dockerfile``'s ``dev`` stage and as a
@@ -10,9 +10,7 @@ caller-supplied ``git --version`` string (via ``--git-version`` or
 (``2.43.0``, the oldest git across production workers), if the caller-supplied
 ``rg --version`` string (via ``--rg-version`` or ``DEV_TOOL_RG_VERSION``) is
 missing, unreadable, or differs from ``PINNED_RG_VERSION`` (``15.2.0``; minimum
-``15.0.0`` for root ``.rgignore`` lookup with a path argument), or if the
-caller-supplied ``sshd -V`` string (via ``--sshd-version`` or
-``DEV_TOOL_SSHD_VERSION``) is missing or unreadable.
+``15.0.0`` for root ``.rgignore`` lookup with a path argument).
 
 Uses Python 3.12+ stdlib only (``packaging`` normalises PEP 440 versions when
 available, falling back to stripped strings) and spawns no subprocesses, so it
@@ -177,32 +175,12 @@ def check_rg_version(
     return ([], have_str)
 
 
-def parse_sshd_version(output: str) -> str | None:
-    """Parse ``sshd -V`` output into its ``OpenSSH_X.Y[pZ]`` release token."""
-    match = re.search(r"\bOpenSSH_(\d+\.\d+(?:p\d+)?)\b", output)
-    if match:
-        return match.group(0)
-    return None
-
-
-def check_sshd_version(sshd_version: str | None) -> tuple[list[str], str | None]:
-    """Return ``(mismatches, verified_version)`` for caller-supplied ``sshd -V``.
-
-    Accepts the caller-supplied ``sshd -V`` string so this module never
-    launches a subprocess.
-    """
-    have = parse_sshd_version(sshd_version) if isinstance(sshd_version, str) else None
-    if have is None:
-        return (["sshd: not installed or version unreadable"], None)
-    return ([], have)
-
-
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="check-dev-tool-versions.py",
         description=(
             "Verify installed dev tools match uv.lock and caller-supplied "
-            "git --version / rg --version / sshd -V meet requirements."
+            "git --version / rg --version meet requirements."
         ),
     )
     parser.add_argument(
@@ -227,14 +205,6 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
             "DEV_TOOL_RG_VERSION env var."
         ),
     )
-    parser.add_argument(
-        "--sshd-version",
-        default=None,
-        help=(
-            "Output of `sshd -V` (stderr redirected); falls back to "
-            "DEV_TOOL_SSHD_VERSION env var."
-        ),
-    )
     return parser.parse_args(argv)
 
 
@@ -257,16 +227,10 @@ def main(argv: list[str] | None = None) -> int:
         if ns.rg_version is not None
         else os.environ.get("DEV_TOOL_RG_VERSION")
     )
-    raw_sshd = (
-        ns.sshd_version
-        if ns.sshd_version is not None
-        else os.environ.get("DEV_TOOL_SSHD_VERSION")
-    )
     tool_mismatches, verified = check_versions(lock_text)
     git_mismatches, git_ver = check_git_version(raw_git)
     rg_mismatches, rg_ver = check_rg_version(raw_rg)
-    sshd_mismatches, sshd_ver = check_sshd_version(raw_sshd)
-    mismatches = tool_mismatches + git_mismatches + rg_mismatches + sshd_mismatches
+    mismatches = tool_mismatches + git_mismatches + rg_mismatches
     if mismatches:
         print(
             "ERR: dev-tool version check failed: " + "; ".join(mismatches),
@@ -275,13 +239,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     assert git_ver is not None
     assert rg_ver is not None
-    assert sshd_ver is not None
     summary = ", ".join(
         [
             *(f"{name} {verified[name]}" for name in DEV_TOOLS),
             f"git {git_ver}",
             f"rg {rg_ver}",
-            f"sshd {sshd_ver}",
         ]
     )
     print(f"dev-tool versions match uv.lock: {summary}", flush=True)

@@ -2,8 +2,7 @@
 
 A comment is a piece: a record of the kind's ``comment_type`` hanging under a
 top-level record of the kind itself (its root). Rule: a piece is written only
-through the kind that owns it. The gripe door retires or restores a
-``gripe_comment`` under a gripe, the todo door a ``todo_comment`` under a
+through the kind that owns it. The todo door retires or restores a ``todo_comment`` under a
 todo; a piece of another type, or under a root of another kind, answers as
 absent exactly as a missing handle does, so the door says nothing about it.
 
@@ -15,7 +14,7 @@ changes), so a run that may not write is refused there. Nothing is read or
 written before those verdicts but the rows they judge.
 
 A kind whose workflow decides from its live comments declares
-``comments_are_evidence`` (gripe, todo): there retiring or restoring a comment
+``comments_are_evidence`` (todo, conversation): there retiring or restoring a comment
 is a write to that workflow, so only the system writer may, and an ordinary
 caller, its own comment included, is told to add a comment that corrects it.
 

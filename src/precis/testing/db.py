@@ -36,7 +36,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import sys
 import time
 import uuid
 import warnings
@@ -415,74 +414,6 @@ def _reset_drain_flag() -> Iterator[None]:
     from precis import liveness
 
     liveness._DRAIN.clear()
-
-
-@pytest.fixture(autouse=True)
-def _no_live_nanopub_registry() -> Iterator[None]:
-    """Never publish or reconcile against a real registry from a test."""
-    from precis.nanopub import intro, registry
-
-    def denied(*args: Any, **kwargs: Any) -> Any:
-        pytest.fail("live nanopub registry call in a test — inject post=/fetch=")
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(registry, "_default_post", denied)
-        patch.setattr(registry, "_default_lookup", denied)
-        patch.setattr(intro, "_default_post", denied)
-        yield
-
-
-@pytest.fixture(autouse=True)
-def _no_live_jlcpcb_http(monkeypatch: pytest.MonkeyPatch) -> None:
-    """gr485250: the remaining jlcpcb.com website calls are the keyword
-    search (:mod:`precis.vendor.jlc_library` ``live_search``/
-    ``iter_keyword_rows``), which POSTs to the real listing endpoint when no
-    ``post=`` is injected, and the partdetail fallback
-    (``partdetail_lookup`` → ``_partdetail_get``, gr519923), which GETs the
-    real page when no ``fetch=`` is injected -- both reachable from handler
-    code paths, so a test that forgets the seam would make a real network
-    call. Deny by default: constructing the real poster or calling the real
-    getter in a test raises ``VendorError`` (the same degradation a wedged
-    endpoint produces). Tests exercise the paths by injecting a fake
-    ``post=``/``fetch=`` (or by patching ``live_search``/``live_lookup``
-    outright).
-
-    The Open API paths (``jlc_api.live_lookup``/``live_refresh_many``, the
-    refresh walk) need no deny of their own: a ``JlcApiClient`` without
-    credentials is inert (``available`` False, no wire), and tests that
-    supply credentials inject ``send=``.
-    """
-    import precis.vendor.jlc_library as _jl
-
-    def _denied(*_a: Any, **_k: Any) -> Any:
-        raise _jl.VendorError(
-            "jlcpcb-web",
-            "live jlcpcb.com call in a test — inject post=/fetch= or patch the seam",
-        )
-
-    monkeypatch.setattr(_jl, "_WebPoster", _denied)
-    monkeypatch.setattr(_jl, "_partdetail_get", _denied)
-
-
-@pytest.fixture(autouse=True)
-def _no_host_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
-    """gr741695: ``ssh_node``'s watch pass ends with the job types' host
-    sweeps (``JobTypeSpec.tidy``). ``run_slice``'s walks the attempt folders
-    of the checkout the code runs from and settles them by the job rows the
-    worker reads. In a test those rows are another database's, and on a
-    developer's or a build host's checkout the folders are somebody's real
-    work. Deny by default: an executor pass in a test runs no sweep.
-
-    A test of the hook names the types itself
-    (``monkeypatch.setattr(ssh_node, "TIDY_JOB_TYPES", ...)``, which runs
-    after this fixture and wins) or calls ``run_slice.tidy`` directly with
-    its roots under ``tmp_path``. Patched only where the executor is already
-    imported, so this pulls it into no test that does not use it; a module
-    that runs a pass imports the executor at its top."""
-
-    executor = sys.modules.get("precis.workers.executors.ssh_node")
-    if executor is not None:
-        monkeypatch.setattr(executor, "TIDY_JOB_TYPES", ())
 
 
 @pytest.fixture(autouse=True)
@@ -989,12 +920,6 @@ def store() -> Iterator[Store]:
     # by database, not by Store — a cached fx_rates/price_index snapshot
     # would otherwise survive the per-test TRUNCATE and shadow newly seeded
     # cache rows.
-    from precis.store._measures_ops import reset_money_tables_cache
-
-    reset_money_tables_cache()
-    # Same for the tag roster / namespace caches (gr575088): keyed by
-    # database with a 120s TTL — a roster filled last test would serve
-    # tags the TRUNCATE just deleted.
     from precis.store._tags_ops import reset_tag_caches
 
     reset_tag_caches()
@@ -1108,6 +1033,17 @@ def drop_public_objects() -> Callable[[str], None]:
     internals directly.
     """
     return _drop_all_public_objects
+
+
+@pytest.fixture
+def copied_memory(
+    store: Store, content_db: psycopg.Connection[Any]
+) -> Iterator[PrecisRuntime]:
+    """A real Memory runtime on a copy with the pre-copy tables closed."""
+    from precis.testing.content import served_copied
+
+    with served_copied("memory", store, content_db) as (runtime, _recording):
+        yield runtime
 
 
 @pytest.fixture

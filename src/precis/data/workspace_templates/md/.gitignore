@@ -1,9 +1,0 @@
-build/
-*.bak
-.DS_Store
-Thumbs.db
-*.swp
-*.swo
-*~
-.vscode/
-.idea/

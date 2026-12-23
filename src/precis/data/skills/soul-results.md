@@ -30,9 +30,9 @@ authoritative result can be referenced.
 
 | Goal | Skill |
 |---|---|
-| Read a numerical result and its conditions | [[precis-measure-help]] |
-| Author the supported document | [[precis-draft-help]] |
-| Export the deliverable | [[precis-draft-export-help]] |
+| Read a numerical result and its conditions | LEGACY guide `precis-measure-help` |
+| Author the supported document | LEGACY guide `precis-draft-help` |
+| Export the deliverable | LEGACY guide `precis-draft-export-help` |
 
 ## See also
 

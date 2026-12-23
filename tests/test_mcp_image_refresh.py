@@ -21,13 +21,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-PIN = "29039071c77a245aee4c0bd66d17ae03ed885061"
-LOCK = (
-    '[[package]]\nname = "other"\nversion = "1"\nsource = { registry = "x" }\n\n'
-    '[[package]]\nname = "autocatpath"\nversion = "0.30.0"\n'
-    f'source = {{ git = "https://github.com/retospect/catpath?rev={PIN}#{PIN}" }}\n'
-    "dependencies = [\n]\n"
-)
+LOCK = '[[package]]\nname = "precis-mcp"\nversion = "9.0.1"\n'
 
 
 def _h(text: str) -> str:
@@ -63,11 +57,10 @@ def _installed(mod: ModuleType, text: str | None) -> Path:
 def _labels(
     mod: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
-    rev: str,
     sha: str = "a" * 40,
     lock: str = _h(LOCK),
 ) -> None:
-    labels = {mod.REV_LABEL: rev, mod.SHA_LABEL: sha, mod.LOCK_LABEL: lock}
+    labels = {mod.SHA_LABEL: sha, mod.LOCK_LABEL: lock}
     monkeypatch.setattr(mod, "image_label", lambda _i, k: labels[k])
 
 
@@ -75,12 +68,10 @@ def _stale_then_built(
     mod: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     *,
-    rev: str = "deadbeef",
     lock: str = "",
     rebuilt_lock: str = _h(LOCK),
 ) -> None:
     labels = {
-        mod.REV_LABEL: iter([rev, PIN]),
         mod.SHA_LABEL: iter(["a" * 40]),
         mod.LOCK_LABEL: iter([lock, rebuilt_lock]),
     }
@@ -105,13 +96,10 @@ def _no_run(mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]
     return calls
 
 
-def test_locked_sha_reads_autocatpath_stanza(mod: ModuleType) -> None:
-    assert mod.locked_sha(mod.ROOT / "uv.lock") == PIN
-
-
-def test_real_lock_has_a_pin() -> None:
+def test_real_lock_identity_uses_all_locked_packages() -> None:
     m = load_script("mir2", REPO_ROOT / "scripts" / "mcp-image-refresh")
-    assert len(m.locked_sha(REPO_ROOT / "uv.lock")) >= 7
+    lock = REPO_ROOT / "uv.lock"
+    assert m.lock_sha256(lock) == hashlib.sha256(lock.read_bytes()).hexdigest()
 
 
 def test_image_label_uses_narrow_format(
@@ -124,7 +112,7 @@ def test_image_label_uses_narrow_format(
         return subprocess.CompletedProcess(cmd, 0, stdout="abc\n", stderr="")
 
     monkeypatch.setattr(mod.subprocess, "run", fake)
-    assert mod.image_label("precis-mcp:dev", "precis.autocatpath_rev") == "abc"
+    assert mod.image_label("precis-mcp:dev", "precis.uv_lock_sha256") == "abc"
     assert seen[0][:4] == ["docker", "image", "inspect", "--format"]
     assert "Config.Labels" in seen[0][4] and "Env" not in seen[0][4]
 
@@ -162,7 +150,7 @@ def test_history_hashes_reads_every_revision_via_git(
 def test_noop_when_image_current_and_script_identical(
     mod: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _labels(mod, monkeypatch, PIN)
+    _labels(mod, monkeypatch)
     _installed(mod, "new\n")
     calls = _no_run(mod, monkeypatch)
     assert mod.main([]) == 0
@@ -189,7 +177,7 @@ def test_repo_revision_diff_auto_applies_then_recreates(
 def test_image_current_but_script_older_still_installs_and_recreates(
     mod: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _labels(mod, monkeypatch, PIN)
+    _labels(mod, monkeypatch)
     inst = _installed(mod, "old\n")
     calls = _no_run(mod, monkeypatch)
     monkeypatch.setattr(mod, "wait_serving", lambda *_a, **_k: True)
@@ -212,7 +200,7 @@ def test_in_sync_stale_image_does_not_apply(
 def test_local_edit_refuses_and_changes_nothing(
     mod: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _labels(mod, monkeypatch, "deadbeef")
+    _labels(mod, monkeypatch, lock="a" * 64)
     _installed(mod, "SECRET_TOKEN=hunter2\nlocal tweak\n")
     calls = _no_run(mod, monkeypatch)
     assert mod.main([]) == mod.EXIT_DIFF
@@ -225,7 +213,7 @@ def test_local_edit_refuses_and_changes_nothing(
 def test_dirty_repo_copy_refuses(
     mod: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _labels(mod, monkeypatch, "deadbeef")
+    _labels(mod, monkeypatch, lock="a" * 64)
     _installed(mod, "old\n")
     monkeypatch.setattr(mod, "repo_copy_clean", lambda *_a: False)
     calls = _no_run(mod, monkeypatch)
@@ -236,7 +224,7 @@ def test_dirty_repo_copy_refuses(
 def test_unreadable_git_history_refuses_with_its_own_reason(
     mod: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _labels(mod, monkeypatch, "deadbeef")
+    _labels(mod, monkeypatch, lock="a" * 64)
     _installed(mod, "old\n")
     monkeypatch.setattr(mod, "history_hashes", lambda *_a: set())
     calls = _no_run(mod, monkeypatch)
@@ -290,7 +278,7 @@ def test_diff_summary_counts_without_content(mod: ModuleType, tmp_path: Path) ->
 def test_missing_installed_script_refuses(
     mod: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _labels(mod, monkeypatch, PIN)
+    _labels(mod, monkeypatch)
     calls = _no_run(mod, monkeypatch)
     assert mod.main([]) == mod.EXIT_DIFF
     assert calls == []
@@ -332,21 +320,21 @@ def test_unhealthy_after_recreate_fails_with_clear_message(
 def test_dry_run_auto_apply_prints_plan_and_changes_nothing(
     mod: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _labels(mod, monkeypatch, "")  # unlabelled image = stale
+    _labels(mod, monkeypatch, lock="")  # unlabelled image = stale
     _installed(mod, "old\n")
     calls = _no_run(mod, monkeypatch)
     assert mod.main(["--dry-run"]) == 0
     out = capsys.readouterr().out
     assert "scripts/build-image precis-dev" in out and "--recreate" in out
     assert "mcp-http-install --apply" in out and "AUTO-APPLY" in out
-    assert PIN in out and "+1/-1 lines" in out
+    assert _h(LOCK) in out and "+1/-1 lines" in out
     assert calls == []
 
 
 def test_dry_run_local_edit_prints_refusal(
     mod: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _labels(mod, monkeypatch, "")
+    _labels(mod, monkeypatch, lock="")
     _installed(mod, "edited\n")
     calls = _no_run(mod, monkeypatch)
     assert mod.main(["--dry-run"]) == 0
@@ -421,18 +409,6 @@ def test_serving_needs_both_probes_401(mod: ModuleType) -> None:
     assert not mod.serving("")
 
 
-def test_build_that_misses_the_pin_does_not_recreate(
-    mod: ModuleType, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _labels(mod, monkeypatch, "deadbeef")  # still stale after the build
-    _installed(mod, "old\n")
-    calls = _no_run(mod, monkeypatch)
-    assert mod.main([]) == 1
-    assert all("--recreate" not in c for c in calls)
-    assert ["scripts/mcp-http-install", "--apply"] not in calls
-    assert calls == [["scripts/build-image", "precis-dev"]]
-
-
 def test_lock_sha256_hashes_exact_bytes(mod: ModuleType, tmp_path: Path) -> None:
     lock = tmp_path / "bytes.lock"
     raw = b"version = 1\r\n# different newline bytes\r\n"
@@ -440,7 +416,7 @@ def test_lock_sha256_hashes_exact_bytes(mod: ModuleType, tmp_path: Path) -> None
     assert mod.lock_sha256(lock) == hashlib.sha256(raw).hexdigest()
 
 
-def test_same_catpath_pin_but_changed_served_lock_rebuilds(
+def test_changed_served_lock_rebuilds(
     mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     served = tmp_path / "served"
@@ -449,9 +425,7 @@ def test_same_catpath_pin_but_changed_served_lock_rebuilds(
     changed = LOCK + '\n[[package]]\nname = "added"\nversion = "2"\n'
     (served / "uv.lock").write_text(changed, encoding="utf-8")
     monkeypatch.setenv("PRECIS_MCP_SRC", str(served))
-    _stale_then_built(
-        mod, monkeypatch, rev=PIN, lock=_h(LOCK), rebuilt_lock=_h(changed)
-    )
+    _stale_then_built(mod, monkeypatch, lock=_h(LOCK), rebuilt_lock=_h(changed))
     inst = _installed(mod, "new\n")
     calls = _no_run(mod, monkeypatch)
     monkeypatch.setattr(mod, "wait_serving", lambda *_a, **_k: True)
@@ -463,10 +437,10 @@ def test_same_catpath_pin_but_changed_served_lock_rebuilds(
     ]
 
 
-def test_missing_lock_label_is_stale_even_with_current_catpath(
+def test_missing_lock_label_is_stale(
     mod: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _stale_then_built(mod, monkeypatch, rev=PIN, lock="")
+    _stale_then_built(mod, monkeypatch, lock="")
     _installed(mod, "new\n")
     calls = _no_run(mod, monkeypatch)
     monkeypatch.setattr(mod, "wait_serving", lambda *_a, **_k: True)
@@ -474,16 +448,16 @@ def test_missing_lock_label_is_stale_even_with_current_catpath(
     assert calls[0] == ["scripts/build-image", "precis-dev"]
 
 
-def test_image_current_for_served_pin_ignores_invoker_lock(
+def test_image_current_for_served_tree_ignores_invoker_lock(
     mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     served = tmp_path / "served"
     served.mkdir()
     (served / ".git").write_text("gitdir: unused\n", encoding="utf-8")
-    changed = LOCK.replace(PIN, "f" * 40)
+    changed = LOCK.replace("9.0.1", "9.0.2")
     (served / "uv.lock").write_text(changed, encoding="utf-8")
     monkeypatch.setenv("PRECIS_MCP_SRC", str(served))
-    _labels(mod, monkeypatch, "f" * 40, lock=_h(changed))
+    _labels(mod, monkeypatch, lock=_h(changed))
     _installed(mod, "new\n")
     calls = _no_run(mod, monkeypatch)
     assert mod.main([]) == 0
@@ -493,24 +467,26 @@ def test_image_current_for_served_pin_ignores_invoker_lock(
 def test_build_that_misses_lock_hash_does_not_recreate(
     mod: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _labels(mod, monkeypatch, PIN, lock="c" * 64)
+    _labels(mod, monkeypatch, lock="c" * 64)
     _installed(mod, "old\n")
     calls = _no_run(mod, monkeypatch)
     assert mod.main([]) == 1
     assert calls == [["scripts/build-image", "precis-dev"]]
 
 
-@pytest.mark.parametrize("change_pin", [False, True])
+@pytest.mark.parametrize("rebuilt_for_new_lock", [False, True])
 def test_served_lock_is_reread_after_build_before_recreate(
     mod: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
-    change_pin: bool,
+    rebuilt_for_new_lock: bool,
 ) -> None:
-    changed = LOCK.replace(PIN, "f" * 40) if change_pin else LOCK + "# new\n"
+    changed = (
+        LOCK.replace("9.0.1", "9.0.2") if rebuilt_for_new_lock else LOCK + "# new\n"
+    )
     _stale_then_built(
         mod,
         monkeypatch,
-        rebuilt_lock=_h(changed) if change_pin else _h(LOCK),
+        rebuilt_lock=_h(changed) if rebuilt_for_new_lock else _h(LOCK),
     )
     _installed(mod, "old\n")
     calls: list[list[str]] = []
@@ -645,7 +621,7 @@ def test_ancestry_refusal_prevents_build_even_in_dry_run(
     dry_run: bool,
     reason: str,
 ) -> None:
-    _labels(mod, monkeypatch, PIN, lock="")
+    _labels(mod, monkeypatch, lock="")
     _installed(mod, "new\n")
     monkeypatch.setattr(mod, "build_refusal", lambda _served: reason)
     calls = _no_run(mod, monkeypatch)
@@ -664,8 +640,7 @@ def test_different_build_and_served_locks_refuse_before_build(
 ) -> None:
     """A missing image label must not cause a build from the wrong lock.
 
-    The autocatpath pin is identical, so only comparison of the complete
-    build and served lockfiles can identify the mismatch before building.
+    A build against a different dependency graph cannot refresh the served environment.
     """
     served = tmp_path / "served"
     served.mkdir()
@@ -676,7 +651,7 @@ def test_different_build_and_served_locks_refuse_before_build(
     real = load_script("mir_lock_guard", REPO_ROOT / "scripts/mcp-image-refresh")
     monkeypatch.setattr(real, "ROOT", mod.ROOT)
     monkeypatch.setattr(mod, "build_refusal", real.build_refusal)
-    _labels(mod, monkeypatch, PIN, lock="")
+    _labels(mod, monkeypatch, lock="")
     _installed(mod, "new\n")
     calls = _no_run(mod, monkeypatch)
     assert mod.main(["--dry-run"] if dry_run else []) == mod.EXIT_DIFF
@@ -703,43 +678,28 @@ def test_build_refusal_reports_unreadable_lock(
     assert str(tmp_path / missing / "uv.lock") in reason
 
 
-@pytest.mark.parametrize(
-    "rev,lock,wanted,unwanted",
-    [
-        # Same lock hash, wrong engine: only the rev moved.
-        ("deadbeef", _h(LOCK), "autocatpath rev", "uv.lock sha256"),
-        # gr529876: same engine pin, a new dependency — only the hash moved.
-        (PIN, "f" * 64, "uv.lock sha256", "autocatpath rev"),
-        ("deadbeef", "f" * 64, None, None),
-    ],
-)
-def test_stale_report_names_which_part_differs(
+@pytest.mark.parametrize("lock", ["", "f" * 64])
+def test_stale_report_names_the_served_lock(
     mod: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    rev: str,
     lock: str,
-    wanted: str | None,
-    unwanted: str | None,
 ) -> None:
-    _labels(mod, monkeypatch, rev, lock=lock)
+    _labels(mod, monkeypatch, lock=lock)
     _installed(mod, "new\n")
     _no_run(mod, monkeypatch)
     assert mod.main(["--dry-run"]) == 0
     line = next(
         ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("stale:")
     )
-    if unwanted is None:
-        assert "autocatpath rev" in line and "uv.lock sha256" in line
-    else:
-        assert wanted is not None
-        assert wanted in line and unwanted not in line
+    assert "uv.lock sha256" in line
+    assert (lock or "unlabelled") in line and _h(LOCK) in line
 
 
 def test_force_rebuilds_even_when_labels_match(
     mod: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _labels(mod, monkeypatch, PIN)
+    _labels(mod, monkeypatch)
     inst = _installed(mod, "new\n")
     calls = _no_run(mod, monkeypatch)
     monkeypatch.setattr(mod, "wait_serving", lambda *_a, **_k: True)
@@ -754,7 +714,7 @@ def test_force_rebuilds_even_when_labels_match(
 def test_force_dry_run_plans_the_build_and_changes_nothing(
     mod: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _labels(mod, monkeypatch, PIN)
+    _labels(mod, monkeypatch)
     _installed(mod, "new\n")
     calls = _no_run(mod, monkeypatch)
     assert mod.main(["--force", "--dry-run"]) == 0
@@ -762,3 +722,26 @@ def test_force_dry_run_plans_the_build_and_changes_nothing(
     assert "--force rebuilds anyway" in out
     assert "scripts/build-image precis-dev" in out
     assert calls == []
+
+
+def test_pinned_jobs_refresh_cannot_retag_or_downgrade(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = mod.mcp_http_state()
+    state.mkdir()
+    (state / "cluster-jobs").touch()
+    commands: list[list[str]] = []
+
+    def record(args: list[str]) -> int:
+        commands.append(args)
+        return 0
+
+    monkeypatch.setattr(mod, "run", record)
+    installed = _installed(mod, "old\n")
+    assert mod.main([]) == mod.EXIT_DIFF
+    _installed(mod, "new\n")
+    assert mod.main(["--force"]) == mod.EXIT_DIFF
+    assert commands == []
+    assert mod.main(["--dry-run"]) == 0
+    assert mod.main([]) == 0
+    assert commands == [[str(installed), "--check-jobs"], [str(installed)]]

@@ -98,13 +98,15 @@ _STILL_ADVERTISED = (
 )
 
 
-# ── Row: resource_slot_holds ─────────────────────────────────────────────
+# A live job may outlast its original boot. Its claim holds transfer on
+# takeover. Enforce this again on deletion in case the candidate is stale.
 
 _LOCATE_SLOT_HOLDS = (
     "SELECT id, holder_boot_id, holder_host, holder_process, "
     "       EXTRACT(EPOCH FROM (now() - acquired_at)) "
     "  FROM resource_slot_holds "
     " WHERE holder_boot_id IS NOT NULL "
+    "   AND left(holder, 6) IS DISTINCT FROM 'claim:' "
     "   AND acquired_at < now() - make_interval(secs => %s)"
 )
 
@@ -117,6 +119,7 @@ _REAP_SLOT_HOLD = (
     "WITH doomed AS ("
     "  DELETE FROM resource_slot_holds "
     "  WHERE id = %(claim_id)s AND holder_boot_id = %(boot_id)s "
+    "    AND left(holder, 6) IS DISTINCT FROM 'claim:' "
     "    AND NOT EXISTS (" + _STILL_ADVERTISED + ") "
     "  RETURNING host, resource, units"
     "), refunded AS ("

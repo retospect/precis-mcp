@@ -94,10 +94,6 @@ class DryCall:
 
     def verb(self, verb: str, kind: str, /, **flat: Any) -> str:
         cls = inventory.handler_kinds()[kind]
-        if kind in inventory.STATIC_BASES and verb not in inventory.VERBS:
-            # an action of the precis-static base (random/slug, chem/mol): the
-            # package's own tests cover it
-            return "ok"
         needed = inventory.argument_set(cls, verb)
         # an explicit `args` dict (a RENAMES target `args.<key>`) carries
         # handler keys of its own, which must be real arguments too
@@ -116,9 +112,9 @@ class DryCall:
         # inventory's RUNTIME_KEYS, read at either level); an `args` key is an
         # ARGS key, a declared parameter or a runtime key
         accepted = set(_handler_accepted_kwargs(cls, verb))
-        runtime = set(inventory.VERB_LEVEL.get(verb, ())) | set(
-            inventory.runtime_keys(cls, verb)
-        )
+        runtime = set(inventory.runtime_keys(cls, verb))
+        if kind == "skill" and verb == "get":
+            runtime.add("extent")
         declared = set(cls.ARGS_KEYS.get(verb, ())) | accepted | runtime
         stray = sorted(k for k in top if k not in accepted and k not in runtime)
         if stray:

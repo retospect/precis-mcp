@@ -1,15 +1,4 @@
-"""Hint builders write the call form (S3.6).
-
-``render_corrected_call``, ``corrected_call.retry_call``, the search hint
-builder ``_search_call_text`` and the dispatch/protocol hint sites compose a
-call from parts through :func:`precis.mcpd.verbcall.render_verb`. The contract
-checked here is the one the codemod relies on: for a builder that used to
-write ``verb(kind=..., ...)``, ``translate(old text) == new text``, so the
-tests the codemod regenerates later say exactly what the builders now emit.
-
-Holds old-form call text on purpose: the ``_legacy_*`` functions are verbatim
-copies of the bodies this slice replaced (the reference side of the check).
-"""
+"""Keep corrected calls and refusal hints in the supported MCP call form."""
 
 from __future__ import annotations
 
@@ -28,7 +17,6 @@ from precis.mcpd.verbcall import render_verb
 from precis.runtime import PrecisRuntime
 from precis.runtime import dispatch as rt_dispatch
 from precis.runtime import error as rt_error
-from precis.runtime import search as rt_search
 from precis.utils import skill_scope
 
 # ── reference implementations: the legacy bodies, copied verbatim ─────────
@@ -60,50 +48,6 @@ def _legacy_render_corrected_call(
     if nested:
         parts.append(f"args={nested!r}")
     return f"{verb}({', '.join(parts)})"
-
-
-def _legacy_search_call_text(
-    kind: str | None, args: dict[str, Any], drop: set[str]
-) -> str:
-    from precis.runtime.dispatch import CORE_PARAMS
-
-    top_level = frozenset(CORE_PARAMS["search"]) - {"kind", "args"}
-    resolved = args.get(rt_search.RESOLVED_FACETS_KEY)
-    resolved_map = resolved if isinstance(resolved, dict) else {}
-    parts = [f"kind={kind!r}"] if kind is not None else []
-    nested: dict[str, Any] = {}
-
-    def _emit(k: str, v: Any) -> None:
-        if k in top_level:
-            parts.append(f"{k}={v!r}")
-        else:
-            nested[k] = v
-
-    for k, v in args.items():
-        if (
-            k in drop
-            or k.startswith("__")
-            or k in resolved_map
-            or v is None
-            or v in rt_search._PAGE_TOLERATED.get(k, ())
-        ):
-            continue
-        _emit(k, v)
-    for channel, origins in resolved_map.items():
-        if channel in drop:
-            continue
-        for ok, ov in origins:
-            if ok in drop or ov is None:
-                continue
-            _emit(ok, ov)
-    extras = args.get("__extras__")
-    if isinstance(extras, dict):
-        for k, v in extras.items():
-            if k not in drop and v is not None:
-                _emit(k, v)
-    if nested:
-        parts.append(f"args={nested!r}")
-    return f"search({', '.join(parts)})"
 
 
 def _only_call(text: str) -> tuple[str, str | None, dict[str, Any]]:
@@ -285,72 +229,9 @@ def test_retry_call_in_flight_keeps_filters_and_drops_wrapper_defaults() -> None
     assert set(calls.parse(new)[2]) == set(params)
 
 
-# ── _search_call_text ─────────────────────────────────────────────────────
-
-_FACETS = {
-    "q": "ligand",
-    "exclude_ref_ids": [1, 2],
-    rt_search.RESOLVED_FACETS_KEY: {"exclude_ref_ids": [("uncited", "dr1")]},
-}
-
-SEARCH_CASES: list[tuple[str | None, dict[str, Any], set[str]]] = [
-    ("paper", {"q": "x", "scope": "pa1"}, set()),
-    (None, {"q": "x"}, set()),
-    ("*", {"q": "x", "tags": ["a"]}, set()),
-    ("all", {"q": "x"}, set()),
-    ("paper,patent", {"q": "x", "sort": "recency"}, set()),
-    ("paper", {"q": "x", "sort": "recency", "since": "2026-01-01"}, {"sort"}),
-    ("paper", {"q": "x", "page": 1}, set()),
-    ("paper", {"q": "x", "page": 2}, set()),
-    ("paper", {"q": "x", "__extras__": {"offset": 25}}, set()),
-    ("paper", {"q": "x", "__extras__": {"page": 3, "serves": "quest:<id>"}}, set()),
-    ("paper", {"q": "x", "page_size": 5, "__extras__": {"offset": 5}}, set()),
-    ("paper", dict(_FACETS), set()),
-    ("paper", dict(_FACETS), {"uncited"}),
-    ("paper", {"q": "x", "__trace": 1, "mode": None}, set()),
-    ("paper", {"q": "x", "folder": "tn1", "view": "keywords"}, {"folder"}),
-    # a nested key that shares a core name keeps its nested spelling
-    ("todo", {"q": "x", "__extras__": {"scope": "abc"}}, set()),
-    ("memory", {"q": "x", "view": "reads", "__extras__": {"sort": "reads"}}, set()),
-]
-
-
-@pytest.mark.parametrize(("kind", "args", "drop"), SEARCH_CASES)
-def test_search_call_text_matches_translated_legacy(
-    kind: str | None, args: dict[str, Any], drop: set[str]
-) -> None:
-    new = rt_search._search_call_text(kind, args, drop)
-    old = _legacy_search_call_text(kind, args, drop)
-    assert translate(old) == new
-    _assert_new_form(new)
-
-
-def test_search_call_text_shape() -> None:
-    assert (
-        rt_search._search_call_text("paper", {"q": "x", "scope": "pa1"}, set())
-        == 'search {"t": "paper", "q": "x", "scope": "pa1"}'
-    )
-    assert rt_search._search_call_text(None, {"q": "x"}, set()) == 'search {"q": "x"}'
-    assert rt_search._search_call_text("*", {"q": "x"}, set()) == 'search {"q": "x"}'
-
-
-def test_search_call_text_resume_offset_stays_an_args_dict() -> None:
-    text = rt_search._search_call_text(
-        "paper", {"q": "x", "__extras__": {"offset": 25}}, set()
-    )
-    assert _only_call(text)[2] == {"t": "paper", "q": "x", "args": {"offset": 25}}
-
-
-def test_search_call_text_names_the_drop() -> None:
-    args = {"q": "x", "sort": "recency", "folder": "tn1"}
-    text = rt_search._search_call_text("paper", args, {"folder"})
-    assert "folder" not in _only_call(text)[2]
-    assert _only_call(text)[2]["sort"] == "recency"
-
-
 # ── the gripe standing order dedups by parsed call ────────────────────────
 
-_GRIPE_CALL = render_verb("put", "gripe", text="<what it showed>")
+_GRIPE_CALL = render_verb("put", "todo", tags=["gripe"], text="<what it showed>")
 
 
 def _old_call(verb: str, **kwargs: Any) -> str:
@@ -395,10 +276,10 @@ def test_does_not_point_at_gripe(hint: str) -> None:
 def test_standing_order_is_a_call_in_the_call_form() -> None:
     hint = rt_error._ARG_SHAPE_GRIPE_HINT
     tool, path, params = _only_call(hint[hint.index("create") :])
-    assert (tool, path) == ("create", "gripe/put")
-    assert set(params) == {"text"}
+    assert (tool, path) == ("create", "todo/put")
+    assert set(params) == {"text", "tags"}
     assert (
-        'create {"path": "gripe/put", "text": "<what it showed; what the tool did>"}'
+        'create {"path": "todo/put", "tags": ["gripe"], "text": "<what it showed; what the tool did>"}'
     ) in (hint)
 
 
@@ -440,13 +321,6 @@ def test_read_scope_pointer_dedups_against_the_standing_order(
 # ── dispatch and protocol hint sites ──────────────────────────────────────
 
 
-def test_default_write_reason_is_the_call_path() -> None:
-    with rt_dispatch._write_context("put", "memory", None):
-        ctx = rt_dispatch.current_revision_context()
-        assert ctx is not None
-        assert ctx.reason == 'create {"path": "memory/put"}'
-
-
 def _nexts(err: Exception) -> list[str]:
     nxt = getattr(err, "next", None)
     return [nxt] if isinstance(nxt, str) else list(nxt or [])
@@ -468,14 +342,6 @@ def test_prose_alias_collision_names_the_call() -> None:
     assert _nexts(exc.value)[0] == 'create {"path": "demo/put", "text": "..."}'
 
 
-def test_parent_alias_collision_names_the_call() -> None:
-    kw = {"parent": 1, "parent_id": 2}
-    with pytest.raises(BadInput) as exc:
-        rt_dispatch._alias_parent_id({"parent_id"}, "put", "todo", kw)
-    assert exc.value.cause.startswith('create {"path": "todo/put"}: parent and')
-    assert _nexts(exc.value)[0] == 'create {"path": "todo/put", "parent_id": "<N>"}'
-
-
 def test_mode_gate_names_the_call() -> None:
     handler: Any = SimpleNamespace(
         spec=SimpleNamespace(modes=("a", "b"), edit_modes=None)
@@ -492,131 +358,6 @@ def test_mode_gate_names_the_call() -> None:
     ]
 
 
-def _dry_run_hint(cls: type) -> str:
-    with pytest.raises(BadInput) as exc:
-        rt_dispatch._fold_get_dry_run(
-            cast(Any, cls),
-            cast(Any, cls).get,
-            "demo",
-            {"id": "x", "dry_run": True},
-            None,
-        )
-    assert exc.value.cause.startswith('get {"path": "demo/get"} is a read')
-    (hint,) = _nexts(exc.value)
-    return hint
-
-
-def test_get_dry_run_refusal_names_the_write_paths() -> None:
-    class H:
-        def get(self, *, id: Any = None) -> None: ...
-        def put(self, *, dry_run: bool = False) -> None: ...
-        def edit(self, *, id: Any = None, dry_run: bool = False) -> None: ...
-        def delete(self, *, id: Any = None, dry_run: bool = False) -> None: ...
-
-    hint = _dry_run_hint(H)
-    assert (
-        render_verb("put", "demo", dry_run=True)
-        + " (or the demo/edit, demo/delete path)"
-    ) in hint
-    _assert_new_form(hint)
-
-
-def test_get_dry_run_refusal_skips_a_put_without_dry_run() -> None:
-    class H:
-        def get(self, *, id: Any = None) -> None: ...
-        def put(self, *, text: str = "") -> None: ...
-        def edit(self, *, id: Any = None, dry_run: bool = False) -> None: ...
-
-    hint = _dry_run_hint(H)
-    assert render_verb("edit", "demo", id="x", dry_run=True) in hint
-    assert "demo/put" not in hint
-    _assert_new_form(hint)
-
-
-def test_get_dry_run_refusal_for_memory_names_each_preview() -> None:
-    class H:
-        def get(self, *, id: Any = None) -> None: ...
-
-    with pytest.raises(BadInput) as exc:
-        rt_dispatch._fold_get_dry_run(
-            cast(Any, H),
-            H.get,
-            "memory",
-            {"id": "me5", "dry_run": True},
-            None,
-        )
-    edit_hint, delete_hint, put_hint = _nexts(exc.value)
-    assert edit_hint.startswith(
-        'create {"path": "memory/edit", "id": "me5", "mode": "find-replace", '
-        '"find": "old", "text": "new", "dry_run": true}'
-    )
-    assert delete_hint.startswith(
-        'destroy {"path": "memory/delete", "id": "me5", "dry_run": true}'
-    )
-    assert put_hint.startswith(
-        'create {"path": "memory/put", "text": "...", "title": "...", "dry_run": true}'
-    )
-    # no id in the call: the placeholder stands in
-    with pytest.raises(BadInput) as exc2:
-        rt_dispatch._fold_get_dry_run(
-            cast(Any, H),
-            H.get,
-            "memory",
-            {"dry_run": True},
-            None,
-        )
-    assert '"id": "<N>"' in _nexts(exc2.value)[0]
-
-
-def test_facet_refusal_names_a_plain_search(runtime: PrecisRuntime) -> None:
-    with pytest.raises(Unsupported) as exc:
-        runtime._reject_source_facet_unfiltered_shape(
-            {"uncited": "dr1", "view": "dreamable"}
-        )
-    (hint,) = _nexts(exc.value)
-    assert render_verb("search", None, q="<q>", uncited="<uncited>") in hint
-    assert 'search {"q": "<q>", "uncited": "<uncited>"}' in hint
-
-
-def test_edit_id_list_refusals_name_the_per_id_call(
-    runtime: PrecisRuntime,
-) -> None:
-    refuse: Any = SimpleNamespace(edit_id_list="refuse")
-    with pytest.raises(BadInput) as exc:
-        runtime._dispatch_edit_id_list(
-            refuse,
-            kind="plaintext",
-            kind_was_defaulted=False,
-            args={"id": ["a.txt", "b.txt"]},
-        )
-    assert exc.value.cause.startswith('create {"path": "plaintext/edit"} takes one id=')
-    (hint,) = _nexts(exc.value)
-    assert 'create {"path": "plaintext/edit", "id": "a.txt"}' in hint
-    repeat: Any = SimpleNamespace(edit_id_list="repeat")
-    with pytest.raises(Unsupported) as exc2:
-        runtime._dispatch_edit_id_list(
-            repeat,
-            kind="todo",
-            kind_was_defaulted=False,
-            args={"id": [1, 2]},
-        )
-    assert exc2.value.cause.startswith('create {"path": "todo/edit"} with an id list')
-    assert 'create {"path": "todo/edit", "id": 1}' in _nexts(exc2.value)[0]
-
-
-def test_unresolved_handle_errors_name_new_form_calls(
-    runtime_with_store: PrecisRuntime,
-) -> None:
-    # A store-backed runtime: the hint names a search only for a kind the hub
-    # serves, and the stateless runtime serves none.
-    runtime = runtime_with_store
-    err = runtime._unresolved_record_handle_error("paper", "pa900009", 900009)
-    assert _nexts(err) == ['search {"t": "paper", "q": "..."} to find existing']
-    chunk = runtime._unresolved_chunk_handle_error("pc900009", "paper", 900009)
-    (hint,) = _nexts(chunk)
-    assert 'search {"t": "paper", "q": "..."}' in hint
-
-
 def test_ref_kind_with_a_handle_id_names_the_call(runtime: PrecisRuntime) -> None:
     out = runtime.dispatch("get", {"kind": "ref", "id": "td504852"})
     assert 'get {"path": "todo/get", "id": "td504852"}' in out
@@ -625,7 +366,7 @@ def test_ref_kind_with_a_handle_id_names_the_call(runtime: PrecisRuntime) -> Non
 
 def test_ref_kind_generic_noun_names_the_typed_paths(runtime: PrecisRuntime) -> None:
     out = runtime.dispatch("get", {"kind": "ref", "id": 460128})
-    assert 'get {"path": "paper/get", "id": "pa123"}' in out
+    assert 'get {"path": "memory/get", "id": "me123"}' in out
     assert 'get {"path": "todo/get", "id": 12}' in out
 
 
@@ -652,29 +393,6 @@ def test_unsupported_verb_recovery_is_the_call_form(runtime: PrecisRuntime) -> N
 def test_unknown_kwarg_subject_is_the_call_path(runtime: PrecisRuntime) -> None:
     out = runtime.dispatch("get", {"kind": "handle", "id": "1", "bogus": 1})
     assert f"{render_verb('get', 'handle')} does not accept ['bogus']" in out
-
-
-def test_eye_batch_hints_name_the_call() -> None:
-    from precis.protocol import Handler
-
-    class H(Handler):
-        pass
-
-    h = object.__new__(H)
-    object.__setattr__(h, "spec", SimpleNamespace(kind="demo"))
-    with pytest.raises(BadInput) as exc:
-        h._eye_combined([], extent="fisheye", q=None, ring=None)
-    assert _nexts(exc.value) == [
-        render_verb("get", "demo", id=["<id>", "<id>"], extent="fisheye")
-    ]
-    with pytest.raises(BadInput) as exc2:
-        h._eye_combined(["a", "b"], extent="kwd", q="g", ring=None)
-    assert _nexts(exc2.value) == [
-        'get {"path": "demo/get", "id": "a", "extent": "kwd", "q": "g"}'
-    ]
-
-
-# ── the verb docstrings (agent-visible) ───────────────────────────────────
 
 
 def test_verb_docstrings_hold_no_old_form_call() -> None:

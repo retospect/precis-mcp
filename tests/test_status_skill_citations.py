@@ -23,7 +23,6 @@ _ID = re.compile(
     r"""(?:"skill/get",\s*"id":\s*"|kind='skill',\s*id=')([a-z0-9][a-z0-9-]*)["']"""
 )
 _LIVE = re.compile(r"\b(build|sha|database|DB|health)\b", re.IGNORECASE)
-_PROMPTS = Path(server.__file__).parent / "data" / "prompts"
 _SKILLS = Path(server.__file__).parent / "data" / "skills"
 _CLAUSE_START = re.compile(r"(?:\.\s|\n)")
 
@@ -41,17 +40,11 @@ def _cites(text: str) -> list[tuple[str, str]]:
 
 def _sources() -> dict[str, str]:
     skill = lambda n: (_SKILLS / n).read_text(encoding="utf-8")
-    prompt = lambda n: (_PROMPTS / n).read_text(encoding="utf-8")
     return {
-        "doctor-prompt": prompt("doctor-prompt.md"),
-        "halt-heal-prompt": prompt("halt-heal-prompt.md"),
         "queue-timeout": server._queue_timeout_message("put", 3.0),
         "server-instructions": server._INSTRUCTIONS,
         "command-tool-description": server._COMMAND_TOOL_DESCRIPTION,
         "job-observe-help": skill("precis-job-observe-help.md"),
-        "ai-contributions-help": skill("precis-ai-contributions-help.md"),
-        "taproot-help": skill("precis-taproot-help.md"),
-        # texts.py:77 still names the static page; gr8888089 owns the fix.
         "mcp-instructions": texts.INSTRUCTIONS,
     }
 
@@ -59,13 +52,10 @@ def _sources() -> dict[str, str]:
 #: The sources that promise live values, or point at the live page, and so
 #: must cite ``precis-status`` at least once.
 _MUST_CITE_STATUS = {
-    "doctor-prompt",
-    "halt-heal-prompt",
     "queue-timeout",
     "server-instructions",
     "job-observe-help",
-    "ai-contributions-help",
-    "taproot-help",
+    "mcp-instructions",
 }
 
 
@@ -95,16 +85,11 @@ def test_live_status_sources_cite_precis_status_exactly(source: str) -> None:
 @pytest.mark.parametrize(
     "source",
     [
-        "doctor-prompt",
-        "halt-heal-prompt",
         "queue-timeout",
         "server-instructions",
         "command-tool-description",
         "job-observe-help",
-        pytest.param(
-            "mcp-instructions",
-            marks=pytest.mark.xfail(reason="texts.py:77 is gr8888089's", strict=False),
-        ),
+        "mcp-instructions",
     ],
 )
 def test_live_value_clauses_cite_precis_status(source: str) -> None:

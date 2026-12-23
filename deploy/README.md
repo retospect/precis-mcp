@@ -12,6 +12,138 @@ from this tree by default, and it is the authoritative deploy path. The only
 per-cluster piece is the gitignored local overlay (`deploy/inventory/` +
 `deploy/.vault-pass`).
 
+## Choose services for an installed worker
+
+Use `worker.yml` to check a single worker unit on Linux or macOS. It does
+not run the cluster bootstrap. The host needs its existing deploy account,
+database connection and pgpass. Use an isolated queue for a trial.
+
+Stage a new release on each target platform. The wheelhouse contains the
+host wheel, installed job providers and their dependencies, with every
+version and SHA-256 pinned in `requirements.txt`. From the release tree,
+run the following as the deployment account in a writable release directory.
+
+```sh
+scripts/stage-worker /path/to/python3.13 /path/to/wheelhouse /opt/precis/worker/releases/example/venv
+```
+
+Each install needs a fresh path. Staging uses local wheels, checks the
+installed dependencies and validates idle mode. It leaves service units alone.
+
+Copy `deploy/inventory.example/worker.yml` to a private overlay. Use the same
+host names as the cluster inventory, a password-free DSN and the new venv.
+Set `precis_worker_services` separately for each machine.
+The existing Linux unit uses `/var/lib/precis` for state and reads pgpass
+from the deploy account's home. Override `precis_worker_home` and
+`precis_worker_pgpass` in the overlay for a different layout.
+
+| Selection | What runs alongside the heartbeat |
+|---|---|
+| `[]` | Nothing |
+| `[derive]` | Consume queued Content vectors, keywords and summaries on a copied database |
+| `[wake_runner, sweeper]` | Wake and maintenance passes |
+| `[embedder]` | Local embedding service configured by the existing embedder role |
+| `[llm_task, draft_turn]` | Short tasks and Drafts editing share one local inference slot |
+| `[draft_docx]` | Drafts Word export on a worker with Pandoc 3 |
+
+Add the desired Drafts jobs to each host's existing list. Install the optional
+`precis-draft` plugin and `precis-corpus` reader on those workers and register
+the Drafts database module first.
+For `draft_turn`, set `precis_worker_llm_model` and `precis_worker_llm_port` to the
+existing loopback model server. The play sets `PRECIS_DRAFT_LOCAL=1` and
+`PRECIS_DRAFT_LOCAL_ONLY=1`. The heartbeat checks the exact model and advertises
+one `llm_task` slot even if both jobs are enabled. The separate `draft_docx` slot
+requires the plugin's Pandoc check to pass. On grouped installations, set
+`precis_draft_workspace_group` to the same group ID used by the submitting app.
+The Load overlay must offer the configured local model by name, alias or
+`local-model` with local billing. Local-only requests show a retry option when
+the model is busy. Other deployments that defer model requests need a
+`wake_runner` in the cluster.
+
+For `derive`, set `precis_worker_embedder_url` to a reachable endpoint.
+It defaults to the local HTTP service on port 8181. Configure the summary
+model route on machines that take this work. The worker checks the copy
+ledger before it claims work. Selecting `embedder` starts the local model
+service and requires the existing `worker-embedder.json` and embedder runtime.
+Choose both names if the same machine should serve and consume embeddings.
+
+From `deploy/`, inspect the installed plan on each assigned machine.
+
+```sh
+ansible-playbook -i inventory/hosts.yml -i /private/worker.yml worker.yml
+```
+
+The default play runs `precis worker --profile all --show-services` as
+`deploy`. It validates registered names and prints selected jobs, executor
+passes and suspensions without opening the queue. For assigned jobs,
+`PRECIS_NODE` and the heartbeat identity (`PRECIS_HOST_NAME`) must match.
+The play sets both to the inventory name. At runtime a zero service
+priority can pause new claims. A positive priority cannot add a job to the
+machine's list. Suspending a job blocks fresh starts while the assigned
+worker continues to monitor its running jobs. Removing it from the list
+also stops monitoring and cancellation on that worker. Drain assigned
+jobs before changing the list and restarting the worker.
+
+For an approved change, drain the previous worker first. Run the same play
+with `--limit maple -e precis_worker_activate_host=maple` to replace the single
+`com.precis.worker` or `precis-worker.service` unit on that host. Keep its old
+venv and assignment until verification. To reverse, drain the new worker
+and reapply the previous unit and release. A separate cluster redeploy that
+manages this same unit can replace the selection.
+
+### Session and dashboard
+
+On the private session service set `PRECIS_JOB_RUN=1` and
+`PRECIS_JOB_LLM_ONLY=1` against the migrated queue. This limits new jobs to
+`llm_task` and enables `get {"path":"job/get","id":"/workers"}` for unscoped
+sessions on that service. Keep the session behind the authenticated proxy.
+The `precis-web` Jobs plugin uses its own read-only database role.
+It does not need a worker account or a new MCP listener.
+
+### Local prompt jobs
+
+Assign `llm_task` to workers with a local OpenAI-compatible inference
+server. Set `precis_worker_llm_model` to an exact ID from
+`http://127.0.0.1:8000/v1/models` and `precis_worker_llm_port` to the
+local port, here `'8000'`. Keep existing services on each machine.
+Workers without a model can keep an empty list or other assignments.
+For servers that support `chat_template_kwargs.enable_thinking`, set
+`precis_worker_llm_disable_thinking: true` to reserve the short output
+budget for the answer. Other servers receive only the standard request fields.
+
+The offline plan checks the port and model settings. At runtime a heartbeat
+offers one `llm_task` slot only while the configured model appears in the
+local catalogue. A missing model, failed probe, suspension or removed
+assignment withdraws the offer. Use `precis llm-task workers` to inspect
+fresh assignments and capacity. A busy worker can still accept queued work.
+The catalogue cannot guarantee a successful generation. Verify each new
+host with a small prompt using `precis llm-task submit td123 --host maple`
+and inspect the returned job with `precis llm-task get jo456`.
+
+The worker calls loopback directly with a 90-second read timeout. A server
+failure or truncated reply fails the job. Inspect its card before resubmitting.
+Drain before changing the assignment. An outstanding pinned job waits for
+that host even if other machines have free slots.
+
+### Task activity
+
+The owner can open **Todos → Log** for a todo or gripe. Workers capture
+task exchanges only for `llm_task`, `llm_ro` and `llm_code` while they hold
+a live claim on a run with a live task parent. Each attempt keeps its own
+masked exchange in `job.run.data.task_log`. It shares the run's retention.
+Do not pass that field to subsequent jobs or include it in diagnostics.
+
+The local worker records the submitted prompt and any visible response,
+including requested tools. It still accepts only a complete text answer
+and never runs a requested tool. Flow sessions use structured CLI events
+to record the task input, visible replies and text tool calls and results.
+The projection excludes private instructions, reasoning, unverified
+comments and whole review bundles. Credential reads and unscoped search
+results are withheld. A single record lookup also needs permission to
+open its source in the browser. Masking catches recognized secrets only.
+Keep queue access restricted. Capture is optional and skips lost claims,
+cancelled work and unavailable storage.
+
 ## Fresh cluster from zero
 
 1. Copy `deploy/inventory.example/` → your private overlay per

@@ -10,9 +10,7 @@ from __future__ import annotations
 import email.message
 import urllib.error
 
-import anthropic
 import httpx
-import openai
 import psycopg
 import psycopg.errors as pge
 import psycopg_pool
@@ -43,12 +41,6 @@ _CASES: dict[type[BaseException], BaseException] = {
     urllib.error.URLError: urllib.error.URLError(_SECRET),
     requests.exceptions.Timeout: requests.exceptions.ReadTimeout(_SECRET),
     requests.exceptions.ConnectionError: requests.exceptions.ConnectionError(_SECRET),
-    openai.APITimeoutError: openai.APITimeoutError(_REQ),
-    openai.APIConnectionError: openai.APIConnectionError(message=_SECRET, request=_REQ),
-    anthropic.APITimeoutError: anthropic.APITimeoutError(_REQ),
-    anthropic.APIConnectionError: anthropic.APIConnectionError(
-        message=_SECRET, request=_REQ
-    ),
     TimeoutError: TimeoutError(_SECRET),
     ConnectionError: ConnectionError(_SECRET),
 }
@@ -134,49 +126,90 @@ def test_wrapped_fault_maps_through_cause_chain() -> None:
         assert isinstance(d.map_boundary_exception(outer), Upstream)
 
 
-def _raise_via_provenance(runtime: PrecisRuntime, exc: BaseException) -> str:
-    # ``provenance`` is replay-safe (``_LOCAL_READ_KINDS``), so transient
-    # faults take the dispatcher's retry path; ``handle`` would bypass it.
-    provenance = runtime.hub.handler_for("provenance")
-    assert provenance is not None
-    original = provenance.get
+@pytest.mark.parametrize("verb", ["get", "put"])
+def test_transient_fault_records_one_call_and_only_replays_reads(
+    copied_memory: PrecisRuntime, monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    from unittest.mock import Mock
+
+    handler = copied_memory.hub.handlers["memory"]
+    receipt, failed = copied_memory.dispatch_with_status(
+        "put", {"kind": "memory", "title": "Retry probe", "text": "Test record"}
+    )
+    assert not failed, receipt
+    address = receipt.split()[1]
+    with copied_memory.live_store.pool.connection() as conn:
+        start = conn.execute(
+            "SELECT coalesce(max(call_id), 0) FROM tool_calls"
+        ).fetchone()
+        assert start is not None
+        if verb == "get":
+            args = {"kind": "memory", "id": address}
+            target = Mock(
+                side_effect=[pge.LockNotAvailable("busy"), handler.get(id=address)]
+            )
+        else:
+            args = {
+                "kind": "memory",
+                "text": "do not replay",
+                "idem_key": "client-only",
+            }
+            target = Mock(side_effect=pge.LockNotAvailable("busy"))
+        monkeypatch.setattr(handler, verb, target)
+        body, failed = copied_memory.dispatch_with_status(verb, args)
+        if verb == "get":
+            assert not failed and address in body
+            assert target.call_count == 2
+        else:
+            assert failed and "[error:Upstream]" in body
+            assert target.call_count == 1
+        assert conn.execute(
+            "SELECT verb, outcome FROM tool_calls WHERE call_id > %s", (start[0],)
+        ).fetchall() == [(verb, "error" if failed else "ok")]
+
+
+def _raise_via_memory(copied_memory: PrecisRuntime, exc: BaseException) -> str:
+    # A local content read is eligible for transient database retry.
+    memory = copied_memory.hub.handler_for("memory")
+    assert memory is not None
+    original = memory.get
 
     def boom(**_kw: object) -> None:
         raise exc
 
-    provenance.get = boom
+    memory.get = boom
     try:
-        return runtime.dispatch("get", {"kind": "provenance", "id": "10.1000/x"})
+        return copied_memory.dispatch("get", {"kind": "memory", "id": "me12"})
     finally:
-        provenance.get = original
+        memory.get = original
 
 
 @pytest.mark.parametrize("cls", list(_CASES), ids=lambda c: c.__name__)
 def test_dispatch_renders_upstream_not_internal(
-    runtime: PrecisRuntime, cls: type[BaseException]
+    copied_memory: PrecisRuntime, cls: type[BaseException]
 ) -> None:
-    out = _raise_via_provenance(runtime, _CASES[cls])
+    out = _raise_via_memory(copied_memory, _CASES[cls])
     assert "[error:Upstream]" in out
     assert "[error:Internal]" not in out
     assert "next:" in out and "retry" in out
     assert "hunter2" not in out and "10.9.8.7" not in out
 
 
-def test_dispatch_internal_names_a_next_step(runtime: PrecisRuntime) -> None:
-    out = _raise_via_provenance(runtime, KeyError("zz"))
+def test_dispatch_internal_names_a_next_step(copied_memory: PrecisRuntime) -> None:
+    out = _raise_via_memory(copied_memory, KeyError("zz"))
     assert "[error:Internal]" in out and "KeyError" in out
     assert "next:" in out and "gripe" in out
 
 
 def test_handler_upstream_does_not_leak_library_text(
-    runtime: PrecisRuntime,
+    copied_memory: PrecisRuntime,
 ) -> None:
     try:
         raise OSError("[Errno 61] Connection refused (_ssl.c:993) hunter2")
     except OSError as lib:
         err = Upstream(f"chem: no source answered: {lib}")
         err.__cause__ = lib
-    out = _raise_via_provenance(runtime, err)
+    out = _raise_via_memory(copied_memory, err)
     assert "[error:Upstream]" in out
     assert "hunter2" not in out and "_ssl.c" not in out and "Errno" not in out
     assert "OSError" in out and "next:" in out
@@ -303,7 +336,7 @@ def test_scrub_strips_driver_noise_from_kept_vendor_text() -> None:
     assert "3 attempts exhausted" in e.cause
 
 
-def test_dispatch_renders_vendor_error_status(runtime: PrecisRuntime) -> None:
+def test_dispatch_renders_vendor_error_status(copied_memory: PrecisRuntime) -> None:
     from precis.utils.http import VendorError
 
     err = _upstream_from(
@@ -313,6 +346,6 @@ def test_dispatch_renders_vendor_error_status(runtime: PrecisRuntime) -> None:
             status=403,
         )
     )
-    out = _raise_via_provenance(runtime, err)
+    out = _raise_via_memory(copied_memory, err)
     assert "[error:Upstream]" in out and "HTTP 403" in out
     assert ": VendorError" not in out

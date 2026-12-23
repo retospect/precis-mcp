@@ -1,12 +1,8 @@
-"""Guard all job-row SQL without importing the app or using a DB.
+"""Guard job SQL without importing the app or using a database.
 
-Every Python file under src is checked for job kind equality and mixed
-kind lists. Four string expressions remain outside jobrows: user-facing
-prose covered by READ_ALLOWANCES, with no remaining SQL expressions.
-By-number job writes and reads are also checked in the emptied functions:
-SQL touching refs, ref_tags or chunks with a bound ref_id or parent_id must
-live in jobrows, except counted reads of other rows. The 279 generic or
-mixed-kind by-number sites and 10 unknown sites are outside this guard.
+Every Python module is checked for direct job queries. Also guard operations
+using a bound ref_id across the native worker and the job handler, including
+new methods. The generic todo modules have narrower, named checks.
 """
 
 from __future__ import annotations
@@ -36,116 +32,39 @@ UPDATE_REFS = re.compile(r"\bUPDATE\s+refs\b", re.IGNORECASE)
 # reads of its file move into jobrows.
 LOCKS_ANOTHER_ROW: dict[str, int] = {}
 
-# file -> count. These are prose shown to users, not SQL.
-READ_ALLOWANCES: dict[str, int] = {
-    "precis/cli/jobs_admin.py": 1,  # force-kill command help
-    "precis/cli/registry.py": 1,  # force-kill command registry description
-    "precis/cli/schema_doc.py": 1,  # generated schema documentation explanation
-    "precis/workers/registry.py": 1,  # planner service description
-}
-
-# UPDATE refs statements that stay in a function of EMPTIED_FUNCTIONS because
-# they write a row that is not a job: (module, function) -> how many.
-WRITES_ANOTHER_ROW = {
-    # marks the reviewed todo
-    ("workers/run_quality.py", "mint_review"): 1,
-}
-
-# Functions whose by-number job writes moved in this run, including further
-# writes found in the edited files. Qualified names include nested functions.
-EMPTIED_FUNCTIONS = (
-    ("workers/executors/_common.py", "claim_executor_jobs._stamp_lease_identity"),
-    ("workers/executors/_common.py", "claim_executor_jobs._finish_claim"),
-    ("workers/executors/_common.py", "renew_lease_if_mine"),
-    ("workers/executors/_common.py", "yield_claim"),
-    ("workers/executors/_common.py", "release_job_reservation"),
-    ("workers/executors/_common.py", "park_job_until"),
-    ("workers/executors/_common.py", "handle_memory_kill"),
-    ("workers/executors/_common.py", "set_meta"),
-    ("workers/executors/claude_docker.py", "_claim"),
-    ("workers/executors/claude_docker.py", "_poll_job"),
-    ("workers/executors/claude_docker.py", "_requeue_for_stage"),
-    ("workers/executors/claude_inproc.py", "run_claude_inproc_pass._claim_slots"),
-    ("workers/executors/coordinator.py", "run_coordinator_pass"),
-    ("workers/executors/coordinator.py", "_persist_dispatch_result"),
-    ("workers/executors/devin_api.py", "run_devin_api_pass"),
-    ("workers/executors/devin_api.py", "_requeue"),
-    ("workers/executors/job_inproc.py", "run_job_inproc_pass"),
-    ("workers/executors/ssh_node.py", "run_ssh_node_pass"),
-    ("workers/executors/ssh_node.py", "_poll_step"),
-    ("workers/executors/ssh_node.py", "_reap_detached_job"),
-    ("workers/executors/ssh_node.py", "_pin_to_submitting_node"),
-    ("workers/executors/ssh_node.py", "_run_one"),
-    ("workers/wake_runner.py", "_clear_lease"),
-    ("workers/repo_lease.py", "release"),
-    ("workers/repo_lease.py", "acquire"),
-    ("handlers/job.py", "JobHandler._retry_job"),
-    ("store/_tags_ops.py", "_stamp_job_completion"),
-    ("workers/run_quality.py", "mint_review"),
-    ("workers/sweeper.py", "_gc_transcripts"),
-    ("plans/outcome.py", "record_verdict"),
-)
+READ_ALLOWANCES: dict[str, int] = {}
 
 
-# Functions whose job-only by-number SQL lives in jobrows.
+def _native_job_modules() -> list[Path]:
+    base = SRC / "precis"
+    workers = base / "workers"
+    return sorted(
+        {
+            base / "handlers/job.py",
+            *workers.glob("claim_*.py"),
+            *(workers / "executors").rglob("*.py"),
+            *(
+                workers / f"{name}.py"
+                for name in (
+                    "admission",
+                    "footprint_admission",
+                    "heartbeat",
+                    "run_state",
+                    "sweeper",
+                    "sweep_runs",
+                    "wake_runner",
+                )
+            ),
+        }
+    )
+
+
 BY_NUMBER_EMPTIED = (
-    ("precis/handlers/_numeric_ref.py", "NumericRefHandler.tag"),
-    ("precis/handlers/job.py", "JobHandler._delete"),
-    ("precis/handlers/job.py", "JobHandler._extend_job"),
-    ("precis/handlers/job.py", "JobHandler._live_job_snapshot"),
-    ("precis/handlers/job.py", "JobHandler._refuse_job_delete"),
-    ("precis/handlers/job.py", "JobHandler._retarget_job"),
-    ("precis/handlers/job.py", "JobHandler.put"),
-    ("precis/quest/pourbaix_map.py", "scan_jobs_many"),
-    ("precis/store/_draft_ops.py", "DraftStore.job_fail_reason"),
-    ("precis/store/job_artifacts.py", "write_artifact"),
     ("precis/todorows/activity.py", "todo_children_created_since"),
     ("precis/todorows/data.py", "metadata"),
     ("precis/todorows/data.py", "sandbox_harvest_folder_id"),
-    ("precis/todo/views.py", "_latest_job_event_reasons"),
-    ("precis/todo/work_view.py", "_job_sentences"),
     ("precis/utils/job_bubble.py", "_is_infra_failure"),
     ("precis/utils/job_bubble.py", "_lookup_parent"),
-    ("precis/workers/child_compute.py", "job_stop_reason"),
-    ("precis/workers/executors/_common.py", "claim_executor_jobs._finish_claim"),
-    ("precis/workers/executors/_common.py", "handle_memory_kill._act"),
-    ("precis/workers/executors/_common.py", "is_cancel_requested"),
-    ("precis/workers/executors/_common.py", "park_job_until"),
-    ("precis/workers/executors/_common.py", "release_job_reservation"),
-    ("precis/workers/executors/_common.py", "yield_claim"),
-    ("precis/workers/executors/_sandbox_harvest.py", "_link_supersedes_lineage"),
-    ("precis/workers/executors/_sandbox_stage.py", "get_stage"),
-    ("precis/workers/executors/claude_docker.py", "_duration_seconds"),
-    ("precis/workers/executors/claude_docker.py", "_reap_orphan_read_mcp"),
-    ("precis/workers/executors/claude_inproc.py", "_build_job_result_text"),
-    ("precis/workers/executors/claude_inproc.py", "_job_params"),
-    ("precis/workers/executors/claude_inproc.py", "_parent_todo_id"),
-    ("precis/workers/executors/coordinator.py", "_children_wake_deadline_s"),
-    ("precis/workers/executors/ssh_node.py", "_dispatch_bounded"),
-    ("precis/workers/executors/ssh_node.py", "_kill_and_terminalize"),
-    ("precis/workers/executors/ssh_node.py", "_persist_detached_handle"),
-    ("precis/workers/executors/ssh_node.py", "_reconcile_mid_submit"),
-    ("precis/workers/factory_rescue.py", "_breaker_wait_started"),
-    ("precis/workers/job_types/briefing.py", "_request_retry"),
-    ("precis/workers/job_types/graph_garden.py", "_on_failed"),
-    ("precis/workers/job_types/memory_triage.py", "_evidence"),
-    ("precis/workers/job_types/survey_extract.py", "_phase_await"),
-    ("precis/workers/job_types/survey_extract.py", "_phase_extract"),
-    ("precis/workers/job_types/survey_extract.py", "_survey_dispatch"),
-    ("precis/workers/survey_requeue.py", "_job_status"),
-    ("precis/workers/survey_requeue.py", "_sweep_revision_requests"),
-    ("precis/workers/survey_requeue.py", "requeue_after_body_replace"),
-    ("precis/workers/sweeper.py", "_reap_overqueued"),
-    ("precis/workers/wake_runner.py", "_cancel_parked"),
-    ("precis/workers/wake_runner.py", "_requeue"),
-    ("precis/workers/wake_runner.py", "_requeue_degraded"),
-    ("precis/workers/wake_runner.py", "_still_in"),
-    ("precis/workers/wake_runner.py", "_tag_present"),
-    ("precis_pathway/seed_job.py", "_harvest_scratch"),
-    ("precis_pathway/seed_job.py", "_job_stamped"),
-    ("precis_web/routes/status.py", "_now_jobs"),
-    ("precis_web/routes/todo.py", "_job_notes"),
-    ("precis_web/routes/todo.py", "_parent_todo_id"),
 )
 
 
@@ -156,8 +75,6 @@ BY_NUMBER_ALLOWANCES = {
     # The owning todo's metadata and newly created child count are content reads.
     ("precis/todorows/data.py", "metadata"): 1,
     ("precis/todorows/activity.py", "todo_children_created_since"): 1,
-    # The title cohort contains quest numbers resolved from the job metadata.
-    ("precis_web/routes/status.py", "_now_jobs"): 1,
 }
 
 ROW_TABLE = re.compile(
@@ -330,27 +247,21 @@ class TestJobrowsBoundary(unittest.TestCase):
         self.assertEqual(stale, [], "LOCKS_ANOTHER_ROW allows more than is there")
 
     def test_by_number_writes_were_removed(self) -> None:
-        trees = {}
-        violations = []
-        for module, name in EMPTIED_FUNCTIONS:
-            path = SRC / "precis" / module
-            if module not in trees:
-                trees[module] = _functions(
-                    ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-                )
-            self.assertIn(
-                name, trees[module], f"Missing guarded function {module}:{name}"
-            )
-            lines = [
-                line
-                for line, sql in _strings(trees[module][name])
-                if UPDATE_REFS.search(sql)
-            ]
-            if len(lines) != WRITES_ANOTHER_ROW.get((module, name), 0):
-                violations.append(f"precis/{module}:{lines} ({name})")
-        self.assertEqual(
-            violations, [], "By-number UPDATE refs remains:\n" + "\n".join(violations)
-        )
+        for path in [*_native_job_modules(), SRC / "precis/store/_tags_ops.py"]:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            lines = [line for line, sql in _strings(tree) if UPDATE_REFS.search(sql)]
+            with self.subTest(path=path):
+                self.assertEqual(lines, [], f"Legacy ref writes in {path} at {lines}")
+
+    def test_native_job_modules_do_not_access_legacy_rows_by_number(self) -> None:
+        paths = _native_job_modules()
+        self.assertIn(SRC / "precis/workers/executors/_common.py", paths)
+        self.assertIn(SRC / "precis/workers/claim_gates.py", paths)
+        for path in paths:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            lines = [line for line, sql in _strings(tree) if _by_number_sql(sql)]
+            with self.subTest(path=path):
+                self.assertEqual(lines, [], f"Bound ref id in {path} at {lines}")
 
     def test_by_number_sql_was_removed(self) -> None:
         trees = {}

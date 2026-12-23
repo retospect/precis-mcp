@@ -1,33 +1,37 @@
-"""Unschedulable-job detection (slice 6d).
-
-A queued job that requires a capability no host advertises, with no
-``target_node`` pin to fall back on, can never be placed — the sweeper
-raises a ``warn`` alert so the gap is visible. Pinned jobs (which still run
-via the node gate) and jobs whose capability IS advertised are not flagged.
-
-gr333205: an advertisement only counts as live where its host's
-``host_heartbeat`` is fresh — a retired daemon's frozen ``resource_slots``
-row (the retract-on-absent discipline only runs inside a live heartbeat
-pass) must not silently suppress the alert forever.
-"""
+"""Queue and placement alerts for native jobs and content parents."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
 import pytest
 
+from precis import jobrun
+from precis.content import bind
 from precis.store import Store
-from precis.store.types import Tag
+from precis.testing import jobrun as fixtures
+from precis.workers import job_types
 from precis.workers.sweeper import _alert_unschedulable_jobs
 
+job_store_connection = fixtures.job_store_connection
+job_run_enabled = fixtures.job_run_enabled
+pytestmark = pytest.mark.usefixtures("job_run_enabled")
 
-def _queue(store: Store, meta: dict[str, object], parent_id: int | None = None) -> int:
-    ref = store.insert_ref(
-        kind="job", slug=None, title="j", meta=meta, parent_id=parent_id
-    )
-    store.add_tag(
-        ref.id, Tag.closed("STATUS", "queued"), set_by="agent", replace_prefix=True
-    )
-    return ref.id
+
+def _queue(store: Store, meta: dict[str, Any], parent_id: int | None = None) -> int:
+    with store.tx() as conn:
+        return jobrun.put(
+            conn,
+            meta["job_type"],
+            meta["executor"],
+            "worker",
+            parent=parent_id,
+            requires=meta.get("requires"),
+            params=meta.get("params"),
+            target_host=meta.get("params", {}).get("target_node"),
+            data={k: meta[k] for k in ("serves_parent_wait",) if k in meta},
+        )[0]
 
 
 def _upsert_host_heartbeat(store: Store, host: str, *, age_minutes: float) -> None:
@@ -76,7 +80,8 @@ def test_pinned_job_not_flagged(store: Store) -> None:
     jid = _queue(
         store,
         {
-            "job_type": "struct_relax",
+            "job_type": "demo",
+            "requires": {"gpu": 1},
             "executor": "x",
             "params": {"target_node": "spruce"},
         },
@@ -130,24 +135,42 @@ def test_no_requires_not_flagged(store: Store) -> None:
     assert _alert_open(store, f"unschedulable:{jid}") is False
 
 
-def test_login_gated_lane_token_names_the_missing_login(store: Store) -> None:
-    """gr782157: a ``codex_bin`` token no host advertises usually means the
-    builder's CLI is logged out, not that the binary is absent — the probe
-    folds the login in. The alert detail says so, so a reader provisions a
-    login rather than a binary."""
+@pytest.mark.parametrize("executor", ["coordinator", "job_inproc"])
+@pytest.mark.parametrize(
+    "mode,advertised,alert",
+    [("model", False, True), ("model", True, False), ("local", False, False)],
+)
+def test_conditional_tool_need_selects_the_right_alert(
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    executor: str,
+    mode: str,
+    advertised: bool,
+    alert: bool,
+) -> None:
+    spec = job_types.JobTypeSpec(
+        name="demo_tool",
+        params_schema={"type": "object"},
+        compatible_executors=frozenset({executor}),
+        requires=frozenset(),
+        description="Conditional tool",
+        conditional_requires=lambda params: (
+            frozenset({"codex_bin"}) if params.get("mode") == "model" else frozenset()
+        ),
+        dispatch=lambda *_: None,
+    )
+    monkeypatch.setitem(job_types._REGISTRY, spec.name, spec)
+    if advertised:
+        store.sync_host_resource_slots("ash", {"codex_bin": 1})
+        _upsert_host_heartbeat(store, "ash", age_minutes=0)
     jid = _queue(
-        store,
-        {
-            "job_type": "run_slice",
-            "executor": "ssh_node",
-            "adapter": "codex_exec",
-            "params": {},
-        },
+        store, {"job_type": "demo_tool", "executor": executor, "params": {"mode": mode}}
     )
     _alert_unschedulable_jobs(store)
-    assert _alert_open(store, f"unschedulable:{jid}") is True
-    detail = _alert_detail(store, f"unschedulable:{jid}") or ""
-    assert "codex_bin" in detail and "codex login" in detail
+    assert _alert_open(store, f"unschedulable:{jid}") is alert
+    if alert:
+        detail = _alert_detail(store, f"unschedulable:{jid}") or ""
+        assert "codex_bin" in detail and "codex login" in detail
 
 
 def test_alert_resolves_once_capability_is_advertised(store: Store) -> None:
@@ -174,95 +197,8 @@ def test_alert_resolves_once_job_leaves_queued(store: Store) -> None:
     _alert_unschedulable_jobs(store)
     assert _alert_open(store, f"unschedulable:{jid}") is True
 
-    store.add_tag(
-        jid, Tag.closed("STATUS", "cancelled"), set_by="agent", replace_prefix=True
-    )
-    _alert_unschedulable_jobs(store)
-    assert _alert_open(store, f"unschedulable:{jid}") is False
-
-
-# ── coordinator job-type capability (gr335087) ────────────────────────────
-#
-# ``quest_tick``'s ``claude_bin`` requirement is enforced at CLAIM time via
-# the job_type's own declared ``JobTypeSpec.requires``
-# (``workers/executors/_common.py``'s ``job_type_requires`` /
-# ``_coordinator_capability_ok``), NOT ``effective_requires``'s
-# ``ServiceSpec.requires``/resource_slots reservation (unsafe for a
-# Yield-heavy coordinator job — see that function's docstring) — so this
-# alert must fold ``job_type_requires`` in for a ``coordinator``-executed row
-# too, or a fleet where literally no host ever advertises ``claude_bin``
-# would starve ``quest_tick`` silently instead of paging.
-
-
-def test_coordinator_job_type_requires_flagged_when_unadvertised(store: Store) -> None:
-    jid = _queue(
-        store,
-        {"job_type": "quest_tick", "executor": "coordinator", "params": {}},
-    )
-    _alert_unschedulable_jobs(store)
-    assert _alert_open(store, f"unschedulable:{jid}") is True
-
-
-def test_coordinator_job_type_requires_not_flagged_when_advertised(
-    store: Store,
-) -> None:
-    store.sync_host_resource_slots("maple", {"claude_bin": 1})
-    _upsert_host_heartbeat(store, "maple", age_minutes=0.5)
-    jid = _queue(
-        store,
-        {"job_type": "quest_tick", "executor": "coordinator", "params": {}},
-    )
-    _alert_unschedulable_jobs(store)
-    assert _alert_open(store, f"unschedulable:{jid}") is False
-
-
-def test_non_coordinator_executor_does_not_pick_up_job_type_requires(
-    store: Store,
-) -> None:
-    """The fold-in is scoped to lanes that pass
-    ``check_job_type_requires=True`` (``coordinator``, ``job_inproc``) — a
-    job_type that happens to declare capability tokens but runs under a
-    DIFFERENT executor (already protected by its own mechanism — e.g.
-    ``claude_inproc`` is gated by static pass registration, not this
-    alert) must not gain a NEW alert surface it never had before this
-    change."""
-    jid = _queue(
-        store,
-        {"job_type": "quest_tick", "executor": "claude_inproc", "params": {}},
-    )
-    _alert_unschedulable_jobs(store)
-    assert _alert_open(store, f"unschedulable:{jid}") is False
-
-
-def test_job_inproc_upload_pull_flagged_when_staging_unadvertised(
-    store: Store,
-) -> None:
-    """gr537770: a ``paper_pull`` upload leg whose ``upload_staging``
-    token no host advertises is unschedulable too — the params-
-    conditional fold reaches it via ``job_type_requires``."""
-    jid = _queue(
-        store,
-        {
-            "job_type": "paper_pull",
-            "executor": "job_inproc",
-            "params": {"ref_id": 1, "upload_sha": "ab" * 32},
-        },
-    )
-    _alert_unschedulable_jobs(store)
-    assert _alert_open(store, f"unschedulable:{jid}") is True
-
-
-def test_job_inproc_url_pull_not_flagged(store: Store) -> None:
-    """``conditional_requires`` keys on ``upload_sha`` — the ``url`` leg
-    declares nothing and earns no alert."""
-    jid = _queue(
-        store,
-        {
-            "job_type": "paper_pull",
-            "executor": "job_inproc",
-            "params": {"ref_id": 1, "url": "https://x/y.pdf"},
-        },
-    )
+    with store.tx() as conn:
+        assert jobrun.close(conn, jid, "cancelled")
     _alert_unschedulable_jobs(store)
     assert _alert_open(store, f"unschedulable:{jid}") is False
 
@@ -275,27 +211,20 @@ def _queue_aged_job(
     prio: int | None,
     queued_min_ago: float,
 ) -> int:
-    """A claimable ``job_inproc`` job whose STATUS tag stamp is aged —
-    the queue clock the claim order reads (``ref_tags.created_at``)."""
-    meta: dict[str, object] = {
-        "job_type": job_type,
-        "executor": "job_inproc",
-        "params": {},
-    }
-    if origin is not None:
-        meta["origin"] = origin
-    ref = store.insert_ref(kind="job", slug=None, title="j", meta=meta, prio=prio)
-    store.add_tag(
-        ref.id, Tag.closed("STATUS", "queued"), set_by="agent", replace_prefix=True
-    )
-    with store.pool.connection() as conn:
-        conn.execute(
-            "UPDATE ref_tags SET created_at = now() - "
-            "make_interval(mins => %s) WHERE ref_id = %s",
-            (queued_min_ago, int(ref.id)),
+
+    with store.tx() as conn:
+        n, _ = jobrun.put(
+            conn,
+            job_type,
+            "job_inproc",
+            "worker",
+            origin=origin or "background",
+            prio=prio or 5,
         )
-        conn.commit()
-    return int(ref.id)
+        fixtures.seed_run_fields(
+            conn, n, queued_at=datetime.now(UTC) - timedelta(minutes=queued_min_ago)
+        )
+        return n
 
 
 def test_starved_control_alert_fires_on_aged_recurring(store: Store) -> None:
@@ -305,21 +234,21 @@ def test_starved_control_alert_fires_on_aged_recurring(store: Store) -> None:
 
     poll = _queue_aged_job(
         store,
-        job_type="release_poll",
+        job_type="control",
         origin="recurring",
         prio=2,
         queued_min_ago=20,
     )
     _queue_aged_job(
         store,
-        job_type="derived_drain",
+        job_type="bulk",
         origin="background",
         prio=8,
         queued_min_ago=60,
     )
     _queue_aged_job(
         store,
-        job_type="release_poll",
+        job_type="control",
         origin="recurring",
         prio=2,
         queued_min_ago=2,
@@ -340,21 +269,14 @@ def test_starved_control_alert_self_resolves(store: Store) -> None:
     — a drained queue leaves no open alert."""
     from precis.workers.sweeper import _alert_starved_control_jobs
 
-    _queue_aged_job(
-        store,
-        job_type="release_poll",
-        origin="recurring",
-        prio=2,
-        queued_min_ago=20,
+    poll = _queue_aged_job(
+        store, job_type="control", origin="recurring", prio=2, queued_min_ago=20
     )
     _alert_starved_control_jobs(store)
     assert _alert_open(store, "control:job_inproc") is True
-    with store.pool.connection() as conn:
-        conn.execute(
-            "UPDATE ref_tags SET created_at = now() "
-            "WHERE ref_id IN (SELECT ref_id FROM ref_tags)"
-        )
-        conn.commit()
+
+    with store.tx() as conn:
+        assert jobrun.close(conn, poll, "cancelled")
     assert _alert_starved_control_jobs(store) == 0
     assert _alert_open(store, "control:job_inproc") is False
 
@@ -373,14 +295,14 @@ def test_starved_control_alert_not_hidden_by_bulk_backlog(
     for _ in range(5):
         _queue_aged_job(
             store,
-            job_type="derived_drain",
+            job_type="bulk",
             origin="background",
             prio=8,
             queued_min_ago=60,
         )
     _queue_aged_job(
         store,
-        job_type="release_poll",
+        job_type="control",
         origin="recurring",
         prio=2,
         queued_min_ago=20,
@@ -389,26 +311,15 @@ def test_starved_control_alert_not_hidden_by_bulk_backlog(
     assert _alert_open(store, "control:job_inproc") is True
 
 
-# ── parent-pause alert (gr575883) ────────────────────────────────────────
-#
-# A queued job on a parent-gated executor (ssh_node / claude_docker /
-# devin_api) whose parent todo carries an open pause tag can never be
-# claimed — the alert names the blocking tags, the operator-visible twin
-# of the claim gate's parent exclusion.
-
-
 def _paused_parent(store: Store, *tags: str, status: str | None = None) -> int:
-    parent = store.insert_ref(kind="todo", slug=None, title="p", meta={})
-    if status is not None:
-        store.add_tag(
-            parent.id,
-            Tag.closed("STATUS", status),
-            set_by="agent",
-            replace_prefix=True,
+
+    with store.tx() as conn:
+        content = bind(conn, actor="worker")
+        parent = content.put("memory", title="p")
+        content.tag(
+            parent.id, add=list(tags) + ([f"STATUS:{status}"] if status else [])
         )
-    for tag in tags:
-        store.add_tag(parent.id, Tag.open(tag), set_by="system")
-    return parent.id
+        return parent.id
 
 
 def test_parent_paused_job_is_flagged(store: Store) -> None:

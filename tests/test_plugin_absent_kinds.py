@@ -29,7 +29,6 @@ from precis.runtime import PrecisRuntime
 from precis.runtime.dispatch import KIND_NOT_INSTALLED_NOTE
 from precis.store import Migrator, Store
 from precis.store.migrate import MigrationSource
-from precis.store.types import Tag
 from precis.workers.executors import _common
 from precis.workers.executors._common import claim_executor_jobs
 from tests.conftest import MIGRATIONS_DIR, _active_dsn
@@ -46,7 +45,7 @@ def _runtime(store: Store) -> PrecisRuntime:
     )
 
 
-def test_get_of_a_ref_of_an_uninstalled_kind_answers_with_title_and_note(
+def test_archived_kind_keeps_its_data_outside_the_active_surface(
     store: Store,
 ) -> None:
     ref = store.insert_ref(kind="pcb", slug="split-board", title="Sensor board\nrev A")
@@ -54,10 +53,10 @@ def test_get_of_a_ref_of_an_uninstalled_kind_answers_with_title_and_note(
     assert rt.hub.handler_for("pcb") is None, "the core serves no pcb kind"
     for ident in ("split-board", ref.id, f"pb{ref.id}"):
         out = rt.dispatch("get", {"kind": "pcb", "id": ident})
-        assert "[error" not in out, out
-        assert "Sensor board" in out
-        assert KIND_NOT_INSTALLED_NOTE in out
-        assert "data intact" in out
+        assert "[error:Unsupported]" in out, out
+        assert "Sensor board" not in out
+    kept = store.get_ref(kind="pcb", id=ref.id)
+    assert kept is not None and kept.title == ref.title
 
 
 def test_get_of_a_missing_ref_of_an_uninstalled_kind_is_still_an_error(
@@ -83,79 +82,40 @@ def test_a_gated_off_kind_keeps_its_own_refusal(store: Store) -> None:
     assert "[error" in out
 
 
-# ── 2. job rows of a type nobody serves ──────────────────────────────────
+from precis import jobrun
+from precis.testing import jobrun as fixtures
+from tests.test_job_swap_2 import worker_setup  # noqa: F401
+
+job_store_connection = fixtures.job_store_connection
+job_run_enabled = fixtures.job_run_enabled
 
 
-def _real_installed_job_types() -> list[str]:
-    from precis.workers.job_types import known_job_types
-
-    return known_job_types()
-
-
-def _queue_job(store: Store, *, executor: str, job_type: str | None) -> int:
-    meta: dict[str, Any] = {"executor": executor, "params": {}}
-    if job_type is not None:
-        meta["job_type"] = job_type
-    ref = store.insert_ref(kind="job", slug=None, title=f"job {job_type}", meta=meta)
-    store.add_tag(
-        ref.id, Tag.closed("STATUS", "queued"), set_by="agent", replace_prefix=True
-    )
-    return int(ref.id)
-
-
-def _claimed_ids(store: Store, executor: str) -> list[int]:
-    with store.pool.connection() as conn:
-        rows = claim_executor_jobs(conn, executor=executor, limit=50)
-        conn.rollback()
-    return [r[0] for r in rows]
-
-
-def test_job_of_an_uninstalled_type_is_not_claimed_and_is_left_queued(
-    store: Store, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.usefixtures("job_run_enabled", "worker_setup")
+def test_uninstalled_type_waits_for_the_provider(
+    job_store_connection: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    monkeypatch.setattr(_common, "installed_job_types", _real_installed_job_types)
-    ex = "test_absent_job_type"
-    orphan = _queue_job(store, executor=ex, job_type="pcb_place")
-    known = _queue_job(store, executor=ex, job_type="embed_batch")
-    untyped = _queue_job(store, executor=ex, job_type=None)
-    _common._UNINSTALLED_NOTED_AT = None
+    conn = job_store_connection
+    available = ["present"]
+    monkeypatch.setattr(_common, "installed_job_types", lambda: available)
+    monkeypatch.setattr(_common, "_UNINSTALLED_NOTED_AT", None)
+    waiting, _ = jobrun.put(conn, "absent", "job_inproc", "worker")
+    known, _ = jobrun.put(conn, "present", "job_inproc", "worker")
+    before = jobrun.get(conn, waiting)
+
+    def claimed() -> list[int]:
+        return [
+            n for n, _, _ in claim_executor_jobs(conn, executor="job_inproc", limit=5)
+        ]
+
     with caplog.at_level("INFO", logger=_common.log.name):
-        first = _claimed_ids(store, ex)
-        second = _claimed_ids(store, ex)
-    assert orphan not in first and orphan not in second
-    assert known in first and untyped in first
-    # one status line, naming the type and its row count, not one per pass
-    lines = [
-        r.getMessage() for r in caplog.records if "no installed spec" in r.getMessage()
-    ]
-    assert len(lines) == 1, lines
-    assert "pcb_place x1" in lines[0]
-    # the row itself is untouched: still queued, never failed, no lease
-    with store.pool.connection() as conn:
-        status = conn.execute(
-            "SELECT t.value FROM ref_tags rt JOIN tags t ON t.tag_id = rt.tag_id "
-            "WHERE rt.ref_id = %s AND t.namespace = 'STATUS'",
-            (orphan,),
-        ).fetchall()
-    assert [r[0] for r in status] == ["queued"]
-
-
-def test_the_row_becomes_claimable_when_its_type_is_installed(
-    store: Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    ex = "test_absent_job_type_installed"
-    monkeypatch.setattr(_common, "installed_job_types", _real_installed_job_types)
-    orphan = _queue_job(store, executor=ex, job_type="plugin_only_type")
-    assert orphan not in _claimed_ids(store, ex)
-    from precis.workers import job_types
-
-    monkeypatch.setattr(
-        job_types, "known_job_types", lambda: ["plugin_only_type", "embed_batch"]
-    )
-    assert orphan in _claimed_ids(store, ex)
-
-
-# ── 3 + 4. the migrator and the baseline ─────────────────────────────────
+        assert claimed() == [known]
+        assert not claimed()
+    assert jobrun.get(conn, waiting) == before
+    assert sum("absent x1" in r.getMessage() for r in caplog.records) == 1
+    available.append("absent")
+    assert claimed() == [waiting]
 
 
 def _plugin_dir(tmp_path: Path) -> Path:
@@ -260,43 +220,6 @@ def test_kind_hook_finds_a_static_method_on_an_installed_handler(
     assert hook is not None and hook(1) == 2
     assert kind_hook("fakekind", "missing") is None
     assert kind_hook("other", "a_hook") is None
-
-
-def test_bridge_for_an_uninstalled_kind_is_none_and_memory_is_the_cores() -> None:
-    from precis.checklist.status import bridge_for
-
-    assert bridge_for("pcb") is None
-    assert bridge_for("memory") is not None
-
-
-def test_drc_clean_gate_stays_closed_without_the_pcb_kind(store: Store) -> None:
-    from datetime import UTC, datetime
-
-    from precis.plans import gates
-
-    ref = store.insert_ref(kind="pcb", slug="gate-board", title="Gate board")
-    verdict = gates._drc_clean(
-        store, {"board": "gate-board"}, todo_id=1, now=datetime.now(UTC)
-    )
-    assert verdict.open is False
-    assert "not installed" in verdict.why
-    assert ref.id
-
-
-def test_evaluators_merge_in_what_installed_kinds_contribute(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from precis import dispatch
-    from precis.workers import auto_check_evaluators as ev
-
-    monkeypatch.setattr(
-        dispatch,
-        "iter_kind_hooks",
-        lambda name, hub=None: [("fakekind", _FakeHandler.evaluators)],
-    )
-    merged = ev.evaluators()
-    assert "t" in merged and "time_past" in merged
-    assert "t" not in ev.REGISTRY
 
 
 def test_attach_ops_adds_plugin_operations_and_refuses_a_clash() -> None:

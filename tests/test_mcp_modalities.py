@@ -284,24 +284,19 @@ def test_resources_list_enumerates_skills_only(
         )
 
 
-def test_resources_templates_list_advertises_paper_template(
-    runtime_with_store: PrecisRuntime,
+def test_resource_templates_follow_the_enabled_host(
+    copied_memory: PrecisRuntime,
 ) -> None:
-    """``resources/templates/list`` must surface ``precis://paper/{id}``
-    so modern clients can offer slug autocomplete without the server
-    enumerating every paper."""
+    """The Memory-only fixture should advertise exactly what it serves."""
     from mcp.server.fastmcp import FastMCP
 
     server = FastMCP("test")
-    register_resources(server, runtime_with_store)
+    register_resources(server, copied_memory)
 
     templates = asyncio.run(server.list_resource_templates())
     uri_templates = {t.uriTemplate for t in templates}
 
-    # Paper, memory, todo all need to be reachable as templates.
-    assert "precis://paper/{id}" in uri_templates
-    assert "precis://memory/{id}" in uri_templates
-    assert "precis://todo/{id}" in uri_templates
+    assert uri_templates == {"precis://memory/{id}", "precis://skill/{id}"}
 
 
 def test_resource_read_dispatches_to_runtime(
@@ -331,28 +326,22 @@ def test_resource_read_dispatches_to_runtime(
 
 
 def test_resource_read_numeric_id_kind_coerces(
-    runtime_with_store: PrecisRuntime,
+    copied_memory: PrecisRuntime,
 ) -> None:
     """For numeric-id kinds (memory, todo, …) the URI ``id`` arrives
     as a string from the URI parser; the read path must coerce to
     int before dispatching."""
     from mcp.server.fastmcp import FastMCP
 
-    # Seed a memory so we have a real ref to read.
-    runtime_with_store.dispatch("put", {"kind": "memory", "text": "modality probe"})
-    # Most-recent ref is what was just inserted.  We don't know its
-    # numeric id without a search, so look it up via /recent.
-    listing = runtime_with_store.dispatch("get", {"kind": "memory", "id": "/recent"})
-    # The listing renders ids as handles (``me<N>``, td707301).  Pull
-    # the numeric part from the rendered body.
-    import re
-
-    m = re.search(r"^\s*(?:me)?(\d+)\s+modality probe", listing, re.MULTILINE)
-    assert m is not None, f"expected to find seeded memory in listing: {listing!r}"
-    mid = m.group(1)
+    receipt = copied_memory.dispatch(
+        "put", {"kind": "memory", "text": "modality probe"}
+    )
+    handle = receipt.split()[1]
+    assert handle.startswith("me") and handle[2:].isdigit(), receipt
+    mid = handle[2:]
 
     server = FastMCP("test")
-    register_resources(server, runtime_with_store)
+    register_resources(server, copied_memory)
 
     # Calling the template fn directly: it should str→int coerce.
     contents = asyncio.run(server.read_resource(f"precis://memory/{mid}"))
@@ -372,16 +361,7 @@ def test_resource_read_numeric_id_kind_coerces(
 def test_precis_status_renders_optional_dep_table(
     runtime_with_store: PrecisRuntime, monkeypatch, tmp_path
 ) -> None:
-    """``get(kind='skill', id='precis-status')`` returns a markdown
-    body listing every probe in the optional-deps table with an OK
-    / MISSING / ERROR status.  Sentence-transformers must be
-    present (we [all]-installed in CI).
-
-    The git lane is pinned to a fresh fake checkout: the test container
-    mounts a worktree whose ``.git`` points outside the mount, and an
-    unreadable tree is (correctly) a staleness WARN, which is not what
-    this test is about.
-    """
+    """The host checks its active optional dependencies and source checkout."""
     sha = "aaaa1111bbbb2222cccc3333dddd4444eeee5555"
     _fake_checkout(tmp_path, sha)
     _clear_build_env(monkeypatch)
@@ -389,14 +369,9 @@ def test_precis_status_renders_optional_dep_table(
     body = runtime_with_store.dispatch("get", {"kind": "skill", "id": "precis-status"})
     assert "# precis-status" in body
     assert "sentence-transformers" in body
-    # gr343744: fitz (PyMuPDF) is a [paper]-extra dep — the probe table
-    # must enumerate it like every other optional dep.
-    assert "pymupdf" in body
+    assert "pymupdf" not in body
     assert "**Overall:" in body
-    # We test against an env that has [all] installed, so the
-    # overall status is OK.  If the test runner ever drops
-    # sentence-transformers, this assertion shows where.
-    assert "Overall: OK" in body, f"precis-status reports a degraded venv:\n{body}"
+    assert "Overall: OK" in body, body
 
 
 def test_precis_status_skips_sentence_transformers_probe_on_nonlocal_backend(

@@ -1088,21 +1088,6 @@ def _gate_preflight_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _release_deploy_clock_outside_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin ``release_deploy``'s clock to midday UTC (gr697664): its dispatch
-    hold reads the wall clock against ``release.no_release_windows``, so a
-    suite run at 03:30Z would otherwise hold every deploy dispatch a test
-    expects. The hold's own tests override ``_utcnow``."""
-    from datetime import UTC, datetime
-
-    from precis.workers.job_types import release_deploy
-
-    monkeypatch.setattr(
-        release_deploy, "_utcnow", lambda: datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
-    )
-
-
-@pytest.fixture(autouse=True)
 def _reset_bg_share_ticks() -> Iterator[None]:
     """Zero the per-process background-share tick (td656098) so a claim
     test never lands on the 1-in-10 reserved pick by accumulated count."""
@@ -1110,26 +1095,6 @@ def _reset_bg_share_ticks() -> Iterator[None]:
 
     _common._bg_share_ticks.clear()
     yield
-
-
-@pytest.fixture(autouse=True)
-def _reset_design_tree_caches() -> Iterator[None]:
-    """Clear ``design_tree``'s ``@cache``d export reads around each test.
-
-    ``load_export``/``leaf_ids`` are process-global caches over the
-    packaged ``design_rules.json``; a test that monkeypatches
-    ``load_export`` (or one that just runs after such a test) would
-    otherwise see the other ordering's leaf vocabulary on the same
-    xdist worker. Captured by reference at setup: at teardown the
-    module attribute can still hold the test's patch."""
-    from precis import design_tree
-
-    load_export, leaf_ids = design_tree.load_export, design_tree.leaf_ids
-    load_export.cache_clear()
-    leaf_ids.cache_clear()
-    yield
-    load_export.cache_clear()
-    leaf_ids.cache_clear()
 
 
 @pytest.fixture

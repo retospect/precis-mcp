@@ -17,15 +17,23 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import pytest
 
-from precis.store import Store, Tag
-from precis.workers import wake_runner
-from precis.workers.executors._common import set_meta
+from precis import jobrun
+from precis.store import Store
+from precis.testing import jobrun as fixtures
+from precis.workers import state_runs, wake_runner
 from precis.workers.runner import BatchResult, run_loop
 from precis.workers.wake_runner import start_wake_thread
+
+job_store_connection = fixtures.job_store_connection
+job_run_enabled = fixtures.job_run_enabled
+pytestmark = pytest.mark.usefixtures("job_run_enabled")
+
 
 _POLL_DEADLINE_S = 10.0
 _POLL_STEP_S = 0.02
@@ -62,46 +70,34 @@ def connect_proxy(store: Store, monkeypatch: pytest.MonkeyPatch) -> list[_StoreP
 
 
 def _status_of(store: Store, ref_id: int) -> str | None:
-    for t in store.tags_for(ref_id):
-        s = str(t)
-        if s.startswith("STATUS:"):
-            return s[len("STATUS:") :]
-    return None
+    with store.pool.connection() as conn:
+        run = jobrun.get(conn, ref_id)
+        return run.state if run else None
 
 
 def _park_due(store: Store) -> int:
-    """A job parked ``waiting_time`` whose ``at_time`` instant has passed."""
-    ref = store.insert_ref(
-        kind="job",
-        slug=None,
-        title="ci_verdict_poll",
-        meta={"job_type": "ci_verdict_poll", "executor": "coordinator"},
-    )
-    store.add_tag(
-        ref.id,
-        Tag.closed("STATUS", "waiting_time"),
-        set_by="agent",
-        replace_prefix=True,
-    )
-    with store.pool.connection() as conn:
-        set_meta(
+    past = datetime.now(UTC) - timedelta(minutes=5)
+    with store.tx() as conn:
+        number, _ = jobrun.put(conn, "timer", "coordinator", "worker", due_at=past)
+        holder = jobrun.Holder("h", "p", "b")
+        held = jobrun.take(conn, number, holder, timedelta(minutes=5))
+        assert held and state_runs.park(
             conn,
-            ref.id,
-            wake_when={"kind": "at_time", "payload": {"ts": int(time.time()) - 5}},
+            number,
+            held.claim,
+            "waiting_time",
+            wake={"kind": "at_time"},
+            due_at=past,
         )
-        conn.commit()
-    return int(ref.id)
+        return number
 
 
 def _requeue_events(store: Store, ref_id: int) -> list[str]:
     with store.pool.connection() as conn:
         return [
-            str(r[0])
-            for r in conn.execute(
-                "SELECT text FROM chunks WHERE ref_id = %s AND chunk_kind = 'job_event'"
-                " AND text LIKE 'wake_runner: re-queued%%'",
-                (ref_id,),
-            ).fetchall()
+            r.payload["text"]
+            for r in jobrun.history(conn, [ref_id], names=["job.event"])
+            if "re-queued" in r.payload["text"]
         ]
 
 
@@ -162,80 +158,40 @@ def test_wake_lands_within_interval_while_job_inproc_pass_blocks(
     assert not thread.is_alive()
 
 
-def _race_two_passes(store: Store) -> list[dict[str, int]]:
-    """Run two wake passes so BOTH hold the same ready row before either
-    writes it. The selectors' ``SKIP LOCKED`` only excludes a peer that
-    selects while the first is still inside its selection transaction; the
-    lock is released at that commit, before the re-queue write. So pass A is
-    parked at its re-queue (selection already committed), pass B is then
-    started and selects the still-``waiting_time`` row, and only then are
-    both released."""
-    real_requeue = wake_runner._requeue
-    arrived: list[int] = []
-    guard = threading.Lock()
-    a_parked = threading.Event()
-    b_parked = threading.Event()
-    go = threading.Event()
-
-    def _gated_requeue(*a: Any, **kw: Any) -> bool:
-        with guard:
-            arrived.append(1)
-            (a_parked if len(arrived) == 1 else b_parked).set()
-        assert go.wait(_POLL_DEADLINE_S)
-        return real_requeue(*a, **kw)
-
-    results: list[dict[str, int]] = []
-    errors: list[BaseException] = []
-
-    def _one() -> None:
-        try:
-            results.append(wake_runner.run_wake_pass(store))
-        except BaseException as exc:
-            errors.append(exc)
-
-    wake_runner._requeue = _gated_requeue
-    try:
-        first = threading.Thread(target=_one)
-        first.start()
-        assert a_parked.wait(_POLL_DEADLINE_S), "pass A never reached its re-queue"
-        second = threading.Thread(target=_one)
-        second.start()
-        assert b_parked.wait(_POLL_DEADLINE_S), "pass B never selected the row"
-        go.set()
-        first.join(timeout=_POLL_DEADLINE_S)
-        second.join(timeout=_POLL_DEADLINE_S)
-    finally:
-        go.set()
-        wake_runner._requeue = real_requeue
-    assert not errors, errors
-    assert len(results) == 2
-    return results
-
-
-def test_concurrent_wake_passes_requeue_a_row_once(store: Store) -> None:
-    """(b) Two passes that both selected the same due row: exactly one
-    re-queues it (one audit chunk, one ``ok``); the other backs off instead
-    of flipping the job — which an executor may have claimed by now — back
-    to ``queued``."""
-    job = _park_due(store)
-    results = _race_two_passes(store)
-    assert sum(r["ok"] for r in results) == 1, results
-    assert sum(r["claimed"] for r in results) == 1, results
-    assert sum(r["failed"] for r in results) == 0, results
-    assert _status_of(store, job) == "queued"
-    assert len(_requeue_events(store, job)) == 1
-
-
-def test_race_without_the_status_recheck_double_requeues(
+def test_concurrent_wake_passes_requeue_a_row_once(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Control for (b): with the under-lock STATUS re-check disabled the
-    same race writes the audit chunk twice — the barrier really does put
-    both passes past the selectors, so (b) is testing the guard."""
-    monkeypatch.setattr(wake_runner, "_still_in", lambda conn, ref_id, expect: True)
+    """The first selector holds the run through the write. A peer skips it."""
     job = _park_due(store)
-    _race_two_passes(store)
-    assert len(_requeue_events(store, job)) == 2
+    selected, release = threading.Event(), threading.Event()
+    real_wake = state_runs.wake
+
+    def delay(conn: Any, number: int) -> bool:
+        assert number == job
+        selected.set()
+        assert release.wait(_POLL_DEADLINE_S)
+        return real_wake(conn, number)
+
+    monkeypatch.setattr(state_runs, "wake", delay)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(wake_runner.run_wake_pass, store)
+        try:
+            assert selected.wait(_POLL_DEADLINE_S)
+            assert wake_runner.run_wake_pass(store) == {
+                "claimed": 0,
+                "ok": 0,
+                "failed": 0,
+            }
+            assert _status_of(store, job) == "waiting_time"
+        finally:
+            release.set()
+        assert first.result(timeout=_POLL_DEADLINE_S) == {
+            "claimed": 1,
+            "ok": 1,
+            "failed": 0,
+        }
+    assert _status_of(store, job) == "queued"
+    assert len(_requeue_events(store, job)) == 1
 
 
 def test_gate_off_wakes_nothing_then_gate_on_wakes(

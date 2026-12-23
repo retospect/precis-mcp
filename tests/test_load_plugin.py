@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,13 +17,26 @@ from precis.load.overlay import (
     DisplayOverlay,
     OfferingOverlay,
 )
-from precis.load.plugin import Load
+from precis.load.plugin import Load, _interpret_query
 from precis.mcpd.host import Host, build_dispatch
 from precis.utils.llm.accounts import Pool
 from tests._mcpd_drycall import PRECIS_TOOLS
 from tests.mcpd_stub import text_of
 
 NOW = datetime(2026, 12, 19, 18, 0, tzinfo=UTC)
+
+
+def test_query_overrides_preserve_literal_terms() -> None:
+    assert _interpret_query("Kimi", group="code", sort="coding") == (
+        ["code"],
+        "coding",
+        ("kimi",),
+    )
+    assert _interpret_query("need reasoning planner", group="code", sort="pick") == (
+        ["code"],
+        "pick",
+        (),
+    )
 
 
 def _as_text(result: str | CallToolResult) -> str:
@@ -151,6 +165,10 @@ def _wire_stub_view(monkeypatch: pytest.MonkeyPatch) -> None:
             "llm:kimi:monthly", left=68, window_left=26, seconds=2_592_000
         ),
     }
+    # Compute remaining time at the same instant as the sample pool resets.
+    monkeypatch.setattr(
+        "precis.load.plugin.collect", partial(load_view.collect, now=NOW)
+    )
     monkeypatch.setattr(load_view, "_overlay", lambda _store: overlay)
     monkeypatch.setattr(load_view, "_pools", lambda _store: load_view.PoolBook(pools))
     monkeypatch.setattr(

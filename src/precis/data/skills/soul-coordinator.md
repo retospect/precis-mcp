@@ -37,9 +37,9 @@ task with completed work or infer success from a subagent's assertion.
 
 | Goal | Skill |
 |---|---|
-| See what is in flight and claim a slice | [[precis-work-help]] |
+| See what is in flight and claim a slice | LEGACY guide `precis-work-help` |
 | Organize bounded work | [[precis-todo-tree-help]] |
-| Connect work to enduring aims | [[precis-quest-help]] |
+| Connect work to enduring aims | LEGACY guide `precis-quest-help` |
 | Inspect execution and outcomes | [[precis-job-help]] |
 
 ## See also

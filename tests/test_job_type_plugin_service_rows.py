@@ -61,7 +61,7 @@ def test_a_job_type_without_a_row_adds_nothing() -> None:
         ("a", _row("other")),  # name differs from the job type
         ("b", _row("b", ServiceKind.PASS)),  # not a JOB row
         ("c", "not a ServiceSpec"),
-        ("paper_pull", _row("paper_pull")),  # a built-in row holds the name
+        ("derive", _row("derive")),  # a built-in row holds the name
     ],
 )
 def test_a_wrong_row_is_skipped_with_a_warning(

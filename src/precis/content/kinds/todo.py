@@ -12,19 +12,24 @@ A worker cannot claim over a live lease another holds, and only the owner
 lifts halt.
 """
 
-from precis.content import gate
+from mcp_dispatch_pg import Record
+
+from precis.content import daily, gate
+from precis.content.action_hub import ActionHub
 from precis.content.handler import ContentHandler
 from precis.content.user_secret import refuse_user_secret
+from precis.derive.policy import ACTION
 from precis.protocol import KindSpec
 from precis.todo import TERMINAL_TODO_STATUSES
 from precis.todocore.plan import ROOT_TAG
 from precis.todocore.tags import CLAIM_NAMESPACE
 
 
-class TodoHandler(ContentHandler):
+class TodoHandler(ActionHub):
     """A task with append-only discussion, tree scope and claim release."""
 
     type = "todo"
+    derive_policy = ACTION
     code = "td"
     default_tags = ("STATUS:open",)
     comment_type = "todo_comment"
@@ -38,8 +43,10 @@ class TodoHandler(ContentHandler):
     release_statuses = ("done", "won't-do")
     tag_rules = (
         refuse_user_secret,
+        daily.claim_rule,
         gate.ClaimIsALease(
-            namespace=CLAIM_NAMESPACE, elsewhere="pick another leaf from view='doable'"
+            namespace=CLAIM_NAMESPACE,
+            elsewhere='pick another leaf from search {"t":"todo","doable":true}',
         ),
         gate.OwnerLifts("halt"),
     )
@@ -52,6 +59,16 @@ class TodoHandler(ContentHandler):
     #: ``_open_release_pass`` trusts (oldest open one wins); only
     #: ``plans.templates.mint_release_pass`` writes it, on raw Content.
     system_tags = (ROOT_TAG, "plan:", "verdict:moot", "release-pass")
+    read_only_put = gate.ReadOnlyPut(tags=("gripe",))
+
+    def fisheye_expand(
+        self, record: Record, viewer: gate.Principal
+    ) -> list[Record | str]:
+        return [
+            *super().fisheye_expand(record, viewer),
+            *daily.expand(self, record, viewer),
+        ]
+
     spec = KindSpec(
         kind=type,
         uses_legacy_content=False,

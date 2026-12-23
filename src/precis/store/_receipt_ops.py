@@ -2,19 +2,10 @@
 
 Mixin on :class:`precis.store.Store`.
 
-The receipt a successful exact-handle ``get`` leaves behind is what
-licenses ``text={'$ref': handle}`` on a later ``put``/``edit`` (see
-:mod:`precis.runtime.handle_deref`). Session-bound receipts used to live
-only in process memory — every MCP restart dropped them, and
-``stateless_http`` could never work at all (gr660588). Callers whose
-dispatch carries a bound owner stamp (:func:`precis.principal.current_owner_key`)
-write here instead: the row outlives the session and the process, and any
-other session of the same credential can use it within the TTL.
-
-Operational, **not corpus** — a small TTL table like ``tool_calls``'s
-peers, never embedded. Every write sweeps that owner's expired rows on
-the same connection so the table stays small without a sweeper pass;
-:meth:`prune_read_receipts` is the global sweep for whoever wants one.
+These rows remain readable across restarts. Authenticated owners can
+check exact-read history within its TTL. A receipt does not authorize
+substitution of stored text in a new write. Each write prunes that
+owner's expired receipts. Use ``prune_read_receipts`` for a global cleanup.
 """
 
 from __future__ import annotations

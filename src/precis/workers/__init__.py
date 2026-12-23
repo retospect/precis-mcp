@@ -16,9 +16,10 @@ Pass taxonomy
 * **Chunk passes** subclass :class:`WorkerHandler`.
 * **Ref-passes** claim, compute and write over ``refs``. :mod:`.ref_lease`
   manages ``claimed_by``. See ``registry.py`` and ``docs/runbooks/news-ops.md``.
-* **Executor passes** drain ``kind='job'`` rows (:mod:`.executors`).
-  ``dispatch`` mints jobs for open todos with ``meta.executor``, passing
-  parent ``prio`` down the DAG. See ``docs/runbooks/minter-ops.md``.
+* **Executor passes** drain jobs (:mod:`.executors`). ``dispatch`` mints
+  jobs for open todos with ``meta.executor``, inheriting parent ``prio``
+  (``docs/runbooks/minter-ops.md``). Queue reads recheck inputs through
+  the locked take. Run columns override scratch data.
 
 Rescue clocks breaker waits from first park and honors placement holds.
 Terminal nodes settle their own rescue asks so dispatch can resume
@@ -55,24 +56,21 @@ cadences' lease claims count too.
 
 Profiles + service registry
 ---------------------------
-``--profile`` selects ``system`` (every node), ``agent`` (OAuth/MCP gateway
-for ``job_claude_inproc`` and ``quota_check``) or ``all`` (union).
-``registry.py`` owns each frozen :class:`~precis.workers.registry.ServiceSpec`.
-``cli/worker.py`` uses ``service_names_for_profile()``; ``/env`` reads
-``AgentIntrospect``. See ``deploy/README.md``.
+``PRECIS_WORKER_SERVICES`` overrides profile defaults. An empty assignment
+keeps only the heartbeat. Historical model offers can outlive a server,
+so :mod:`.llm_task` gates placement and concurrency on a probed local slot.
+See ``deploy/README.md``.
 
 Run control — ``service_config`` is live, env is deploy-time only
 -----------------------------------------------------------------
-``service_config(host, service, prio, …)`` controls host placement
-(``prio 0`` off, ``1..10`` claim weight). Registration is structural;
-``run_loop`` resolves priority each cycle, so flips need no restart.
-``PRECIS_*_ENABLED`` now seeds deploy-time rows only; INSERT-if-absent keeps
-console overrides across redeploys. Missing rows default formerly gated
-passes OFF and check ``ServiceSpec.capability_env`` so ``--profile all``
-cannot enable ``job_claude_inproc`` without ``PRECIS_MCP_CONFIG``. Per-item
-seeds remain for ``axis:<id>``/``topic:<slug>``. Same table controls in-pass
-``concurrency`` (hard-capped for ``classify``) and expiring reserve mode,
-checked inside heavy-executor claims.
+``run_loop`` reads ``service_config`` every cycle. Host priority 0 disables
+a service and 1–10 weights claims. Deploy seeds missing rows from
+``PRECIS_*_ENABLED``, preserving overrides and per-item ``axis:<id>`` and
+``topic:<slug>`` settings. Missing rows leave gated passes off.
+``ServiceSpec.capability_env`` keeps ``job_claude_inproc`` off without
+``PRECIS_MCP_CONFIG`` even under ``--profile all``. The table also controls
+``concurrency`` (capped for ``classify``) and expiring reserves checked
+during heavy-executor claims.
 
 :func:`.admission.admit` atomically reserves ``resource_slots`` (gr647996).
 :mod:`.heartbeat` uses Darwin ``top`` footprint because ``ps`` RSS

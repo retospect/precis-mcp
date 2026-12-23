@@ -36,32 +36,20 @@ def test_semantic_row_question_only_uses_skill_title_anchor() -> None:
 
 
 def test_semantic_row_heading_only_uses_its_own_heading_anchor() -> None:
-    """A ``heading_only`` hit already carries the right heading text —
-    it *is* the heading — so display doesn't need special-casing.
-
-    gr259666: the hit's *own* ``chunk_idx`` (its position among the
-    embedded twins, appended after every structural chunk — see
-    :mod:`precis.skill_index.chunker`) is NOT a valid ``slug~N``
-    address; ``_semantic_row`` resolves the twin back to its sibling
-    structural chunk's real index by heading match, so the rendered
-    section is prefixed with that resolved ``~N`` (here ``~2``, "Verb
-    cheat-sheet"'s actual structural position in
-    ``precis-overview.md``) rather than the twin's own out-of-range
-    position (``3``).
-    """
+    """Heading-only twins resolve to the structural chunk that owns the heading."""
     from precis.handlers.skill import _semantic_row
     from precis.skill_index import SearchHit
 
     hit = SearchHit(
         slug="precis-overview",
         chunk_idx=3,
-        heading="Verb cheat-sheet",
+        heading="Where does my work live?",
         score=0.9,
-        snippet="Verb cheat-sheet",
+        snippet="Where does my work live?",
         variant="heading_only",
     )
     row = _semantic_row(hit)
-    assert row.section == "~2 — Verb cheat-sheet"
+    assert row.section == "~2 — Where does my work live?"
 
 
 def test_semantic_row_structural_hit_prefixes_own_chunk_idx() -> None:
@@ -74,13 +62,13 @@ def test_semantic_row_structural_hit_prefixes_own_chunk_idx() -> None:
     hit = SearchHit(
         slug="precis-overview",
         chunk_idx=2,
-        heading="Verb cheat-sheet",
+        heading="Where does my work live?",
         score=0.9,
-        snippet="Verb cheat-sheet",
+        snippet="Where does my work live?",
         variant="structural",
     )
     row = _semantic_row(hit)
-    assert row.section == "~2 — Verb cheat-sheet"
+    assert row.section == "~2 — Where does my work live?"
 
 
 def test_semantic_row_question_only_has_no_chunk_address() -> None:

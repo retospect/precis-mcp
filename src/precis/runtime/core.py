@@ -1,37 +1,4 @@
-"""``PrecisRuntime``: config + hub + dispatch logic, composed from mixins.
-
-`PrecisRuntime` wraps the :class:`~precis.dispatch.Hub` (which owns
-the registration table, store, embedder, and hint bus) with config
-and dispatch logic. The MCP server (in `precis.server`) is a thin
-FastMCP wrapper around it; tests dispatch directly without going
-through MCP.
-
-Lifecycle: the runtime owns the *close* of the store — callers do
-``runtime.store.close()`` (or rely on a context manager wrapping the
-runtime) to release the connection pool. The Hub merely *holds* the
-store reference; whoever opened it is responsible for closing it.
-
-The class body itself only carries the dataclass fields and the three
-delegating properties (``hints`` / ``store`` / ``registry``) — every
-behavioural method comes from one of the five mixins below, split out
-by concern (each file's own module docstring explains its slice):
-
-- :class:`precis.runtime.dispatch.DispatchMixin` — verb routing, kind/
-  handler resolution, handler invocation.
-- :class:`precis.runtime.search.SearchMixin` — cross-kind fan-out +
-  source search.
-- :class:`precis.runtime.angle.AngleMixin` — angle spray + dreamable
-  region.
-- :class:`precis.runtime.hints.HintsMixin` — tag-shaped-``q=`` tip +
-  skill-help breadcrumb.
-- :class:`precis.runtime.introspect.IntrospectionMixin` — per-kind
-  ``view='meta'``/``view='tags'`` inventories.
-- :class:`precis.runtime.error.ErrorMixin` — error-envelope rendering.
-
-They compose via ordinary multiple inheritance: every method call is
-`self`-bound, so which file a given helper lives in is invisible to the
-callers above — the split is purely a file-organisation concern.
-"""
+"""Configuration, request handling and the shared store for the MCP server."""
 
 from __future__ import annotations
 
@@ -40,12 +7,9 @@ from typing import TYPE_CHECKING
 
 from precis.config import PrecisConfig
 from precis.dispatch import Hub
-from precis.runtime.angle import AngleMixin
 from precis.runtime.dispatch import DispatchMixin
 from precis.runtime.error import ErrorMixin
 from precis.runtime.hints import HintsMixin
-from precis.runtime.introspect import IntrospectionMixin
-from precis.runtime.search import SearchMixin
 
 if TYPE_CHECKING:
     from precis.hints import HintBus
@@ -77,10 +41,7 @@ def _shipped_migration_head() -> str | None:
 @dataclass
 class PrecisRuntime(
     DispatchMixin,
-    SearchMixin,
-    AngleMixin,
     HintsMixin,
-    IntrospectionMixin,
     ErrorMixin,
 ):
     """Server-wide singleton: config + hub + dispatch logic.

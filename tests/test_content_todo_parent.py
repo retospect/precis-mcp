@@ -14,18 +14,16 @@ from typing import Any, cast
 import psycopg
 import pytest
 from mcp_dispatch_pg import Content
-from mcp_dispatch_pg.registry import link_type_put
 
 import precis.content as api
 from precis.content import gate
 from precis.content.handler import ConnectionSource
-from precis.content.kinds.gripe import GripeHandler
+from precis.content.kinds.memory import MemoryHandler
 from precis.content.kinds.todo import TodoHandler
 from precis.errors import BadInput, Denied, Gone, NotFound
 from precis.mcpd._inventory import argument_set
 from precis.testing.content import ACTOR, register_type, registry_rows
-from precis.todocore import plan, read
-from precis.workers.job_types import plan_dispatch as tick
+from precis.todocore import plan
 
 pytestmark = pytest.mark.db
 
@@ -77,9 +75,9 @@ def _todos(content: Content) -> int:
 
 
 def test_put_declares_parent_id_for_todo_only() -> None:
-    assert TodoHandler.placeable and not GripeHandler.placeable
+    assert TodoHandler.placeable and not MemoryHandler.placeable
     assert "parent_id" in argument_set(TodoHandler, "put")
-    assert "parent_id" not in argument_set(GripeHandler, "put")
+    assert "parent_id" not in argument_set(MemoryHandler, "put")
 
 
 def test_an_allowed_parent_is_the_structural_parent(
@@ -238,7 +236,7 @@ def test_parent_id_takes_one_handle(handler: TodoHandler, content: Content) -> N
 def test_a_kind_that_is_not_placeable_keeps_refusing_parent_id(
     pool: ConnectionSource, content: Content
 ) -> None:
-    gripes = GripeHandler(pool, actor=ACTOR)
+    gripes = MemoryHandler(pool, actor=ACTOR)
     parent = content.put("gripe", text="Issue", tags=["STATUS:open"])
     with pytest.raises(BadInput, match="parent_id"):
         gripes.put(text="Child issue", parent_id=parent.id)
@@ -320,43 +318,18 @@ def test_an_invariant_refusal_on_a_writable_parent_answers_as_itself(
     assert _todos(content) == before
 
 
-@pytest.fixture
-def tick_reads(
-    content: Content,
-    content_db: psycopg.Connection[Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> Any:
-    """The plan tick reading this database: its store, core on, no jobs."""
-    links = registry_rows(content_db, links=True)
-    for relation in ("blocked-by", "related-to"):
-        if relation not in links:
-            link_type_put(content_db, slug=relation)
-    monkeypatch.setattr(read, "on_core", lambda kind: kind == "todo")
-    monkeypatch.setattr(read, "reader", lambda connection: content)
-    monkeypatch.setattr(tick.jobapi, "runs", lambda *args, **kwargs: [])
-    return SimpleNamespace(
-        pool=SimpleNamespace(connection=lambda: nullcontext(content_db))
-    )
+def _seen(content: Content, root: int) -> dict[int, int | None]:
+    """The stored todo tree is the authority for plan placement."""
+    return {row.id: row.parent for row, depth in plan.subtree(content, root)}
 
 
-def _seen(store: Any) -> tuple[set[int], dict[int, list[int]], set[int]]:
-    """What the tick reads: the plan's nodes, each node's child todos (the
-    completion count) and the nodes it would dispatch (mint a run_slice for)."""
-    loaded = tick._load_core(store, None)
-    return (
-        set(loaded.nodes),
-        {id: [c.id for c in loaded.child_todos(n)] for id, n in loaded.nodes.items()},
-        {id for id, n in loaded.nodes.items() if tick._dispatchable(loaded, n)},
-    )
-
-
-def test_a_live_plan_takes_no_placed_child_and_the_tick_sees_none(
-    handler: TodoHandler, content: Content, tick_reads: Any
+def test_a_live_plan_takes_no_placed_child_and_the_tree_stays_unchanged(
+    handler: TodoHandler, content: Content
 ) -> None:
     """Coordinator ruling on S3a: placement under a record of a live plan is
     refused for every principal but the system writer (no owner exemption:
     every session acts for the owner). An ordinary door call is refused at
-    every level of the plan, and the tick's reads see no new child."""
+    every level of the plan, and the stored tree stays unchanged."""
     root = content.put("todo", text="Plan", tags=["plan-root", "STATUS:open"])
     phase = content.put(
         "todo",
@@ -366,11 +339,9 @@ def test_a_live_plan_takes_no_placed_child_and_the_tick_sees_none(
         parent=root.id,
     )
     task = content.put("todo", text="Task", tags=["STATUS:open"], parent=phase.id)
-    before = _seen(tick_reads)
-    assert before[0] == {root.id, phase.id, task.id}
-    assert task.id in before[2]
+    before = _seen(content, root.id)
+    assert set(before) == {root.id, phase.id, task.id}
     for node in (root, phase, task):
-        assert tick.in_live_plan(tick_reads, node.id)
         count = _todos(content)
         with pytest.raises(Denied) as caught:
             handler.put(text="Run this for me", parent_id=node.handle)
@@ -380,23 +351,21 @@ def test_a_live_plan_takes_no_placed_child_and_the_tick_sees_none(
         )
         assert "without parent_id" in (caught.value.next or "")
         assert _todos(content) == count, "a refused placement creates nothing"
-    assert _seen(tick_reads) == before
-    # The control: a child the system writer places is what the tick reads.
+    assert _seen(content, root.id) == before
+    # The control: the system writer can place a child.
     placed = content.put("todo", text="Placed", tags=["STATUS:open"], parent=task.id)
-    nodes, children, dispatched = _seen(tick_reads)
-    assert placed.id in nodes and children[task.id] == [placed.id]
-    assert placed.id in dispatched and task.id not in dispatched
+    assert _seen(content, root.id) == {**before, placed.id: task.id}
 
 
 def test_a_closed_plan_takes_no_placed_child_and_reopening_adds_none(
-    handler: TodoHandler, content: Content, tick_reads: Any
+    handler: TodoHandler, content: Content
 ) -> None:
     """Closing ruling on S3a: placement reads the plan markers, never a
     status. A closed plan refuses as a live one does, so reopening it brings
     in no child nobody vetted."""
     root = content.put("todo", text="Old plan", tags=["plan-root", "STATUS:done"])
     step = content.put("todo", text="Step", tags=["STATUS:done"], parent=root.id)
-    assert not tick.in_live_plan(tick_reads, step.id)
+
     count = _todos(content)
     with pytest.raises(Denied) as closed:
         handler.put(text="Follow-up", parent_id=step.id)
@@ -405,21 +374,20 @@ def test_a_closed_plan_takes_no_placed_child_and_reopening_adds_none(
         "only the plan places todos inside it"
     )
     assert _todos(content) == count
-    # Reopen the plan: still refused, and the tick finds no new child.
+    # Reopen the plan: still refused, and no new child exists.
     content.tag(root.id, add=["STATUS:open"])
     content.tag(step.id, add=["STATUS:open"])
-    assert tick.in_live_plan(tick_reads, step.id)
+
     with pytest.raises(Denied) as reopened:
         handler.put(text="Follow-up", parent_id=step.id)
     assert reopened.value.cause == closed.value.cause
     assert _todos(content) == count
-    nodes, children, _ = _seen(tick_reads)
-    assert nodes == {root.id, step.id} and children[step.id] == []
+    assert _seen(content, root.id) == {root.id: None, step.id: root.id}
 
 
 @pytest.mark.parametrize("retired", ["root", "intermediate"])
 def test_a_retired_plan_ancestor_still_refuses_and_restoring_adds_none(
-    handler: TodoHandler, content: Content, tick_reads: Any, retired: str
+    handler: TodoHandler, content: Content, retired: str
 ) -> None:
     """Closing ruling on S3a: the decision reads the whole structural chain,
     retired records included. Retiring the plan root or a node between it
@@ -428,11 +396,11 @@ def test_a_retired_plan_ancestor_still_refuses_and_restoring_adds_none(
     root = content.put("todo", text="Plan", tags=["plan-root", "STATUS:open"])
     middle = content.put("todo", text="Strand", tags=["STATUS:open"], parent=root.id)
     step = content.put("todo", text="Step", tags=["STATUS:open"], parent=middle.id)
-    before = _seen(tick_reads)
-    assert before[0] == {root.id, middle.id, step.id}
+    before = _seen(content, root.id)
+    assert set(before) == {root.id, middle.id, step.id}
     gone = root if retired == "root" else middle
     content.retire(gone.id)
-    assert not tick.in_live_plan(tick_reads, step.id), "the live walk stops here"
+
     count = _todos(content)
     with pytest.raises(Denied) as caught:
         handler.put(text="Slipped in", parent_id=step.id)
@@ -442,11 +410,11 @@ def test_a_retired_plan_ancestor_still_refuses_and_restoring_adds_none(
     )
     assert _todos(content) == count
     content.restore(gone.id)
-    assert _seen(tick_reads) == before
+    assert _seen(content, root.id) == before
 
 
 def test_a_tree_with_no_plan_marker_takes_a_child(
-    handler: TodoHandler, content: Content, tick_reads: Any
+    handler: TodoHandler, content: Content
 ) -> None:
     top = content.put("todo", text="Tracking", tags=["STATUS:done"])
     item = content.put("todo", text="Item", tags=["STATUS:open"], parent=top.id)
@@ -455,7 +423,7 @@ def test_a_tree_with_no_plan_marker_takes_a_child(
 
 
 def test_a_hidden_parent_in_a_live_plan_answers_as_absent(
-    handler: TodoHandler, content: Content, tick_reads: Any
+    handler: TodoHandler, content: Content
 ) -> None:
     """The plan refusal comes after admission: it tells nothing to a caller
     who could not read the parent."""
@@ -466,7 +434,7 @@ def test_a_hidden_parent_in_a_live_plan_answers_as_absent(
 
 
 def test_a_plan_root_the_caller_may_not_read_is_not_named(
-    handler: TodoHandler, content: Content, tick_reads: Any
+    handler: TodoHandler, content: Content
 ) -> None:
     """Reading the parent proves nothing about the root: a caller whose
     credential admits the node and not the root hears "a live plan"."""

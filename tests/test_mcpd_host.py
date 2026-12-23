@@ -10,7 +10,6 @@ uses the real stateless runtime.
 from __future__ import annotations
 
 import json
-import sys
 from typing import Any
 
 import pytest
@@ -103,14 +102,12 @@ def test_instruction_calls_are_in_the_call_form() -> None:
 
 
 def test_the_library_check_is_clean_for_the_host_itself() -> None:
-    # the stubs are not written for the check; the host's own tools, texts and
-    # initial message, with precis-static's packages, are
+    # Exercise the host itself without the wrappers used by the stubs.
     assert check.problems(build_dispatch({})) == []
 
 
-def test_build_dispatch_registers_the_explicit_list_and_static() -> None:
-    names = set(build_dispatch(STUB_KINDS).registry.names())
-    assert names == {"memory", "paper", "gripe", "plain", "calc", "time"}
+def test_build_dispatch_registers_only_explicit_plugins() -> None:
+    assert set(build_dispatch(STUB_KINDS).registry.names()) == set(STUB_KINDS)
 
 
 def test_only_the_default_host_discovers_wrappers(
@@ -122,7 +119,7 @@ def test_only_the_default_host_discovers_wrappers(
         raise ModuleNotFoundError("missing wrapper dependency")
 
     monkeypatch.setattr(kinds, "all_kinds", broken)
-    assert set(build_dispatch({}).registry.names()) == {"calc", "time"}
+    assert not list(build_dispatch({}).registry.names())
     with pytest.raises(ModuleNotFoundError, match="missing wrapper dependency"):
         build_dispatch()
 
@@ -152,7 +149,8 @@ def test_search_help_is_built_by_the_host(host: Host, fake: FakeCore) -> None:
         ("search", {"path": "gripe/search?"}),
     )
     text = text_of(page)
-    assert "memory" in text and "paper" in text and "page_size" in text
+    assert "memory" in text and "paper" in text
+    assert "page_size" not in text
     assert len(text) < 1500  # the library's page lists every kind's search in full
     assert "- q (" in text_of(kind) and "ligand" in text_of(kind)
     assert missing.isError and "gripe has no search" in text_of(missing)
@@ -171,7 +169,8 @@ def test_search_help_across_kinds_tracks_copied_database() -> None:
         line for line in page.splitlines() if line.startswith("Across kinds: ")
     )
     assert "limit" in across and "offset" in across
-    assert "page_size" not in across and "sort" not in across
+    assert "page_size" not in across
+    assert all(name in across for name in ("sort", "sealed", "doable"))
     assert len(page) < 1500
 
     empty_page = text_of(
@@ -299,17 +298,15 @@ def test_unknown_kind_is_refused_with_the_kinds(host: Host, fake: FakeCore) -> N
 def test_search_of_a_kind_without_a_search_names_its_calls(
     host: Host, fake: FakeCore
 ) -> None:
-    """calc is installed and has no search. The registry's refusal lists the
-    kinds that have one, which reads as "calc does not exist"; the host names
-    calc's own calls instead."""
-    result = one(host, "search", q="evaluate an expression", t="calc")
+    """A plugin without search still advertises its read action."""
+    result = one(host, "search", q="hi", t="plain")
     text = text_of(result)
-    assert result.isError and "calc has no search of its own" in text
-    assert 'get {"path": "calc/?"} lists its calls' in text
-    assert "it is read with calc/eval" in text
+    assert result.isError and "plain has no search of its own" in text
+    assert 'get {"path": "plain/?"} lists its calls' in text
+    assert "it is read with plain/echo" in text
     assert "nothing installed here" not in text
     assert fake.calls == []
-    assert not one(host, "get", path="calc/?").isError
+    assert not one(host, "get", path="plain/?").isError
 
 
 def test_resume_offset_is_the_one_key_of_args(host: Host, fake: FakeCore) -> None:
@@ -605,27 +602,21 @@ def test_a_verb_as_the_path_is_refused_with_the_call(host: Host) -> None:
 def test_bare_handle_names_the_path_from_its_prefix(host: Host, fake: FakeCore) -> None:
     single, listed, mixed, path = ask(
         host,
-        ("get", {"id": "pa12", "extent": "kwd"}),
+        ("get", {"id": "pa12"}),
         ("get", {"id": ["me1", "me2"]}),
         ("get", {"id": ["me1", "pa2", "me3"]}),
         ("get", {"path": "pa12"}),
     )
-    assert "the handle pa12 is a paper" in text_of(single)
-    assert error_call(single) == (
-        "get",
-        {"path": "paper/get", "id": "pa12", "extent": "kwd"},
-    )
-    assert error_call(listed) == ("get", {"path": "memory/get", "id": ["me1", "me2"]})
-    tool, calls = error_call(mixed)
-    assert tool == "get"
-    assert calls == {
-        "calls": [
-            {"path": "memory/get", "id": ["me1", "me3"]},
-            {"path": "paper/get", "id": ["pa2"]},
-        ]
-    }
+    assert all(not answer.isError for answer in (single, listed, mixed))
+    assert [args["id"] for _, args in fake.calls] == [
+        "pa12",
+        "me1",
+        "me2",
+        "me1",
+        "pa2",
+        "me3",
+    ]
     assert error_call(path) == ("get", {"path": "paper/get", "id": "pa12"})
-    assert fake.calls == []
 
 
 def test_a_kind_alone_as_path_gets_the_full_path(host: Host) -> None:
@@ -726,17 +717,14 @@ def test_action_that_never_reaches_core_answers_as_text(
     assert Plain.__name__ == "Plain"
 
 
-@pytest.mark.skipif(
-    sys.platform == "darwin", reason="the calc worker's address-space cap is Linux-only"
-)
-def test_calc_runs_through_the_guard(host: Host, fake: FakeCore) -> None:
+def test_plugin_errors_run_through_the_guard(host: Host, fake: FakeCore) -> None:
     ok, bad = ask(
         host,
-        ("get", {"path": "calc/eval", "q": "2+3*4"}),
-        ("get", {"path": "calc/eval", "q": "   "}),
+        ("get", {"path": "plain/echo", "q": "hi"}),
+        ("get", {"path": "plain/echo", "q": ""}),
     )
-    assert not ok.isError and "14" in text_of(ok)
-    assert bad.isError and "calc needs an expression" in text_of(bad)
+    assert not ok.isError and text_of(ok) == "echo hi"
+    assert bad.isError and "echo needs" in text_of(bad)
     assert "\n  next: " in text_of(bad) and "hint:" not in text_of(bad)
     assert fake.calls == []
 

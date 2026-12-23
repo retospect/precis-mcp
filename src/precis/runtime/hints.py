@@ -20,62 +20,6 @@ from precis.mcpd.calls import extract
 from precis.mcpd.verbcall import render_verb
 from precis.runtime._shared import RuntimeShape
 
-#: Kind → skill alias map for the auto-discovery hint.
-#: Used by :meth:`HintsMixin._maybe_add_skill_hint` when
-#: ``precis-{kind}-help`` doesn't exist because the kind was renamed
-#: but the skill kept its broader name (provider-rooted vs.
-#: capability-rooted naming + the rename slice), or the kind's skill
-#: is task-named (``part`` → ``precis-part-select-help``, gr524267).
-_KIND_SKILL_ALIASES: dict[str, str] = {
-    "perplexity-research": "precis-perplexity-help",
-    "perplexity-reasoning": "precis-perplexity-help",
-    "part": "precis-part-select-help",
-}
-
-
-def _is_table_request(verb: str, args: dict[str, Any], hub: Any = None) -> bool:
-    """Recognise table arguments, then resolve ambiguous chunk edits on refusal."""
-    if args.get("kind") != "draft":
-        return False
-    extras = args.get("__extras__")
-    payload = {**args, **(extras if isinstance(extras, dict) else {})}
-    if payload.get("chunk_kind") == "table" or payload.get("view") in (
-        "toon",
-        "table",
-        "stats",
-    ):
-        return True
-    if verb in {"put", "edit"} and any(
-        payload.get(key) is not None
-        for key in (
-            "table",
-            "columns",
-            "rows",
-            "footer",
-            "cell",
-            "patch",
-            "toon",
-            "base",
-            "add_column",
-            "drop_column",
-            "rename_column",
-            "move_column",
-            "move_row",
-            "drop_rows",
-            "sort",
-        )
-    ):
-        return True
-    ident = args.get("id")
-    if verb == "edit" and isinstance(ident, str) and ident.startswith("dc"):
-        try:
-            chunk = hub.store.drafts.get_draft_chunk(ident)
-            return chunk is not None and chunk.chunk_kind == "table"
-        except Exception:
-            # Recovery hints must not mask the original refusal on a failed lookup.
-            return False
-    return False
-
 
 def _skill_kind_served(hub: Any) -> bool:
     """Whether a hint may point at ``skill/get``: the one check,
@@ -159,7 +103,6 @@ class HintsMixin(RuntimeShape):
     def _maybe_add_skill_hint(
         self, err: PrecisError, verb: str, args: dict[str, Any]
     ) -> None:
-        # See _KIND_SKILL_ALIASES above for the module-level map.
         """F6: append a per-kind / per-verb help-skill `next:` hint.
 
         Mutates ``err.next`` in place to add a discoverability pointer
@@ -179,9 +122,7 @@ class HintsMixin(RuntimeShape):
 
         live_kinds = set(self.hub.kinds) if self.hub is not None else set()
         hint: str | None = None
-        if _is_table_request(verb, args, self.hub):
-            hint = 'get {"path": "skill/get", "id": "precis-table-help"}'
-        elif isinstance(kind, str) and kind in live_kinds:
+        if isinstance(kind, str) and kind in live_kinds:
             # ``kind='skill'`` has no ``precis-skill-help`` — skills ARE
             # the help system, so the auto-generated breadcrumb points at
             # an id the caller just failed to fetch (broad-pass R3#3:
@@ -191,14 +132,6 @@ class HintsMixin(RuntimeShape):
             # is always runnable.
             if kind == "skill":
                 hint = 'get {"path": "skill/get", "id": "toc"}'
-            elif kind in _KIND_SKILL_ALIASES:
-                # Kinds whose `precis-{kind}-help` doesn't exist —
-                # renamed kinds (skill kept the provider-rooted name)
-                # or a task-named skill (`part`). Mapped here so the
-                # auto-hint stays runnable.
-                hint = (
-                    f"{render_verb('get', 'skill', id=str(_KIND_SKILL_ALIASES[kind]))}"
-                )
             else:
                 # gr332020 item 2: only point at ``precis-{kind}-help``
                 # if that skill actually ships — a kind whose skill is
@@ -224,21 +157,12 @@ class HintsMixin(RuntimeShape):
             hint = 'get {"path": "skill/get", "id": "precis-overview"}'
 
         if isinstance(err, NotFound) and "not ingested" in err.cause:
-            # A DOI miss — the shared paper resolver serves the
-            # ``cfp``/``datasheet`` get paths too, so this cannot key on
-            # ``kind == 'paper'``. The breadcrumb is only worth
-            # appending when the caller can follow it, so the bound
-            # capability gate judges the actual skill link: a
-            # ``read:cfp`` token reached this get inside its allow-list
-            # but is refused ``get(kind='skill')`` (gr790191 review).
-            # On ``paper`` the linked help teaches the ingest recipe,
-            # so it additionally requires the write that recipe
-            # performs.
-            from precis.handlers.paper import _paper_write_permitted
+            # Keep refusal hints within the caller's read scope. An old
+            # paper lookup cannot suggest the archived ingest workflow.
+            if kind == "paper":
+                return
             from precis.runtime.dispatch import _KIND_GATE
 
-            if kind == "paper" and not _paper_write_permitted():
-                return
             gate = _KIND_GATE.get()
             if gate is not None:
                 linked = extract(hint)
@@ -276,8 +200,6 @@ class HintsMixin(RuntimeShape):
         call is wrapped again here so a broken graph can never surface
         as a broken error render.
         """
-        if _is_table_request(verb, args, self.hub):
-            return
         if not isinstance(err, (BadInput, Unsupported)):
             return
         if not _skill_kind_served(getattr(self, "hub", None)):

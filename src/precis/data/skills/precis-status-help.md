@@ -186,11 +186,7 @@ get {"path": "schema/get", "id": "refs", "view": "jsonb", "column": "meta"}  # j
 
 Follow the next-call hints to hop along a foreign key.
 
-Fallback when `schema` is unavailable: the generated reference through
-`md` ([[precis-md-help]]) — `get {"path": "md/get"}` lists root aliases, then
-`get {"path": "md/get", "id": "<alias>/docs/reference/schema.md~refs"}`. It is static
-with its source date in the file, not live; compare `schema_state` above
-when diagnosing drift.
+If the schema is unavailable, compare the installed build with its matching schema reference.
 
 ## What container am I running in?
 ## What's the container hostname?

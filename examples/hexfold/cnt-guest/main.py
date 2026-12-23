@@ -22,7 +22,6 @@ Run from the repo root: ``uv run python examples/hexfold/cnt-guest/main.py``
 from __future__ import annotations
 
 import numpy as np
-
 import precis_geom.inspect as pgi
 import precis_geom.mol as mol
 from precis_geom import out, steps

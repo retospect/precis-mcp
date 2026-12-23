@@ -29,7 +29,6 @@ import precis.content as api
 from precis import user_context
 from precis.config import PrecisConfig
 from precis.content import gate
-from precis.content.kinds.gripe import GripeHandler
 from precis.content.kinds.memory import MemoryHandler
 from precis.content.kinds.todo import TodoHandler
 from precis.dispatch import Hub
@@ -41,6 +40,8 @@ from precis.store.revision_context import revision_context
 from precis.testing.content import ACTOR, register_type, registry_rows
 from precis.tools import core as tools_core
 from precis.utils.inproc_context import TickContext, tick_context
+from tests._issue_fixture import IssueFixture
+from tests._issue_fixture import issue_registry as issue_registry
 
 pytestmark = pytest.mark.db
 
@@ -93,7 +94,7 @@ def core(
     pool = SimpleNamespace(connection=lambda: nullcontext(content_db))
     handlers = {
         "memory": MemoryHandler(pool, actor=ACTOR),
-        "gripe": GripeHandler(pool, actor=ACTOR),
+        "gripe": IssueFixture(pool, actor=ACTOR),
         "todo": TodoHandler(pool, actor=ACTOR),
     }
     hub = Hub(copied_database=True, handlers=handlers)
@@ -297,7 +298,7 @@ def test_F3_read_only_run_gripe_put_cannot_link_or_tag(
     file a gripe (``_ro_gripe_create``). Legacy routed that put through
     ``file_gripe_readonly``: text only, 4000 chars, a stamped ``agent:<run>``
     tag, three per hour, no caller tags, links or metadata. On core the
-    carve-out reaches ``GripeHandler.put`` whole: caller tags (a closed
+    carve-out reaches ``IssueFixture.put`` whole: caller tags (a closed
     status), and ``link`` writes an edge onto any record, here a ``fixes``
     edge onto a todo."""
     monkeypatch.setenv("PRECIS_MCP_DENY_VERBS", "put,edit,delete,tag,link")
@@ -343,16 +344,31 @@ def test_F4_memory_put_refuses_a_secret_in_core_only_arguments(
     assert all(FAKE_SECRET not in str(row.data) for row in stored)
 
 
+@pytest.mark.parametrize("address", ["explicit", "code", "bare", "handle", "tool"])
 def test_F4_edit_refuses_a_secret_in_the_replacement_passage(
-    core: SimpleNamespace,
+    core: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, address: str
 ) -> None:
     """Core edit splices ``old``/``new``; ``new`` is not a scanned argument
     name (``find-replace`` carries the passage in ``text``, which is)."""
     note = core.content.put("memory", title="Note", text="token: PLACEHOLDER")
-    args = {"old": "PLACEHOLDER", "new": FAKE_SECRET}
-    body, failed = _call(core, "edit", {"kind": "memory", "id": note.id, **args})
+    args: dict[str, Any] = {"old": "PLACEHOLDER", "new": FAKE_SECRET, "id": note.id}
+    if address in ("explicit", "code"):
+        args["kind"] = "memory" if address == "explicit" else "me"
+    if address in ("handle", "tool"):
+        args["id"] = f"me{note.id}"
+    if address == "tool":
+        from precis.tools import core as tools_core
+
+        monkeypatch.setattr(tools_core, "_get_runtime", lambda: core.runtime)
+        with revision_context(actor=ACTOR):
+            output = tools_core._dispatch_as_user("edit", args)
+        body = str(output)
+        failed = not isinstance(output, str) and output.isError
+    else:
+        body, failed = _call(core, "edit", args)
     current = core.content.get(note.id)[0]
-    assert FAKE_SECRET not in (current.text or ""), body
+    assert failed and FAKE_SECRET not in body
+    assert current.text == "token: PLACEHOLDER"
 
 
 # ── F5 (MEDIUM): core tag door skips the workflow guards of system tags ──────
@@ -361,7 +377,7 @@ def test_F4_edit_refuses_a_secret_in_the_replacement_passage(
 def test_F5_gripe_close_needs_a_resolved_comment_on_core(
     core: SimpleNamespace,
 ) -> None:
-    """Legacy ``GripeHandler._require_resolved_comment`` refused a terminal
+    """Legacy ``IssueFixture._require_resolved_comment`` refused a terminal
     or verify STATUS unless the newest comment starts ``resolved:``; the core
     tag door applies any STATUS value."""
     gripe = core.content.put("gripe", title="Open", text="bug", tags=["STATUS:open"])

@@ -827,12 +827,7 @@ class DocumentHandler(ContentHandler):
                     shown = self._read(row.id, mark=mark if not contents else None)
                     body = self._body(content, row, start, size, contents=contents)
                     if not contents:
-                        body = (
-                            self._render(shown, view="full")
-                            + self._comments(row)
-                            + "\n\n"
-                            + body
-                        )
+                        body = self._render(shown, view="full") + "\n\n" + body
                 elif row.type in self.piece_types:
                     thing = self._thing_of(row)
                     if contents or window != (None, None):

@@ -10,8 +10,10 @@ import pytest
 from mcp_dispatch_pg import Content
 from mcp_dispatch_pg.registry import link_type_put
 
+from precis.plans.nodes import plan_root as marker_root
 from precis.testing.content import ACTOR, register_type, registry_rows
-from precis.todocore import check, plan, read
+from precis.todo import TERMINAL_TODO_STATUSES
+from precis.todocore import plan, read
 
 
 @pytest.fixture
@@ -178,16 +180,63 @@ def test_plan_shapes_build_defaults_target_liveness_and_ask_prefix(
     )
     ask = content.put("todo", title="ask", parent=root.id, tags=["ask-userfoo"])
     content.retire(gripe.id)  # The old JOIN did not filter target retirement.
-    args = check.CHECKS["tree.live_plan_targets_and_builds"].calls(
-        check.Inputs(copied_at=root.created_at)
-    )[0]
+    args: dict[str, Any] = dict(
+        build_ops=["run_slice", "land_slice"],
+        build_task_class="code",
+        terminal_todo_statuses=TERMINAL_TODO_STATUSES,
+        source_todo_key="source_todo",
+        terminal_statuses=["done", "won't-do"],
+    )
     assert plan.targets_and_builds(content, **args) == [
         (root.id, [gripe.id], [target.id], [build.id])
     ]
-    assert plan.ask(plan.members(content, root.id), check.TODO_TERMINAL_STATUSES)
+    assert plan.ask(plan.members(content, root.id), TERMINAL_TODO_STATUSES)
     content.tag(ask.id, add=["STATUS:done"])
-    assert not plan.ask(plan.members(content, root.id), check.TODO_TERMINAL_STATUSES)
+    assert not plan.ask(plan.members(content, root.id), TERMINAL_TODO_STATUSES)
     content.tag(build.id, add=["STATUS:done"])
     assert plan.targets_and_builds(content, **args) == [
         (root.id, [gripe.id], [target.id], None)
     ]
+
+
+def _placement_root(conn: psycopg.Connection[Any], id: int) -> int | None:
+    """The plan root placement would name for this parent, read as placement reads it."""
+    return marker_root(plan.chain_markers(plan.chain(read.reader(conn), id)))
+
+
+def test_membership_tracks_nearest_root_and_placement_protects_the_whole_tree(
+    content: Content, content_db: psycopg.Connection[Any]
+) -> None:
+    root = content.put("todo", title="root", tags=["plan-root"])
+    child = content.put("todo", title="child", parent=root.id)
+    nested = content.put("todo", title="nested", parent=child.id, tags=["plan-root"])
+    leaf = content.put("todo", title="nested leaf", parent=nested.id)
+    bridge = content.put("gripe", title="bridge", parent=root.id)
+    through = content.put("todo", title="through other kind", parent=bridge.id)
+    bare = content.put("todo", title="bare")
+    members = {
+        r: [m.id for m in plan.members(content, r)] for r in (root.id, nested.id)
+    }
+    assert members[root.id] == [root.id, child.id, through.id]
+    assert members[nested.id] == [nested.id, leaf.id]
+    for owner, ids in members.items():
+        for id in ids:
+            assert plan.plan_root(content, id) == owner, id
+            # Placement checks the outer boundary, including the nested plan.
+            assert _placement_root(content_db, id) == root.id, id
+    assert plan.plan_root(content, bare.id) is None
+    assert _placement_root(content_db, bare.id) is None
+
+
+def test_placement_still_names_a_closed_or_retired_root(
+    content: Content, content_db: psycopg.Connection[Any]
+) -> None:
+    root = content.put("todo", title="root", tags=["plan-root"])
+    middle = content.put("todo", title="middle", parent=root.id)
+    leaf = content.put("todo", title="leaf", parent=middle.id)
+    content.tag(root.id, add=["STATUS:done"])
+    assert _placement_root(content_db, leaf.id) == root.id
+    content.retire(middle.id)
+    content.retire(root.id)
+    assert plan.members(content, root.id) == []
+    assert _placement_root(content_db, leaf.id) == root.id

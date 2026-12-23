@@ -311,5 +311,5 @@ tags and edges and can be reversed with `restore=true`.
 - [[precis-memory-help]] — hubs, part-of, rulings, retirement mechanics
 - [[precis-fisheye-help]] — neighbourhood views for reading
 - [[precis-todo-tree-help]] — plan roots, slices, blocked-by, leases
-- [[precis-python-help]] — verifying code handles through the python kind
-- [[precis-work-help]] — claiming slices, the work view
+- [[precis-repo-dev-start-help]] — checking source in the project checkout
+- [[precis-todo-tree-help]] — following work under one root task

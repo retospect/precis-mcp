@@ -1,8 +1,4 @@
-"""gr540872: a coverage scan's per-point geometry as ``scan_geometry``
-chunks (extxyz in ``chunk_blobs``) — stored append-only, kept out of the
-embed / summarize / keyword queues, never inlined on the job card, and
-read through ``get(kind='job', view='geometry')``.
-"""
+"""Read stored coverage-scan geometry and keep it out of derivation queues."""
 
 from __future__ import annotations
 
@@ -10,11 +6,8 @@ from typing import Any
 
 import pytest
 
-from precis.dispatch import Hub
-from precis.errors import BadInput
-from precis.handlers.job import JobHandler
+from precis.derive.policy import for_type
 from precis.store import Store, scan_geometry
-from precis.workers import chunk_keywords, llm_summarize
 from precis.workers.embed import EmbedHandler, unembedded_chunk_count
 from precis.workers.summarize import RakeLemmaHandler
 
@@ -33,11 +26,6 @@ def _records() -> list[dict[str, Any]]:
          "failed": True, "final": _XYZ_BAD, "frames": _FRAMES,
          "n_frames_total": 137},
     ]  # fmt: skip
-
-
-@pytest.fixture
-def jobs(hub: Hub) -> JobHandler:
-    return JobHandler(hub=hub)
 
 
 def _job(store: Store) -> int:
@@ -111,49 +99,18 @@ def test_scan_geometry_is_skipped_by_every_derivation_queue(store: Store) -> Non
     """Condition 1: no embedding, keyword or summary pass ever claims them."""
     assert scan_geometry.KIND in EmbedHandler.skip_chunk_kinds
     assert scan_geometry.KIND in RakeLemmaHandler.skip_chunk_kinds
-    assert scan_geometry.KIND in chunk_keywords.SKIP_KINDS
-    assert scan_geometry.KIND in llm_summarize.SKIP_KINDS
+    geometry = for_type(scan_geometry.KIND)
+    for artifact in ("vector", "keyword", "summary"):
+        assert not geometry.eligible(artifact, _FRAMES * 3)
     job = _job(store)
     scan_geometry.store_geometries(store, job, _records())
     with store.pool.connection() as conn:
         assert unembedded_chunk_count(conn, ref_id=job) == 0
 
 
-def test_plain_job_get_never_inlines_the_geometry(
-    store: Store, jobs: JobHandler
-) -> None:
-    """Condition 2: the default card shows no extxyz and no summary line."""
+def test_missing_points_and_frames_are_absent(store: Store) -> None:
     job = _job(store)
+    assert scan_geometry.list_points(store, job) == []
     scan_geometry.store_geometries(store, job, _records())
-    body = jobs.get(id=job).body
-    assert "Properties=species" not in body
-    assert "scan geometry (111)" not in body
-
-
-def test_geometry_view_lists_points_and_fetches_one(
-    store: Store, jobs: JobHandler
-) -> None:
-    job = _job(store)
-    scan_geometry.store_geometries(store, job, _records())
-    listing = jobs.get(id=job, view="geometry")
-    assert listing.result_count == 2
-    assert "2 point(s), 1 failed" in listing.body
-    assert "(111):O:4 — O n=4 FAILED" in listing.body
-    assert "Properties=species" not in listing.body
-    one = jobs.get(id=job, view="geometry", point="(111):O:1")
-    assert one.body == _XYZ_OK
-    frames = jobs.get(id=job, view="geometry", point="(111):O:4", frames=True)
-    assert frames.body == _FRAMES
-
-
-def test_geometry_view_refusals(store: Store, jobs: JobHandler) -> None:
-    job = _job(store)
-    scan_geometry.store_geometries(store, job, _records())
-    with pytest.raises(BadInput, match="no scan point"):
-        jobs.get(id=job, view="geometry", point="(100):O:1")
-    with pytest.raises(BadInput, match="no frames geometry"):
-        jobs.get(id=job, view="geometry", point="(111):O:1", frames=True)
-    with pytest.raises(BadInput, match="only apply to view='geometry'"):
-        jobs.get(id=job, point="(111):O:1")
-    empty = _job(store)
-    assert jobs.get(id=empty, view="geometry").result_count == 0
+    assert scan_geometry.fetch_point(store, job, "(100):O:1") is None
+    assert scan_geometry.fetch_point(store, job, "(111):O:1", "frames") is None

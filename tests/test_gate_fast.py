@@ -791,68 +791,16 @@ def test_every_marked_function_is_listed_in_nightly_tests() -> None:
 #: lists them and a fresh refit audit re-derives the set.
 _SPREAD = "spread — no test over the cap in audit run 42354225792"
 NIGHTLY_MARK_ALLOWLIST = {
-    "tests/precis_web/test_secret_registry_complete.py": (
-        "gate guard: audits that every secret the code reads has a spec — "
-        "unmarked by ruling (review round 2, item 5.2)"
-    ),
-    "tests/test_outbound_polite_ratchet.py": (
-        "gate guard: the outbound politeness ratchet — unmarked by "
-        "ruling (review round 2, item 5.2)"
-    ),
-    "tests/test_skill_listing_retired.py": (
-        "gate guard: the skill index/table audit — unmarked by ruling "
-        "(review round 2, item 5.2)"
-    ),
     "tests/test_text_io_encoding.py": (
         "gate guard: the utf-8 naming audit — unmarked by ruling "
         "(review round 2, item 5.2)"
     ),
-    "tests/precis_web/test_account.py": _SPREAD,
-    "tests/precis_web/test_claim_routes.py": _SPREAD,
-    "tests/precis_web/test_nanopub_routes.py": _SPREAD,
-    "tests/precis_web/test_pourbaix.py": _SPREAD,
-    "tests/precis_web/test_routes.py": _SPREAD,
-    "tests/test_cad_handler.py": _SPREAD,
-    "tests/test_cad_rounding.py": _SPREAD,
     "tests/test_deploy_tree_no_secrets.py": _SPREAD,
-    "tests/test_draft_handler.py": _SPREAD,
-    "tests/test_eye_everywhere.py": _SPREAD,
-    "tests/test_finding.py": _SPREAD,
-    "tests/test_fleet_verbs.py": _SPREAD,
-    "tests/test_fleet_watch.py": _SPREAD,
-    "tests/test_fleet_wave.py": _SPREAD,
     "tests/test_initial_migration.py": _SPREAD,
-    "tests/test_measure_kind.py": _SPREAD,
-    "tests/test_measures.py": _SPREAD,
-    "tests/test_measures_si.py": _SPREAD,
-    "tests/test_memory.py": _SPREAD,
-    "tests/test_memory_index_retired.py": _SPREAD,
-    "tests/test_memory_retiredoor.py": _SPREAD,
     "tests/test_migrate.py": _SPREAD,
-    "tests/test_nanopub_gates_mint.py": _SPREAD,
     "tests/test_outbound_timeout_ratchet.py": _SPREAD,
-    "tests/test_paper.py": _SPREAD,
-    "tests/test_paper_body_ops.py": _SPREAD,
-    "tests/test_quest_compute.py": _SPREAD,
-    "tests/test_quest_loop.py": _SPREAD,
-    "tests/test_quest_tick.py": _SPREAD,
-    "tests/test_release_ops.py": _SPREAD,
-    "tests/test_release_poll.py": _SPREAD,
-    "tests/test_release_script.py": _SPREAD,
-    "tests/test_remote_ssh_credentials.py": _SPREAD,
-    "tests/test_round_gated_descendant.py": _SPREAD,
-    "tests/test_round_release.py": _SPREAD,
     "tests/test_ship_narrow_lock.py": _SPREAD,
-    "tests/test_ship_release.py": _SPREAD,
-    "tests/test_skill_injection.py": _SPREAD,
     "tests/test_skill_prose.py": _SPREAD,
-    "tests/test_ssh_node_executor.py": _SPREAD,
-    "tests/test_taxon.py": _SPREAD,
-    "tests/test_vocab_lint.py": _SPREAD,
-    "tests/test_web.py": _SPREAD,
-    "tests/workers/test_health_digest.py": _SPREAD,
-    "tests/workers/test_materialize.py": _SPREAD,
-    "tests/workspaces/test_rays_macro.py": _SPREAD,
 }
 
 

@@ -922,7 +922,7 @@ def transport_for_profile(profile: Profile, tier: Tier) -> Transport:
 class _HasText(Protocol):
     """Duck type for the local ``LlmClient.complete`` result.
 
-    Matches :class:`precis.workers.llm_summarize.LlmResult` (``.text`` +
+    Matches :class:`precis.utils.llm.local_client.LlmResult` (``.text`` +
     ``.total_tokens``) without importing it — keeps this module free of
     the worker/DB import chain and lets tests pass a plain fake.
     """
@@ -2401,7 +2401,7 @@ class Rung:
     (a caller-pinned ``req.max_tokens`` still wins — the caller's cap is a
     correctness constraint the rung must not shrink). Why it exists: the
     ``local`` wire's default cap is the summarizer's 220
-    (:class:`~precis.workers.llm_summarize.LlmConfig`), which a reasoning
+    (:class:`~precis.utils.llm.local_client.LlmConfig`), which a reasoning
     model like gpt-oss-120b spends entirely on its thinking channel — the
     measured result is ``finish_reason=length`` and empty content, every
     call (2026-10-14, chase:verify eval). A local rung for such a model
@@ -3523,15 +3523,6 @@ def _claude_rung_unavailable(rung: Rung) -> str | None:
     from precis.workers import capability_probe as _cap
 
     if not _cap.claude_bin_present():
-        # claude_agent can still run inside the container executor — the
-        # image carries its own claude and the capability probe verifies
-        # runtime + image + auth for the resolved mode (dark unless the host
-        # opted in via PRECIS_AGENT_CONTAINER).
-        if rung.transport is Transport.CLAUDE_AGENT:
-            from precis.workers.executors import agent_container as _cont
-
-            if _cont.container_agent_enabled() and _cont.container_capability_ok():
-                return _claude_credential_absent(rung)
         return (
             f"claude binary {resolve_binary()!r} not found on this host "
             "(PATH / PRECIS_CLAUDE_BIN)"
@@ -6562,8 +6553,7 @@ def _dispatch_local(req: LlmRequest, model: str) -> LlmResult:
 
     Imports the summarizer client lazily so this module stays out of the
     worker/DB import chain (and so DB-free callers/tests never trigger
-    it). Reuses ``LlmConfig.from_env`` and overrides only the model +
-    ``enabled`` flag so the resolved tier model wins.
+    it). Reuses ``LlmConfig.from_env`` and applies the resolved tier model.
 
     A slot-pinned ``local_url`` shares the served-endpoint health mark
     (gr622031) with ``served_by`` slot acquisition: a dead-wire failure
@@ -6575,9 +6565,9 @@ def _dispatch_local(req: LlmRequest, model: str) -> LlmResult:
     """
     from dataclasses import replace
 
-    from precis.workers.llm_summarize import LlmClient, LlmConfig
+    from precis.utils.llm.local_client import LlmClient, LlmConfig
 
-    cfg = replace(LlmConfig.from_env(), model=model, enabled=True)
+    cfg = replace(LlmConfig.from_env(), model=model)
     endpoint = req.local_url
     if (
         endpoint is None
@@ -7045,12 +7035,12 @@ def _dispatch_openai_compat(req: LlmRequest, model: str) -> LlmResult:
 
     A missing/malformed ``PRECIS_LLM_BASE_URL`` fails here with a named
     :attr:`LlmResult.error` (gr259631) rather than reaching
-    :class:`~precis.workers.llm_summarize.LlmClient` and urlopen-ing a bare
+    :class:`~precis.utils.llm.local_client.LlmClient` and urlopen-ing a bare
     ``/chat/completions`` path.
     """
     from dataclasses import replace
 
-    from precis.workers.llm_summarize import LlmClient, LlmConfig
+    from precis.utils.llm.local_client import LlmClient, LlmConfig
 
     # ONE profile snapshot for the whole dispatch — the gate/refusal
     # checks below, the base_url and the credential all read this object.
@@ -7103,7 +7093,6 @@ def _dispatch_openai_compat(req: LlmRequest, model: str) -> LlmResult:
         url=base_url,
         api_key=api_key,
         model=model,
-        enabled=True,
     )
     if req.max_tokens is not None:
         cfg = replace(cfg, max_tokens=req.max_tokens)

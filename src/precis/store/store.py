@@ -1,52 +1,9 @@
-"""Sync postgres-backed store (psycopg 3). One instance per server.
+"""Shared PostgreSQL storage for the Memory and Factory host.
 
-:class:`Store` is a facade over :class:`~precis.store.core.StoreCore`
-(the stateful pool/tx/hint-bus lifecycle — see that module) composed
-from domain mixins, each owning one slice of the persistence surface:
-
-* :class:`precis.store._refs_ops.RefsMixin`               — ref CRUD + title search
-* :class:`precis.store._tags_ops.TagsMixin`               — three tag tables
-* :class:`precis.store._anchors_ops.AnchorsMixin`         — ``anchors`` / ``anchor_resolutions`` (relocatable anchors; migration 0360)
-* :class:`precis.store._links_ops.LinksMixin`             — link graph
-* :class:`precis.store._dependants.DependantsMixin`       — bounded rely-side walk (``dependants``)
-* :class:`precis.store._taxon_ops.TaxonMixin`             — taxon hierarchy traversal (recursive CTEs)
-* :class:`precis.store._cache_ops.CacheMixin`             — paid-tool cache state
-* :class:`precis.store._identifiers_ops.IdentifiersMixin` — ``ref_identifiers`` alias lookup
-* :class:`precis.store._users_ops.WebUsersMixin`          — ``web_users`` (precis-web Basic auth)
-* :class:`precis.store._favorites_ops.FavoritesMixin`     — ``ref_favorites`` (per-user hearts)
-* :class:`precis.store._drive_state_ops.DriveStateMixin`  — Drive Return history + Showcase (migration 0220)
-* :class:`precis.store._review_ops.ReviewsMixin`           — ``reviews`` ledger + ``revisions`` log
-* :class:`precis.store._measures_ops.MeasuresMixin`         — ``measures`` (sourced numbers, append-only runs; migration 0187)
-* :class:`precis.store._venue_ops.VenueMixin`               — ``venue_metrics`` (per-ISSN SJR + OpenAlex venue stats; migration 0293)
-* :class:`precis.store._jobs_ops.JobsMixin`                 — job observability (per-(job_type,size) ``meta.footprint`` rollup)
-* :class:`precis.store._receipt_ops.ReceiptsMixin`          — durable owner-keyed exact-read receipts (migration 0325)
-
-``drafts`` (:class:`precis.store._draft_ops.DraftStore`) is the first
-domain carved *out* of the mixin stack into a composed sub-store —
-reached **only** as ``store.drafts.*``; the flat delegations are gone
-(see `me690468`). ``chunks``
-(:class:`precis.store._chunks_ops.ChunkStore`) is the second —
-reached **only** as ``store.chunks.*``. ``corrections``
-(:class:`precis.store._corrections_ops.CorrectionStore`) is the third —
-glyph-damage correction records (migration 0358, gr724751), reached
-**only** as ``store.corrections.*``.
-
-The public API is unchanged: callers that previously imported
-``Store`` and called ``store.get_ref(...)`` / ``store.add_tag(...)``
-still do exactly that. Splitting into mixins (and, for drafts, a
-composed sub-store) is purely an implementation concern — no import
-path breaks, no method signatures change. See ``_mappers.py`` for the
-shared row-to-dataclass helpers and position sentinels used across
-mixins.
-
-Lifecycle + a handful of small cross-cutting ops (``system``
-settings, ``corpus`` lookup/create, the slug-for-kind rule enforcer)
-live in this module because they're either single-method domains
-or pre-conditions used by multiple mixins.
-
-All methods remain sync. Each method acquires a connection from the
-pool for its work; callers needing multi-statement atomicity use
-:meth:`Store.tx`.
+StoreCore owns the pool and transaction lifecycle. Mixins provide the
+common reference, link, access, work queue and operational methods.
+The chunk reader uses the same core through store.chunks. Retired
+domain tables remain available to their archived readers.
 """
 
 from __future__ import annotations
@@ -64,21 +21,11 @@ from psycopg_pool import ConnectionPool
 from precis.errors import BadInput
 from precis.hints import Hint, HintBus
 from precis.store._anchors_ops import AnchorsMixin
-from precis.store._argument_ops import ArgumentGraphMixin
 from precis.store._cache_ops import CacheMixin
-from precis.store._cad_ops import CadMixin
-from precis.store._checklist_ops import ChecklistMixin
 from precis.store._chunks_ops import ChunkStore
 from precis.store._claude_quota_ops import ClaudeQuotaMixin
-from precis.store._component_ops import ComponentMixin
-from precis.store._consideration_ops import ConsiderationMixin
-from precis.store._corrections_ops import CorrectionStore
 from precis.store._dependants import DependantsMixin
-from precis.store._draft_ops import DraftStore
-from precis.store._drive_state_ops import DriveStateMixin
-from precis.store._email_ops import EmailAccountMixin
-from precis.store._favorites_ops import FavoritesMixin
-from precis.store._grounding_ops import GroundingsMixin
+from precis.store._events_ops import EventsMixin
 from precis.store._heartbeat_ops import HeartbeatMixin
 from precis.store._identifiers_ops import IdentifiersMixin
 from precis.store._integration_ops import IntegrationLedgerMixin
@@ -101,24 +48,12 @@ from precis.store._mappers import (
     _row_to_link,
     _row_to_ref,
 )
-from precis.store._material_ops import MaterialMixin
-from precis.store._measures_ops import MeasuresMixin
-from precis.store._nanopub_mirror_ops import NanopubMirrorMixin
-from precis.store._nanopub_ops import NanopubMixin
-from precis.store._parts_ops import PartsMixin
-from precis.store._pdf_ops import PdfMixin
 from precis.store._receipt_ops import ReceiptsMixin
 from precis.store._refs_ops import RefsMixin
 from precis.store._resource_slots_ops import ResourceSlotsMixin
-from precis.store._retraction_ops import RetractionMixin
-from precis.store._review_ops import ReviewsMixin
-from precis.store._rxn_ops import RxnMixin
 from precis.store._scheduler_ops import SchedulerLeasesMixin
-from precis.store._structure_ops import StructureMixin
 from precis.store._tags_ops import TagsMixin
-from precis.store._taxon_ops import TaxonMixin
 from precis.store._users_ops import WebUsersMixin
-from precis.store._venue_ops import VenueMixin
 from precis.store.core import StoreCore
 from precis.store.pool import create_pool
 
@@ -131,51 +66,23 @@ log = logging.getLogger(__name__)
 class Store(
     RefsMixin,
     AnchorsMixin,
-    ArgumentGraphMixin,
-    CadMixin,
-    StructureMixin,
-    PartsMixin,
-    MaterialMixin,
-    MeasuresMixin,
-    RxnMixin,
-    ChecklistMixin,
-    NanopubMixin,
-    NanopubMirrorMixin,
-    ComponentMixin,
     TagsMixin,
-    TaxonMixin,
     LinksMixin,
     DependantsMixin,
-    ConsiderationMixin,
     CacheMixin,
     IdentifiersMixin,
     IntegrationLedgerMixin,
-    ReviewsMixin,
-    RetractionMixin,
-    GroundingsMixin,
     HeartbeatMixin,
     ResourceSlotsMixin,
     SchedulerLeasesMixin,
     ClaudeQuotaMixin,
-    EmailAccountMixin,
+    EventsMixin,
     WebUsersMixin,
-    FavoritesMixin,
-    DriveStateMixin,
     KindsMixin,
-    PdfMixin,
-    VenueMixin,
     JobsMixin,
     ReceiptsMixin,
 ):
-    """High-level handle. Owns the psycopg connection pool (via
-    :class:`~precis.store.core.StoreCore`, see ``self.core``).
-
-    Composed from domain mixins — see module docstring. Mixin order
-    is alphabetical by domain; Python's MRO resolves cleanly because
-    none of them collide on method names. ``drafts`` and ``chunks``
-    are composed rather than mixed in — see :attr:`drafts` /
-    :attr:`chunks`.
-    """
+    """Provide shared store operations over one connection pool."""
 
     def __init__(self, pool: ConnectionPool, *, dsn: str | None = None) -> None:
         self.core = StoreCore(pool, dsn=dsn)
@@ -304,27 +211,9 @@ class Store(
         self.core.hint_bus = value
 
     @cached_property
-    def drafts(self) -> DraftStore:
-        """The drafts domain, composed rather than mixed in — see the
-        module docstring and
-        `me690468`. Cached so
-        every access returns the same :class:`DraftStore` instance
-        (it's stateless beyond the shared ``core``/``host``
-        references, but a fresh instance per call would be wasteful)."""
-        return DraftStore(self.core, host=self)
-
-    @cached_property
     def chunks(self) -> ChunkStore:
-        """The chunks domain, composed rather than mixed in —
-        same carve pattern as :attr:`drafts`."""
+        """Access chunks through the same transaction context."""
         return ChunkStore(self.core, host=self)
-
-    @cached_property
-    def corrections(self) -> CorrectionStore:
-        """The glyph-damage correction-record domain, composed rather
-        than mixed in — same carve pattern as :attr:`chunks`
-        (migration 0358, gr724751)."""
-        return CorrectionStore(self.core, host=self)
 
     def emit_hint(self, hint: Hint) -> None:
         """Emit a non-breaking agent hint if a bus is wired and we're inside a

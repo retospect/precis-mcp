@@ -294,9 +294,25 @@ def test_run_loop_clears_activity_even_when_a_pass_raises(monkeypatch) -> None:
     assert activity.snapshot().get("last_pass") == "boom"
 
 
-def test_dark_switch_states_dark_lit_off(store) -> None:
+def test_dark_switch_states_dark_lit_off(store, monkeypatch) -> None:
     """gr477799: no row ⇒ dark; prio>=1 ⇒ lit; prio 0 ⇒ off."""
+    from dataclasses import replace
+
+    from precis.workers import registry
     from precis.workers.service_config import dark_switch_states
+
+    monkeypatch.setattr(
+        registry,
+        "SERVICES",
+        tuple(
+            replace(
+                registry.SERVICES_BY_NAME["heartbeat"],
+                name=name,
+                enable_env="TEST_SWITCH",
+            )
+            for name in ("conflict_search", "inbound_chase")
+        ),
+    )
 
     def state(name: str) -> dict[str, str]:
         return next(r for r in dark_switch_states(store) if r["service"] == name)

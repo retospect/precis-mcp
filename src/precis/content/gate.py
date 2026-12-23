@@ -56,8 +56,11 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
+from types import SimpleNamespace
 from typing import Any, NamedTuple, Protocol, runtime_checkable
 
+from mcp_dispatch import DispatchError
 from mcp_dispatch_pg import Content, Record
 
 from precis.content.user_secret import refuse_tags
@@ -447,7 +450,10 @@ def check_read(
     gone = f"{door.type} (not available on this surface)"
     for index, row in enumerate(records):
         kind = served.get(row.type)
-        if row.type in commented:
+        if row.type == "skill" and kind is None and row.root is None:
+            if "skill" in who.disabled or not who.admits("skill", row.id) or asked:
+                verdicts[index] = HIDDEN
+        elif row.type in commented:
             if asked and row.type != door.comment_type:
                 verdicts[index] = HIDDEN
             else:
@@ -485,6 +491,14 @@ def check_read(
         )
         for index, verdict in zip(comments, judged, strict=True):
             verdicts[index] = verdict
+    witnesses = [r.id for r in records if r.type == "seal"]
+    if witnesses:
+        from precis.content.seals import visible
+
+        allowed = visible(door._content(), who, witnesses)
+        for index, row in enumerate(records):
+            if row.type == "seal" and row.id not in allowed:
+                verdicts[index] = HIDDEN
     return verdicts
 
 
@@ -493,6 +507,53 @@ def readable(
 ) -> bool:
     """Whether one record may be used and named; see check_read."""
     return check_read(who, [record], door=door, asked=asked)[0] is None
+
+
+def citable(who: Principal, piece: Record, *, door: Door) -> bool:
+    """Authorize a memory citation without exposing a plugin body in generic views.
+
+    Optional readers own their own grant, injection and conversation policy.
+    Check them on this same connection, once at citation and again when a
+    verifier needs to read a passage, including after the verification call.
+    """
+    if piece.type not in {"corpus_passage", "conv_turn"} or door.type not in {
+        "memory",
+        "seal",
+    }:
+        return readable(who, piece, door=door)
+    surface = "doc" if piece.type == "corpus_passage" else "conv"
+    if (
+        not piece.root
+        or piece.retired_at
+        or {surface, piece.type} & who.disabled
+        or not who.admits(surface, piece.root)
+        or not who.admits(surface, piece.id)
+    ):
+        return False
+    content = door._content()
+    actor = who.viewer or content._actor
+    if not actor:
+        return False
+    conn = content._connection
+    try:
+        if surface == "doc":
+            corpus = import_module("precis_corpus.read")
+            call = SimpleNamespace(actor=actor, groups=content._groups)
+            row = corpus.resolve(conn, call, piece.handle)
+            return bool(
+                row
+                and row["id"] == piece.id
+                and row["head"] == piece.root
+                and row["type"] == piece.type
+                and row["kind"] not in who.disabled
+            )
+        policy = import_module("precis_chat.policy").Policy.load()
+        if actor != policy.owner or piece.owner != policy.owner:
+            return False
+        chat = import_module("precis_chat.store")
+        return bool(chat.target(conn, policy, f"cv{piece.root}")["id"] == piece.root)
+    except (ImportError, AttributeError, KeyError, ValueError, OSError, DispatchError):
+        return False
 
 
 def nameable(
@@ -523,6 +584,12 @@ def nameable(
             else (door._content() if door is not None else None)
         )
 
+    if record.type == "seal":
+        from precis.content.seals import visible
+
+        active = _open_content()
+        if active is None or record.id not in visible(active, who, [record.id]):
+            return False
     if record.type in _comment_types(door):
         return _judge_comments(who, [record], served, _open_content())[0] is None
     keepers: tuple[DoorKind, ...] = (
@@ -696,11 +763,21 @@ def read_only_refusal(
         )
     again = render_verb("put", kind, text="<what happened>")
     given = {key for key, value in flat(args).items() if value is not None}
+    if kind == "todo":
+        again = render_verb("put", kind, tags=["gripe"], text="<what happened>")
+        if flat(args).get("tags") != ["gripe"] or "id" in given:
+            return Denied(
+                "Read-only runs may only file new gripes",
+                next=again,
+            )
+        given.discard("tags")
     extra = sorted(given - {"kind", "id", "text"})
     if extra:
         return Denied(
             f"a read-only run's {kind} takes text only: {', '.join(extra)} refused",
-            next=f"{again}, or with id=<handle> to comment on one",
+            next=again
+            if kind == "todo"
+            else f"{again}, or with id=<handle> to comment on one",
         )
     text = flat(args).get("text")
     if not isinstance(text, str) or not text.strip():
@@ -841,6 +918,10 @@ def check_write(
     """
     refuse_tags(write.add, kind=door.type)
     if who.system:
+        if door.type == "todo":
+            from precis.content.daily import claim_rule
+
+            claim_rule(who, content, write, door)
         return Granted(list(write.add))
     if who.read_only and write.pieces:
         refusal = read_only_refusal(write.verb, door.type, None, write.args)

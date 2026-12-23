@@ -2,19 +2,15 @@
 
 from __future__ import annotations
 
-import functools
 import importlib
 import inspect
-import operator
 import pkgutil
 import sys
-import types
-import typing
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, fields
 from functools import cache
 from importlib.metadata import entry_points
-from typing import Any, Literal, get_args, get_origin, get_type_hints
+from typing import Any, Literal, get_type_hints
 
 import precis.handlers
 from precis.content import registry
@@ -22,133 +18,12 @@ from precis.content._search import _Query
 from precis.content.handler import ContentHandler
 from precis.dispatch import PLUGIN_GROUP
 from precis.protocol import Handler, KindSpec
-from precis.runtime import canon, trust_verb
-from precis.runtime._shared import UNCITED_UNSUPPORTED_KINDS
-from precis.runtime.angle import AngleMixin
-from precis.runtime.dispatch import DispatchMixin, _handler_accepted_kwargs
-from precis.runtime.introspect import IntrospectionMixin
-from precis.runtime.memory_batch import dispatch_memory_batch
-from precis.runtime.search import SearchMixin
+from precis.runtime.dispatch import _handler_accepted_kwargs
 from precis.tools import core
 from precis.tools.mcp_slim import _CORE_NAMES
 from precis.utils.callform import LEGACY_VERBS as VERBS
-from precis.utils.handle_registry import STATIC_SERVED as STATIC_SERVED
-from precis.utils.static_plugins import STATIC_BASES as STATIC_BASES
 
-VERB_LEVEL = {"get": ("extent",)}
-#: ``text`` on put and edit may be a handle envelope the runtime expands
-#: before the handler sees a string (``DispatchMixin._dereference_write_args``)
-TEXT_REF = dict[str, str]
-#: edit modes the runtime answers itself on every kind (``mode='trust'``)
-RUNTIME_EDIT_MODES = ("trust",)
-_UNIONS = (types.UnionType, typing.Union)
-
-
-def _every(cls: type[Handler]) -> bool:
-    return True
-
-
-def _walks_under(cls: type[Handler]) -> bool:
-    # todo/taxon/job keep their own under=; the unsupported kinds refuse it
-    return not cls.owns_under and cls.spec.kind not in UNCITED_UNSUPPORTED_KINDS
-
-
-def _ref_id_facets(cls: type[Handler]) -> bool:
-    # the facets resolve into ref-id channels the kind's search must read
-    channels = {"include_ref_ids", "exclude_ref_ids"}
-    return cls.spec.kind not in UNCITED_UNSUPPORTED_KINDS and channels <= (
-        _handler_accepted_kwargs(cls, "search")
-    )
-
-
-def _merges(cls: type[Handler]) -> bool:
-    # folder= runs the cross-kind fan-out, even for one kind
-    return bool(cls.spec.supports_search_hits)
-
-
-def _paper(cls: type[Handler]) -> bool:
-    return cls.spec.kind == "paper"
-
-
-def _memory(cls: type[Handler]) -> bool:
-    # the labelled batch route expands memory searches only
-    return cls.spec.kind == "memory"
-
-
-def _finds_in_ref(cls: type[Handler]) -> bool:
-    return bool(getattr(cls, "supports_find_in_ref", False))
-
-
-@dataclass(frozen=True)
-class RuntimeKey:
-    """A key the runtime reads above the handler, so no handler declares it.
-
-    ``consumer`` is the runtime code that reads it (the inventory reports its
-    location); ``applies`` names the kinds it reaches: the runtime refuses it
-    on the others before any handler runs."""
-
-    annotation: Any
-    consumer: Callable[..., Any]
-    applies: Callable[[type[Handler]], bool] = _every
-
-
-_FACET = DispatchMixin._resolve_source_facets
-_UNDER = DispatchMixin._resolve_under
-_INVOKE = DispatchMixin._invoke_handler
-
-#: ``verb -> {key: RuntimeKey}``: what each verb's runtime consumes for the
-#: kinds it applies to, beside the handler's own arguments
-RUNTIME_KEYS: Mapping[str, Mapping[str, RuntimeKey]] = {
-    "get": {
-        "ring": RuntimeKey(dict[str, Any], _INVOKE),
-        "context": RuntimeKey(int, _INVOKE, _finds_in_ref),
-    },
-    "search": {
-        "under": RuntimeKey(str | int | list[str], _UNDER, _walks_under),
-        "depth": RuntimeKey(int, _UNDER, _walks_under),
-        "axis": RuntimeKey(str, _UNDER, _walks_under),
-        "folder": RuntimeKey(str | int, DispatchMixin._hoist_folder_arg, _merges),
-        "uncited": RuntimeKey(str, _FACET, _ref_id_facets),
-        "cited": RuntimeKey(str, _FACET, _ref_id_facets),
-        "hubbed": RuntimeKey(bool, _FACET, _paper),
-        "novel_for": RuntimeKey(str, _FACET, _ref_id_facets),
-        "canon": RuntimeKey(bool, canon.pop_canon_flag),
-        "angle": RuntimeKey(float, AngleMixin._dispatch_angle),
-        "like": RuntimeKey(str, AngleMixin._dispatch_angle),
-        "n": RuntimeKey(int, AngleMixin._dispatch_angle),
-        "key": RuntimeKey(str, IntrospectionMixin._meta_view),
-        "bucket": RuntimeKey(
-            Literal["hour", "day", "week", "month"], IntrospectionMixin._flow_view
-        ),
-        "exhausted": RuntimeKey(bool, SearchMixin._dispatch_stubs, _paper),
-        "batch": RuntimeKey(list[dict[str, Any]], dispatch_memory_batch, _memory),
-    },
-    "put": {
-        "reason": RuntimeKey(str, _INVOKE),
-        "trust": RuntimeKey(dict[str, Any], trust_verb.pop_trust_payload),
-        "writer": RuntimeKey(dict[str, str], trust_verb.pop_writer_payload),
-    },
-    "edit": {
-        "mode": RuntimeKey(str, trust_verb.edit_trust),
-        "reason": RuntimeKey(str, _INVOKE),
-        "trust": RuntimeKey(dict[str, Any], trust_verb.pop_trust_payload),
-        "writer": RuntimeKey(dict[str, str], trust_verb.pop_writer_payload),
-    },
-    "delete": {
-        "writer": RuntimeKey(dict[str, str], trust_verb.pop_writer_payload),
-    },
-}
-
-
-def runtime_keys(cls: type[Handler], verb: str) -> dict[str, RuntimeKey]:
-    """The runtime keys of ``verb`` that reach this kind."""
-    if issubclass(cls, ContentHandler):
-        return {}
-    return {
-        name: key
-        for name, key in RUNTIME_KEYS.get(verb, {}).items()
-        if key.applies(cls)
-    }
+RUNTIME_EDIT_MODES: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -160,6 +35,13 @@ class Arg:
     default: Any
     source: Literal["param", "args", "verb"]
     location: str
+
+
+def runtime_keys(cls: type[Handler], verb: str) -> dict[str, Arg]:
+    """Arguments consumed by native dispatch before the named handler method."""
+    if cls.spec.kind == "skill" and verb == "get":
+        return {"ring": Arg("ring", dict[str, Any], None, "verb", _location(cls.eye))}
+    return {}
 
 
 def handler_kinds() -> dict[str, type[Handler]]:
@@ -195,9 +77,7 @@ def handler_kinds() -> dict[str, type[Handler]]:
 
 
 def wrapper_handlers() -> dict[str, type[Handler]]:
-    return {
-        kind: cls for kind, cls in handler_kinds().items() if kind not in STATIC_SERVED
-    }
+    return handler_kinds()
 
 
 def content_kinds() -> frozenset[str]:
@@ -257,6 +137,9 @@ def argument_set(cls: type[Handler], verb: str) -> dict[str, Arg]:
                     _location(func),
                 )
                 for field in fields(_Query)
+                if (field.name != "root" or cls.comment_type)
+                and (field.name != "sealed" or cls.type == "memory")
+                and (field.name != "doable" or cls.type == "todo")
             }
         content_args = {
             name: Arg(name, param.annotation, param.default, "param", _location(func))
@@ -268,6 +151,10 @@ def argument_set(cls: type[Handler], verb: str) -> dict[str, Arg]:
         if verb == "put" and cls.comment_type is not None:
             content_args["id"] = Arg(
                 "id", str | int | None, None, "param", _location(func)
+            )
+        if verb == "edit" and cls.type == "todo":
+            content_args["parent"] = Arg(
+                "parent", str | int | None, None, "param", _location(func)
             )
         if verb == "put" and cls.placeable:
             content_args["parent_id"] = Arg(
@@ -323,41 +210,18 @@ def argument_set(cls: type[Handler], verb: str) -> dict[str, Arg]:
         args[target] = Arg(
             target, annotation, None, "args", _location(getattr(cls, verb))
         )
-    for name in (*VERB_LEVEL.get(verb, ()), *sorted(collisions)):
+    # Native job calls reach the handler directly, without legacy eye or reference expansion.
+    shared = ("extent",) if cls.spec.kind == "skill" and verb == "get" else ()
+    for name in (*shared, *sorted(collisions)):
         if name not in args:
             func = getattr(core, verb)
             param = _parameters(func)[name]
             args[name] = Arg(
                 name, param.annotation, param.default, "verb", _location(func)
             )
-    for name, consumed in runtime_keys(cls, verb).items():
-        if name not in args:
-            args[name] = Arg(
-                name, consumed.annotation, None, "verb", _location(consumed.consumer)
-            )
-    if verb in ("put", "edit") and "text" in args:
-        text = args["text"]
-        args["text"] = Arg(
-            "text",
-            _with_text_ref(text.annotation),
-            text.default,
-            text.source,
-            text.location,
-        )
-    if cls.spec.kind == "random" and verb == "get":
-        # Slug selection and configuration belong to Random.slug in the base plugin.
-        for key in ("view", "len", "alphabet"):
-            args.pop(key, None)
+    for name, entry in runtime_keys(cls, verb).items():
+        args.setdefault(name, entry)
     return args
-
-
-def _with_text_ref(annotation: Any) -> Any:
-    """``annotation`` that also takes the ``{"$ref": ...}`` envelope."""
-    parts = get_args(annotation) if get_origin(annotation) in _UNIONS else ()
-    members = [p for p in (parts or (annotation,)) if p is not type(None)]
-    if any(p is Any or p is dict or get_origin(p) is dict for p in members):
-        return annotation
-    return functools.reduce(operator.or_, [*members, TEXT_REF, type(None)])
 
 
 @dataclass(frozen=True)

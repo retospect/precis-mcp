@@ -90,7 +90,7 @@ SOURCE_EXEMPT = (
     "src/precis/migrations/",
     "src/precis/port/",
     "src/precis/docstore/",
-    "src/precis/jobrun/",
+    "src/precis_jobrun/",
     "src/precis/testing/",
     # The factory's statements on today's content tables, by what they answer.
     "src/precis/todorows/",
@@ -134,7 +134,7 @@ CORE_SOURCE_EXEMPT = (
     "src/precis/migrations/",
     "src/precis/port/",
     "src/precis/docstore/",
-    "src/precis/jobrun/",
+    "src/precis_jobrun/",
     "src/precis/testing/",
 )
 
@@ -1204,7 +1204,7 @@ def test_a_planted_core_statement_fails_the_ratchet() -> None:
         _check("source", found, _baseline(CORE.baseline)["source"])
     assert f"{planted}:3: SELECT text FROM core.record" in str(error.value)
     # The same statement in a baselined file raises its count.
-    known = "src/precis/todocore/schedule.py"
+    known = "src/precis/content/__init__.py"
     found = {**scan(CORE)["source"]}
     found[known] = found[known] + hits
     with pytest.raises(AssertionError, match="count rose"):

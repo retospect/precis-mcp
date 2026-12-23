@@ -144,10 +144,16 @@ def test_delete_soft_signal_spares_hard_namesake(store) -> None:
 
 def _insert_hold(store, host, resource, units, *, ttl_s: float, holder="t:1") -> int:
     from precis.store._resource_slots_ops import insert_slot_hold
+    from tests.slot_expiry import expire
 
     with store.pool.connection() as conn:
         with conn.transaction():
-            return insert_slot_hold(conn, host, resource, units, holder, ttl_s)
+            hold = insert_slot_hold(
+                conn, host, resource, units, holder, 60 if ttl_s < 0 else ttl_s
+            )
+            if ttl_s < 0:
+                expire(conn, hold)
+            return hold
 
 
 def test_insert_delete_hold_round_trip(store) -> None:

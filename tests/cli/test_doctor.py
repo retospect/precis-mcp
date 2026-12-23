@@ -48,8 +48,10 @@ def _run(argv: list[str]) -> tuple[str, int]:
 
 
 def test_parser_flags_registered() -> None:
-    args = _parse(["doctor", "--roles", "--probe"])
-    assert args.roles and args.probe
+    args = _parse(["doctor", "--roles"])
+    assert args.roles
+    with pytest.raises(SystemExit):
+        _parse(["doctor", "--probe"])
 
 
 def test_lazy_parser_offers_doctor() -> None:
@@ -67,7 +69,7 @@ def test_python_check_ok() -> None:
 def test_dsn_check_fails_when_unset() -> None:
     c = doctor._check_dsn(None)
     assert c.level == doctor.FAIL
-    assert "precis setup" in c.next
+    assert c.next == "set PRECIS_DATABASE_URL"
 
 
 def test_dsn_check_never_prints_password() -> None:
@@ -96,6 +98,7 @@ def test_run_checks_reports_all_names_with_no_db() -> None:
         cfg=PrecisConfig(embedder="mock"),
     )
     names = [c.name for c in checks]
+    assert not set(names) & {"web", "secrets"}
     for want in (
         "python",
         "database",
@@ -107,8 +110,6 @@ def test_run_checks_reports_all_names_with_no_db() -> None:
         "embedder",
         "kinds",
         "heartbeat",
-        "web",
-        "secrets",
     ):
         assert want in names, names
     assert all(c.level in (doctor.OK, doctor.WARN, doctor.FAIL) for c in checks)
@@ -149,7 +150,7 @@ def test_roster_empty_fails_then_ok(store: Any) -> None:
 
     c = doctor._check_roster(store)
     assert c.level == doctor.FAIL
-    assert "precis users add" in c.next
+    assert "account roster" in c.next
     store.create_web_user(
         login="ada", abbrev="al", password=hash_password("hunter2-swordfish")
     )
@@ -189,23 +190,3 @@ def test_heartbeat_warns_on_empty_table(store: Any) -> None:
     c = doctor._check_heartbeat(store)
     assert c.level == doctor.WARN
     assert "no host_heartbeat" in c.detail
-
-
-def test_web_port_free_is_ok() -> None:
-    c = doctor._check_web(doctor.WebTarget(host="127.0.0.1", port=19999))
-    assert c.level == doctor.OK
-    assert "free" in c.detail
-
-
-def test_web_port_held_fails() -> None:
-    import socket
-
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        s.listen(1)
-        port = s.getsockname()[1]
-        c = doctor._check_web(doctor.WebTarget(host="127.0.0.1", port=port))
-    # The bound socket accepts connects but never answers /healthz →
-    # falls through to the bind probe, which sees EADDRINUSE.
-    assert c.level == doctor.FAIL
-    assert "held by another process" in c.detail

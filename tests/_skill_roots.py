@@ -17,7 +17,9 @@ BUILTIN_SKILLS_DIR = ROOT / "src" / "precis" / "data" / "skills"
 def plugin_skill_dirs() -> list[Path]:
     """Dirs of every package declared under ``[project.entry-points."precis.skills"]``."""
     with (ROOT / "pyproject.toml").open("rb") as f:
-        eps = tomllib.load(f)["project"]["entry-points"].get("precis.skills", {})
+        eps = (
+            tomllib.load(f)["project"].get("entry-points", {}).get("precis.skills", {})
+        )
     dirs: list[Path] = []
     for name, target in sorted(eps.items()):
         d = ROOT / "src" / Path(*target.split("."))

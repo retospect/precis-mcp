@@ -408,7 +408,27 @@ class Runner:
                         "coalesce((SELECT max(ref_id) FROM public.refs), 0), "
                         "coalesce((SELECT max(chunk_id) FROM public.chunks), 0), 1), true)"
                     )
-                CoreRunner(host_modules()).migrate(target)
+                modules = host_modules()
+                if statuses[0].finished is None and any(
+                    m.name == "corpus" for m in modules
+                ):
+                    # The target is a legacy import, even before its first registry
+                    # copy. Preserve the old codes before installing corpus plugins.
+                    with connection.transaction():
+                        connection.execute(
+                            """INSERT INTO core.type(slug,code,module)
+                            VALUES ('component','cp','component'),
+                                   ('datasheet','da','paper'),('edgar','eg','edgar')
+                            ON CONFLICT (slug) DO NOTHING"""
+                        )
+                        if connection.execute(
+                            """SELECT count(*) FROM core.type WHERE (slug,code) IN
+                            (('component','cp'),('datasheet','da'),('edgar','eg'))"""
+                        ).fetchone() != (3,):
+                            raise PortError(
+                                "Legacy import requires the existing component, datasheet and edgar codes"
+                            )
+                CoreRunner(modules).migrate(target)
                 grant_service_roles(connection)
             except MigrationError as error:
                 raise PortError(f"Core migrations refused the copy: {error}") from error

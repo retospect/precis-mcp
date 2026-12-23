@@ -10,9 +10,9 @@ answers:
   - what if apparently contradictory memories name different referents?
   - how do I handle an undecidable memory dispute?
   - what does a sound memory body need for its section type?
-applies-to: memory/get, search t="memory", memory/edit, memory/link, memory/tag, gripe/get, gripe/put
+applies-to: memory/get, search t="memory", memory/edit, memory/link, memory/tag, todo/get, todo/put
 tags: [workflow, troubleshooting]
-kinds: [memory, gripe]
+kinds: [memory, todo]
 status: active
 ---
 
@@ -20,8 +20,8 @@ status: active
 
 ## Read the story and replay the routes
 
-1. Read the `project:memory` gripe: Goal, Route and the claims each route
-   returned. Read `meta.route` for the recorded calls and their arguments.
+1. Read the todo tagged `gripe` and `project:memory`. Recover the goal,
+   routes, arguments and claims from the report and its comments.
    The memories to fix are the ones a `fix: me<N> (<what is wrong>)` line
    names, in the body or any comment; the reason in parentheses is the
    reader's ask. A memory the story only mentions is context: no marker,
@@ -121,14 +121,13 @@ when all of these hold:
 - The hub's recall set finds what it found before; this is a regression
   guard, not a rank target.
 
-Comment on the gripe with the shape, what changed, the sha and the replay
-result, then close with `STATUS:fixed` (canonicalized to `STATUS:done`).
-The closing comment starts `resolved:`:
+Record the shape, changes and replay result as a comment on the issue
+todo. Include the evidence and close only after checking both routes.
 
-```python
-create {"path": "gripe/put", "id": "gr42", "text": "resolved: <sha> — <shape>; <what changed>; both routes replayed, handles resolve, hub recall preserved", "tags": ["STATUS:fixed"]}
+```text
+create {"path":"todo/put","id":"td42","text":"Replayed both routes after correcting me123. Both now return the same date and the hub still finds the source.","tags":["STATUS:done"]}
 ```
 
-Undecidable means ask, not a silent close: link a `memory-review` todo to
-the gripe, name both memories and the evidence inspected, and keep the
-gripe open. Follow [[precis-memory-help]] "Working a memory-review todo".
+If the evidence is inconclusive, leave the issue open. Link a review
+todo, name both memories and describe the evidence inspected.
+See [[precis-memory-help]] and [[precis-gripe-help]].

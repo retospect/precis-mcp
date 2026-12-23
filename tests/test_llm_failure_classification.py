@@ -230,7 +230,7 @@ def test_failover_rate_and_unclassified_errors_fall_through(
 
 
 def test_route_local_429_is_rate_class(monkeypatch: pytest.MonkeyPatch) -> None:
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     class FakeClient:
         def __init__(self, config: object) -> None:
@@ -300,7 +300,7 @@ def _fresh_endpoint_marks():
 def _flaky_client(monkeypatch: pytest.MonkeyPatch, outcomes: list[Any]) -> list[int]:
     """Install a fake local ``LlmClient`` whose ``complete`` pops ``outcomes``
     in order (an exception instance raises; anything else is returned)."""
-    import precis.workers.llm_summarize as summ
+    import precis.utils.llm.local_client as summ
 
     calls: list[int] = []
 

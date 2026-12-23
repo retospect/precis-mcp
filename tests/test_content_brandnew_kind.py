@@ -174,7 +174,7 @@ def test_a_brand_new_kind_is_registered_and_declared(brandnew: str) -> None:
         "boot lists no old handler for it",
         "precis.mcpd.kinds.KINDS holds no old wrapper for it",
     ]
-    assert all(kind_state(kind) == "served" for kind in ("memory", "gripe", "todo"))
+    assert all(kind_state(kind) == "served" for kind in ("memory", "seal", "todo"))
 
 
 @pytest.mark.db
@@ -207,6 +207,16 @@ def _additions(cls: type[ContentHandler], verb: str) -> set[str]:
         added |= cls.data_keys
     if verb == "put" and cls.comment_type is not None:
         added.add("id")
+    if verb == "edit" and cls.type == "todo":
+        added.add("parent")
+    if verb == "search":
+        added.add("sort")
+        if cls.comment_type:
+            added.add("root")
+        if cls.type == "todo":
+            added.add("doable")
+        if cls.type == "memory":
+            added.add("sealed")
     if verb == "put" and cls.placeable:
         added.add("parent_id")
     if verb == "tag" and cls.comment_type is not None and cls.tag is ContentHandler.tag:
@@ -217,7 +227,7 @@ def _additions(cls: type[ContentHandler], verb: str) -> set[str]:
 
 
 @pytest.mark.parametrize("form", ["additions", "full"])
-@pytest.mark.parametrize("kind", ["memory", "gripe", "todo"])
+@pytest.mark.parametrize("kind", ["memory", "seal", "todo"])
 def test_the_parity_check_holds_for_a_handler_with_the_hook(
     kind: str, form: str
 ) -> None:

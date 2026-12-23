@@ -180,9 +180,6 @@ _HOSTNAME_EXEMPT: dict[str, str] = {
     "src/precis/migrations/0077_llm_call_log_hash_idx.sql": _SEALED_MIGRATION,
     "src/precis/migrations/0111_vault_events_client_identity.sql": _SEALED_MIGRATION,
     "src/precis/migrations/archive/0008_phase4_catchup.sql": _SEALED_MIGRATION,
-    "src/precis/data/design-tree/capabilities.json": _EDM_TERM,
-    "src/precis/data/design-tree/processes.yaml": _EDM_TERM,
-    "src/precis/data/design_rules.json": _EDM_TERM,
     "src/precis/utils/public_scan.py": "the pattern source itself",
     "docs/runbooks/gb10-node-bringup.md": _VENDOR_NAME,
     "scripts/classify/clusters.csv": _BIBLIO_DATA,
@@ -223,9 +220,6 @@ _TEMPLATE = "committed example template naming the shape a real value takes"
 _CREDENTIAL_ALLOWLIST: dict[str, str] = {
     "deploy/inventory.example/group_vars/all/vault.yml.example": _TEMPLATE,
     "paper-extraction-pilot/evaluate.py": "alphabet constant, not a secret",
-    "src/precis/handlers/draft.py": "base64 PNG icon constant",
-    "src/precis/utils/fractional.py": "base-62 digit alphabet",
-    "src/precis/utils/handles.py": "handle alphabet",
 }
 
 

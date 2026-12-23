@@ -274,7 +274,7 @@ class _Pair:
         self.commit()
 
     def where(self, side: int, **values: Any) -> jobrun.Where:
-        for key in ("ids", "record", "parent"):
+        for key in ("ids", "record", "parent", "before", "after", "skip_inactive"):
             if key in values:
                 numbers = (
                     self.records[side]
@@ -294,6 +294,9 @@ class _Pair:
         # Legacy projections have no service accounting fields.
         if side == 0:
             assert run.served_host is None and run.served_until is None
+        # A legacy row has no generation. Each native take in this fixture is a first.
+        generation = result.pop("claim_generation")
+        assert generation == (1 if side and run.claimed_by is not None else 0)
         result.pop("served_host")
         result.pop("served_until")
         for key in ("attempt", "record", "summary", "created_by"):
@@ -356,6 +359,33 @@ def test_ids_and_record_select_the_same_created_run(pair: _Pair) -> None:
     pair.runs([one], ids=[one])
     pair.runs([one], record=one)
     pair.runs([one], record=[one])
+
+
+def test_exclusive_number_bounds_compose_with_state_and_limit(pair: _Pair) -> None:
+    """Both read layouts bind the right values around the optional state hint."""
+    first, middle, last = pair.put(), pair.put(), pair.put()
+    pair.runs([middle], after=first, before=last, states=["queued"], limit=1)
+    assert _counts(pair, before=last, states=["queued"])[0].n == 2
+
+
+def test_inactive_hints_preserve_waiting_work_with_launch_evidence(pair: _Pair) -> None:
+    """Bound hints drop idle rows but preserve pending launches on both layouts."""
+    idle = pair.put()
+    launched = pair.put(data={"submit_attempt": "pending"})
+    skipped = [idle, launched]
+    pair.runs([launched], skip_inactive=skipped, states=["queued"])
+    assert _counts(pair, skip_inactive=skipped, states=["queued"])[0].n == 1
+
+
+def test_legacy_read_cannot_certify_an_unheld_restart(pair: _Pair) -> None:
+    """Only the native relation can prove an expired run has no owner hold."""
+    expired = pair.put()
+    pair.take(expired, seconds=-1)
+    old = pair.where(0, skip_inactive=[expired], states=["running"])
+    new = pair.where(1, skip_inactive=[expired], states=["running"])
+    assert names.count(pair.old, old)[0].n == 1
+    assert jobrun.count(pair.new, new)[0].n == 0
+    assert jobrun.count(pair.new, jobrun.Where(states=["running"]))[0].n == 1
 
 
 def test_for_host_includes_matching_pins_and_unpinned_runs(pair: _Pair) -> None:

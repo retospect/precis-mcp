@@ -1,6 +1,6 @@
 ---
 id: precis-notation-canon
-family: drafting
+family: memory
 title: precis — notation canon for authored claim sentences and memory text
 summary: unit, exponent, dash and approximation spelling for claim sentences, nanopub titles and memory text, plus ISO date formats and source lines for authored prose — claim notation is hashed into pub_id
 answers:
@@ -14,19 +14,20 @@ answers:
 applies-to: finding/put, finding/edit claim-hub title text; taproot/notation.py::lint_notation; nanopub mint-gate title checks; search with t="finding" query wording — see precis-search-help "Notation"
 status: active
 tags: [drafting, troubleshooting]
-kinds: [finding, memory]
+kinds: [memory]
 ---
 
 # precis-notation-canon — one spelling per quantity
 
 The canon governs every authored claim sentence **and memory text** (title
 and body; Reto ruling 2026-11-13): `sp²` not `$sp^2$`, `cm²` not `cm^2`,
-`×`, `≈`, `−`, letter subscripts ASCII (`E_g`). A memory is not hashed, so
-there the reasons below reduce to the second one: a machine reads it far
-more often than its author does. Use this canon when writing memory titles and bodies.
-Exceptions are listed under "Quotes are verbatim" below. If the canon does
-not fit what you are writing, file `create {"path": "gripe/put", "link": "skill:precis-notation-canon", "rel": "raises-concern-about", "text": "<text>"}`
-rather than improvising a spelling.
+`×`, `≈`, `−`, letter subscripts ASCII (`E_g`). Memory hashes cover the title and text.
+Keep quoted passages verbatim. See "Quotes are verbatim" below.
+If a case is missing, file it with the original spelling and context.
+
+```text
+create {"path":"todo/put","tags":["gripe"],"text":"Notation question for precis-notation-canon. Which spelling covers this quantity?"}
+```
 
 Claim sentences are hashed to derive `pub_id`
 (`identity.py::normalize_text_for_hash` → NFKD-fold, lowercase,
@@ -66,7 +67,7 @@ to `−` U+2212, **not** to ASCII `-`); digit grouping (`4,600` vs `4600`).
 | multiplication | `×` U+00D7. Never `x`, never `*`. Spaced for arithmetic and dimensions (`3 × 10⁸`, `2 × 2 supercell`), unspaced for magnification and fold-change (`100×`, `3500×`). Every sense of `×` is multiplicative, so it never needs disambiguating — but see carve-out 3: a lowercase `x` in `Li_xCoO₂` or `Cu₂₋ₓS` is a composition variable, not a multiplier. |
 | dashes | en dash `–`, unspaced, only for numeric ranges (`19–39°`) and compound method/element names (`DFT–NEGF`, `Cu–Zn`) — never as a clause separator. Em dash `—` (and ASCII stand-ins ` -- ` / spaced ` - `) is banned outright — see "Em-dash is never a claim separator" below. |
 | negative-endpoint ranges | if either endpoint is negative, write the word: `−5 to 10 °C`, never `−5–10 °C`. An en dash abutting a minus sign is unreadable and genuinely ambiguous. |
-| range with a typical value | typical value first, then the full range, joined by `across`: `≈9 GPa across 9–12 GPa`. Never state a bare midpoint on its own — a computed mean is an arithmetic artifact, not a measurement (authoring judgment for *when* to use this shape: [[precis-taproot-mint-help]]'s numeric-value policy). |
+| range with a typical value | typical value first, then the full range, joined by `across`: `≈9 GPa across 9–12 GPa`. Never state a bare midpoint on its own — a computed mean is an arithmetic artifact, not a measurement (authoring judgment for *when* to use this shape: the archived claim guide's numeric-value policy). |
 | unit placement in a range | one unit, stated once, after the second endpoint: `9–12 GPa`. Never repeat it (`9 GPa–12 GPa`) or attach it to the first endpoint only (`9GPa–12 GPa`). |
 | approximation | `≈`, no space before a bare quantity (`≈1 Å`); space when it's a binary relation with a symbol or computed expression on the left (`n ≈ 10²²`, `exp(8.12) ≈ 3400×`). Only for a numeral — `~` between two expressions is proportionality (`E_g ~ 1/W`), not approximation, and stays `~`. |
 | percent / degrees | `50%`, `85°` unspaced; `300 K`, `25 °C` spaced. |
@@ -131,7 +132,7 @@ NEGF upper bounds on GNR-FET performance, APL 91`. Measured across the
 live corpus: 90 hubs contain an em-dash and **all 90** are this label
 shape — none is a legitimate parenthetical. If the material really is
 subordinate, replace the dash with a comma; far more often the two sides
-are a citation and a topic, which means [[precis-taproot-mint-help]]'s "Claim
+are a citation and a topic, which means the archived claim guide's "Claim
 admissibility" was failing outright and the ref should never have carried
 `TAPROOT:claim`. This is the single most reliable *syntactic* marker of
 the bibliography-stub failure mode — that's why it earns its own rule
@@ -140,7 +141,7 @@ compound names (table above); do not let this rule bleed into those 102
 correct uses, 42 of them numeric ranges.
 
 **Terseness is a rule, not a preference.** Prefer the shortest sentence
-that stays falsifiable and self-contained (see [[precis-taproot-mint-help]]'s
+that stays falsifiable and self-contained (see the archived claim guide's
 "Claim admissibility"). A sentence joining two assertions with "and" is
 two atoms — split it; a 506-character claim is not an atomic claim.
 Shorter atoms also close a known failure: the SMALL-tier extractor
@@ -198,6 +199,5 @@ quantity never qualifies: write `sp²`, not `$sp^2$`.
 
 ## See also
 
-- [[precis-taproot-mint-help]] — mint/reword doors, admissibility rubric
-- [[precis-nanopub-help]] — mint gates
-- [[precis-nanopub-claim-grammar-help]] — claim-sentence grammar
+- [[precis-memory-help]] for memory records
+- [[precis-spec-help]] for specifications

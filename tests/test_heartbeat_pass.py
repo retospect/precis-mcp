@@ -6,9 +6,18 @@ in-process timestamp, honoring ``PRECIS_HEARTBEAT_INTERVAL_SECONDS``.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from precis import jobapi, jobrun
 from precis import settings as psettings
+from precis.testing import jobrun as fixtures
 from precis.workers import activity
 from precis.workers import heartbeat as hb
+
+job_store_connection = fixtures.job_store_connection
+job_run_enabled = fixtures.job_run_enabled
 
 
 def _reset_throttle(monkeypatch) -> None:
@@ -66,7 +75,14 @@ def test_report_resource_slots_sweeps_expired_holds_and_warns(store, caplog) -> 
         )
         conn.commit()
         with conn.transaction():
-            insert_slot_hold(conn, "test-host-4", "llm:heartbeat-test", 1, "t:1", -1.0)
+            from tests.slot_expiry import expire
+
+            expire(
+                conn,
+                insert_slot_hold(
+                    conn, "test-host-4", "llm:heartbeat-test", 1, "t:1", 60.0
+                ),
+            )
 
     with caplog.at_level("WARNING", logger="precis.workers.heartbeat"):
         hb._report_resource_slots(store, "test-host-4")
@@ -85,24 +101,29 @@ def test_report_resource_slots_no_warning_when_nothing_expired(store, caplog) ->
     assert not any("reclaimed" in m for m in msgs)
 
 
+@pytest.mark.usefixtures("job_run_enabled")
 def test_report_resource_slots_sweeps_settled_job_holds(store, caplog) -> None:
     """gr762788: the pass refunds the unnamed spawn hold of a job terminal
     past the orphan reaper's grace; td764135: its hold naming a child pgid
     on a host that is not this one stays (only that host judges it)."""
     from precis.store._resource_slots_ops import insert_slot_hold
-    from precis.store.types import Tag
     from precis.workers.admission import job_holder
     from precis.workers.executors._common import ORPHAN_REAP_GRACE_S
 
     host = "test-host-6"
     store.sync_host_resource_slots(host, {"llm:heartbeat-test-3": 3})
-    ref = store.insert_ref(kind="job", slug=None, title="settled job", meta={})
-    store.add_tag(ref.id, Tag.parse_strict("STATUS:succeeded"), set_by="agent")
     with store.pool.connection() as conn:
-        conn.execute(
-            "UPDATE ref_tags SET created_at = now() - make_interval(secs => %s) "
-            "WHERE ref_id = %s",
-            (ORPHAN_REAP_GRACE_S + 30, int(ref.id)),
+        fixtures.seed_actor(conn, "writer")
+        fixtures.seed_actor(conn, jobapi.WORKER_ACTOR)
+        number, created = jobrun.put(conn, "test", "ssh_node", "writer")
+        assert created
+        owner = jobrun.Holder(host, "worker", "boot")
+        assert jobrun.take(conn, number, owner, timedelta(minutes=5))
+        assert jobrun.finish(conn, number, owner, "succeeded")
+        fixtures.seed_run_fields(
+            conn,
+            number,
+            finished_at=datetime.now(UTC) - timedelta(seconds=ORPHAN_REAP_GRACE_S + 30),
         )
         conn.execute(
             "UPDATE resource_slots SET free = 1 "
@@ -111,7 +132,7 @@ def test_report_resource_slots_sweeps_settled_job_holds(store, caplog) -> None:
         )
         conn.commit()
         with conn.transaction():
-            for holder in (job_holder(int(ref.id)), job_holder(int(ref.id), 4321)):
+            for holder in (job_holder(number), job_holder(number, 4321)):
                 insert_slot_hold(conn, host, "llm:heartbeat-test-3", 1, holder, 3600.0)
 
     with caplog.at_level("WARNING", logger="precis.workers.heartbeat"):
@@ -123,6 +144,7 @@ def test_report_resource_slots_sweeps_settled_job_holds(store, caplog) -> None:
     assert any("reclaimed 1 settled job's spawn hold" in m for m in msgs)
 
 
+@pytest.mark.usefixtures("job_run_enabled")
 def test_report_resource_slots_reaps_gone_child_holds_on_this_host(
     store, monkeypatch, caplog
 ) -> None:
@@ -130,7 +152,6 @@ def test_report_resource_slots_reaps_gone_child_holds_on_this_host(
     on THIS host (``local_host()``, not the heartbeat's ``host`` argument)
     whose child group is gone; a live child's hold stays."""
     from precis.store._resource_slots_ops import insert_slot_hold
-    from precis.store.types import Tag
     from precis.workers import admission
     from precis.workers.admission import job_holder
 
@@ -138,9 +159,10 @@ def test_report_resource_slots_reaps_gone_child_holds_on_this_host(
     monkeypatch.setenv("PRECIS_HOST_NAME", host)
     monkeypatch.setattr(admission, "_group_alive", lambda pgid: pgid != gone)
     store.sync_host_resource_slots(host, {"llm:heartbeat-test-4": 3})
-    ref = store.insert_ref(kind="job", slug=None, title="requeued job", meta={})
-    store.add_tag(ref.id, Tag.parse_strict("STATUS:queued"), set_by="agent")
     with store.pool.connection() as conn:
+        fixtures.seed_actor(conn, "writer")
+        number, created = jobrun.put(conn, "test", "ssh_node", "writer")
+        assert created
         conn.execute(
             "UPDATE resource_slots SET free = 1 "
             "WHERE host = %s AND resource = 'llm:heartbeat-test-4'",
@@ -154,7 +176,7 @@ def test_report_resource_slots_reaps_gone_child_holds_on_this_host(
                     host,
                     "llm:heartbeat-test-4",
                     1,
-                    job_holder(int(ref.id), pgid, 3600),
+                    job_holder(number, pgid, 3600),
                     3600.0,
                 )
 

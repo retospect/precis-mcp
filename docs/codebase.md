@@ -121,8 +121,15 @@ shares the runtime's request resolver; the reading login maps to its account's
 actor slug, with no runtime group-membership scope. Session default tags still
 merge on creation. Cross-kind search merges Content hits with legacy hits using
 producer-owned tag and link projections. Bare numeric IDs first probe Content
-without attention; mixed-handle gets retain caller order through the existing
-splitter. On a copied database untyped reads and searches use only selected
+without attention. The MCP host normalizes registered handle prefixes and
+schemes before scoped authorization. Mixed gets preserve caller order and
+share a visited set. The default fisheye reserves full foci, then includes one
+hop of unique neighbors and the readable log window. A full read returns the
+focus alone. Mounted modules can participate in mixed searches, with explicit
+opt-in for conversations. External document acquisition uses the fetch action
+and an identified owner with PRECIS_ALLOW_FETCH=1. Paid sources also require
+PRECIS_ALLOW_SPEND=1. A mounted Python navigator can link a visible note or
+task to a code observation via the handler transaction. On a copied database untyped reads and searches use only selected
 core handlers, before any legacy normalization or fallback. Cross-layout
 links refuse. Runtime counts use Content for opted-in
 kinds; unavailable aggregate inventories name their omission. The memory
@@ -253,20 +260,27 @@ retain transaction ownership and pass named values; jobrows builds SQL
 parameters. Job reads use `precis.jobapi`, whose old-row implementation is
 `precis.jobrows.names`; it exposes the eight reads and shared jobrun types.
 Changing its implementation import switches those reads to `job.run`.
-`precis.workers.claim_order` ranks `precis.jobapi.Run` candidates using explicit policy and per-pass lane accounting without database access.
-`precis.workers.claim_runs` claims `job.run` work through jobrun with caller-supplied admission, pause, refund and serialization callbacks in the caller's transaction.
+`precis llm-task` uses the job handler to submit a short prompt under a todo.
+`precis.workers.llm_task` checks the local model catalogue on each heartbeat
+and stages the answer for atomic completion by the in-process executor.
+`precis.workers.task_log` stores masked task exchanges on the claimed run.
+`precis.flow.transcript` reads visible provider events only for a verified
+task. Unrelated sessions retain their original CLI output format.
+`precis.workers.claim_order` supplies application policy to `precis_worker.order`, which ranks candidates with per-pass lane accounting.
+`precis.workers.claim_runs` delegates to `precis_worker.claims` with admission, pause, refund and serialization callbacks in the caller's transaction.
+`precis_worker.windows` passes a `precis_jobrun.Restart` request directly to `precis_jobrun.reclaimable`. The library filters pending launches and excluded runs before bounding the restart window.
 `precis.workers.claim_gates.Gates` supplies per-pass admission, reservation refunds, serialization and successful-claim bookkeeping for locked runs.
 `precis.workers.claim_pause` returns run ids paused by their records or parents through the shared exclusion clause and one `precis.jobrows.pause` read per decision.
 `precis.workers.run_state` exposes worker-held run transitions as `finish`, `give_back` and `park` over the shared status and metadata helpers.
 `precis.workers.reclaim_guard` counts run reclaims less re-adoptions, records each re-adoption once per reclaim, and returns crash-loop failure reasons without failing runs.
-`precis.jobrun` is an independent schema module for `job.run`, attachments
-and footprint samples. Its `MODULE` registers migrations with
-`mcp_dispatch_pg.Runner`; typed connection-first wrappers expose the SQL
-writers without owning transactions. It registers `job`, `job_summary` and
-`job_result` record types. Existing statement-level callers still use `precis.jobrows`.
+`precis_jobrun` owns the SQL resources and connection-first operations for
+`job.run`, attachments and footprint samples. `precis.jobrun` supplies the
+application wrappers and exposes the same `MODULE` to `mcp_dispatch_pg.Runner`.
+The application registers the `job`, `job_summary` and `job_result` record types.
+Existing statement-level callers still use `precis.jobrows`.
 Its reads are `get`, `hold`, `try_hold`, `runs`, `pick`, `count`, `history`
 and `footprints`; a `Where` of fixed fields selects runs, and no caller passes
-SQL text. SQL that names `job.*` lives in this package and `precis.jobrows`.
+SQL text. The application and worker share the same library definitions.
 Headless slice jobs delegate vendor launch/output protocols to
 `workers/job_types/_slice_adapters.py`; `run_slice` owns leases, credentials
 and the branch check before handing work to the lander.
@@ -503,12 +517,8 @@ and the supervisor itself answering `503 backend unavailable` from the
 backlog during a crash or failed-prepare backoff (gr814722).
 The macOS public MCP daemon also uses that supervisor to retain its socket
 across code deploys. See the [MCP OAuth runbook](runbooks/mcp-oauth.md#public-mcp-deploy-restarts)), the **CLI**
-(`precis …`), the **web UI** (`src/precis_web/`, behind HTTP Basic against
-`web_users` — `precis_web/auth.py`, roster via `precis users`, self-service
-at `/account`: password, ORCID iD (the identity an attesting nanopub
-signature is attributed to), podcast link, sign-out-by-fresh-challenge;
-colours are light/dark CSS variables in `src/precis_web/static/tailwind.src.css`
-behind semantic Tailwind classes, dark following the browser), the
+(`precis …`), the standalone **web UI** (`precis-web`, with browser sign-in,
+per-application tabs and self-service at `/user/password`), the
 **Discord bridge** (`src/asa_bot/`, `[asa]` extra, stdio to the server), and
 the **Slack bridge** (`src/asa_slack/`, `[asa-slack]` extra) — a sibling that
 routes mapped authors' turns through the ADR-0046 router seam at `Tier.BIG`.
@@ -523,6 +533,20 @@ stream, reply off the aggregated `LlmResult`), while a concrete claude id
 (`/model opus`) streams via `dispatch_async` (`Tier.FRONTIER`, `on_event`
 driving the live Discord progress indicator). Slack uses one blocking
 `route()` call per addressed message from a mapped author.
+
+The public browser server owns the Précis frame and the `precis.web`
+plugin registry. The host supplies the LLMs projection in `precis.web.load`
+and the read-only, account-checked content projection in
+`precis.content.reader`. A login valid for LLMs alone cannot open records.
+`precis.content.activity` combines visible todo and gripe events, tool
+actions and job attempts. The browser renders model text only on a
+specific record's log. It renders Markdown on record pages and preserves
+literal text in model exchanges.
+The Jobs plugin reads `precis.content.job_reader` through the same account
+and transaction boundary. `precis.workers.fleet` supplies the heartbeat,
+assignment and slot view to the plugin, CLI and private session MCP.
+The web reader and `precis read` use the same content handlers and ranking
+as MCP. The framework and browser session code stay outside the core.
 
 Personal Drive lists attributed ref creations and recent opens for the
 signed-in account. Web reader routes record browser opens. Runtime reads

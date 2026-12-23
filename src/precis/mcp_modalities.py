@@ -335,12 +335,6 @@ def _parse_resource_uri(uri: str) -> tuple[str, str]:
 #: ride along inside ``id`` transparently.
 _TEMPLATE_KINDS: tuple[tuple[str, str, str], ...] = (
     (
-        "paper",
-        "precis://paper/{id}",
-        "Scientific paper.  id = slug, optionally with ``~N`` "
-        "block selector or ``/toc`` / ``/abstract`` / ``/bibtex``.",
-    ),
-    (
         "memory",
         "precis://memory/{id}",
         "Memory entry.  id = integer ref id.",
@@ -354,26 +348,6 @@ _TEMPLATE_KINDS: tuple[tuple[str, str, str], ...] = (
         "gripe",
         "precis://gripe/{id}",
         "Gripe entry.  id = integer ref id.",
-    ),
-    (
-        "anki",
-        "precis://anki/{id}",
-        "Anki cloze card.  id = integer ref id.",
-    ),
-    (
-        "concept",
-        "precis://concept/{id}",
-        "Knowledge-graph concept node.  id = integer ref id.",
-    ),
-    (
-        "quest",
-        "precis://quest/{id}",
-        "Quest — a perpetual striving.  id = integer ref id.",
-    ),
-    (
-        "conv",
-        "precis://conv/{id}",
-        "Conversation.  id = slug.",
     ),
     (
         "skill",

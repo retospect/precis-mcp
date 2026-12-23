@@ -129,8 +129,10 @@ def test_deadline_cannot_overwrite_the_next_holders_deadline(
 ) -> None:
     number, _ = _running(job_connection)
     assert api.yield_run(job_connection, number, HOLDER)
-    assert api.take(job_connection, number, OTHER, LEASE) is not None
-    assert api.deadline(job_connection, number, FUTURE, OTHER)
+    fresh = api.take(job_connection, number, OTHER, LEASE)
+    assert fresh is not None and fresh.claim_generation == 2
+    assert not api.deadline(job_connection, number, FUTURE, OTHER)
+    assert api.deadline(job_connection, number, FUTURE, fresh.claim)
     before = _row(job_connection, number)
     assert not api.deadline(job_connection, number, PAST, HOLDER)
     assert _row(job_connection, number) == before
@@ -452,7 +454,9 @@ def test_candidates_return_at_most_the_requested_count(
 def test_candidates_never_return_waiting_terminal_or_cancel_requested_runs(
     job_connection: psycopg.Connection[Any], state: str
 ) -> None:
-    number, _ = _running(job_connection, lease=EXPIRED)
+    # Only cancel keeps the old lease. Enter the other states while live.
+    lease = EXPIRED if state == "cancel_requested" else LEASE
+    number, _ = _running(job_connection, lease=lease)
     if state in WAITING:
         assert api.wait(job_connection, number, HOLDER, state)
     elif state in TERMINAL:
@@ -993,11 +997,18 @@ def test_result_holds_the_row_lock_until_finish_so_a_competitor_cannot_reclaim(
     job_database: _Database,
 ) -> None:
     with job_database.connect() as connection:
-        number, _ = _running(connection, thing=True, lease=EXPIRED)
+        number, _ = _running(connection, thing=True)
     with job_database.connect() as one, job_database.connect() as two:
+        # A live lease alone excludes candidates, so prove the lock directly.
+        assert api.try_hold(two, number) is not None
+        two.commit()
         assert api.result(one, number, HOLDER, "job_result", "writer") is not None
+        assert api.try_hold(two, number) is None
         assert api.candidates(two, "lane", "maple", 1) == []
         assert api.finish(one, number, HOLDER, "succeeded")
+        assert api.try_hold(two, number) is None
+        one.commit()
+        assert api.try_hold(two, number) is not None
 
 
 def test_yield_returns_a_running_run_and_clears_its_claim(

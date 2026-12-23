@@ -22,6 +22,14 @@ differences. `precis port status` names pending core/module migrations and
 prints the count of kept rows with differences. Later content checks still
 refuse source data incompatible with the retained definitions.
 
+Content migration 0006 registers the author name `user:<abbrev>` for each
+existing account, including accounts with no earlier writes. It preserves
+existing author definitions and has no effect on access rights. On a fresh
+copy these rows can add timestamp differences to `port.registry_kept`.
+On a previously copied database the module upgrade runs once, without
+replaying any port steps. A new or renamed account introduced after that
+upgrade still needs its author name registered before its first write.
+
 Piece slugs get `_piece` only when colliding with the copy's computed thing
 types. Module presence alone never causes a suffix. `port.piece_type.code`
 comes from the retained `core.type` row, so job summary/result use `js`/`jr`.

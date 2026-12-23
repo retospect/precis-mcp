@@ -520,6 +520,15 @@ def _merge_priority(streams: list[list[SearchHit]]) -> list[SearchHit]:
     return out
 
 
+def ranked_page(
+    streams: list[list[SearchHit]], *, offset: int, limit: int
+) -> tuple[list[SearchHit], bool]:
+    """Fuse the visible streams and take one page after deduplication."""
+    ordered = _merge_rrf(streams)
+    end = offset + limit
+    return ordered[offset:end], len(ordered) > end
+
+
 def _merge_rrf(
     streams: list[list[SearchHit]], *, kind_priors: dict[str, float] | None = None
 ) -> list[SearchHit]:
@@ -568,7 +577,7 @@ def _merge_rrf(
     totals: dict[str, float] = {}
     raw_max: dict[str, float] = {}
     representatives: dict[str, SearchHit] = {}
-    insertion_order: list[str] = []
+    insertion_order: dict[str, int] = {}
 
     for stream_idx, stream in enumerate(streams):
         if not stream:
@@ -589,7 +598,7 @@ def _merge_rrf(
             raw_max[key] = max(raw_max.get(key, -math.inf), score)
             if key not in representatives:
                 representatives[key] = hit
-                insertion_order.append(key)
+                insertion_order[key] = len(insertion_order)
 
     for key, hit in representatives.items():
         status = (hit.retraction_status or "").strip().lower()
@@ -613,7 +622,7 @@ def _merge_rrf(
                 pinned.add(hit.dedupe_key or f"_:{stream_idx}:{rank}")
 
     def _sort_key(k: str) -> tuple[bool, float, float, int]:
-        return (k not in pinned, -totals[k], -raw_max[k], insertion_order.index(k))
+        return (k not in pinned, -totals[k], -raw_max[k], insertion_order[k])
 
     return [representatives[k] for k in sorted(totals, key=_sort_key)]
 
@@ -625,6 +634,19 @@ def _merge_rrf(
 
 _TOON_SUMMARY_MAX_CHARS = 180
 _TOON_SENTENCE_TERMINATORS = (". ", "! ", "? ")
+
+
+# Passive labels for inbound links in search results.
+_INVERSE_REL: dict[str, str] = {
+    "related-to": "related-to",
+    "cites": "cited by",
+    "refutes": "refuted by",
+    "supersedes": "superseded by",
+    "supports": "supported by",
+    "contradicts": "contradicted by",
+    "cited-by": "cites",
+    "retracted-by": "retracts",
+}
 
 
 def salient_link_label(
@@ -664,8 +686,6 @@ def salient_link_label(
     if direction == "out":
         label = relation
     else:
-        from precis.handlers._links_render import _INVERSE_REL
-
         label = _INVERSE_REL.get(relation, f"<-{relation}")
     return total, label
 

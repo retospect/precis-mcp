@@ -43,7 +43,6 @@ from precis.testing.content import (
     check_declared,
     copied_ledger,
     kind_state,
-    legacy_handler,
     old_handler,
     prepare_boot,
     seed_for,
@@ -60,25 +59,11 @@ FIRST = "memory"
 def partner_of(kind: str) -> str:
     # Fixed on purpose, not the next kind in sorted order: a kind landing must
     # never change what another kind's test means.
-    return "gripe" if kind == "memory" else "memory"
+    return "todo" if kind == "memory" else "memory"
 
 
 def code_of(kind: str) -> str:
     return registry.entries()[kind].code
-
-
-def legacy_content_kinds() -> set[str]:
-    """Every built-in kind whose old handler stores in the old content tables.
-
-    Read from the handler inventory (the modules of ``precis.handlers``), so
-    it does not depend on which kinds a boot reached.
-    """
-    return {
-        name
-        for name, cls in inventory.handler_kinds().items()
-        if cls.spec.uses_legacy_content
-        and cls.__module__.startswith("precis.handlers.")
-    }
 
 
 @pytest.fixture
@@ -183,7 +168,7 @@ def test_an_uncopied_database_loads_the_same_kinds_with_a_false_predicate(
     unchanged = boot_hub(store)
     assert ordinary.kinds == unchanged.kinds
     assert ordinary.loadabilities == unchanged.loadabilities
-    assert isinstance(unchanged.handler_for(kind), legacy_handler(kind))
+    assert unchanged.handler_for(kind) is None
 
 
 @pytest.mark.db
@@ -198,6 +183,7 @@ def test_copied_boot_constructs_only_core_and_content_free_handlers(
         check_declared(kind, store, content_db)
         return
     handler_cls = registry.handler_class(kind)
+    monkeypatch.setenv("PRECIS_JOB_RUN", "1")
     prepare_boot(monkeypatch, store, content_db, enabled=kind)
     copied_ledger(content_db)
     probe = Mock(wraps=api.is_copied)
@@ -221,22 +207,14 @@ def test_copied_boot_constructs_only_core_and_content_free_handlers(
     # What must be closed is read from the handler inventory, not from the
     # gate calls this boot happened to make: a kind that boot stopped listing
     # would otherwise leave the set unnoticed.
-    expected = legacy_content_kinds() - {kind}
+    expected = registry.BUILTINS - {kind}
     assert partner_of(kind) in expected
-    assert expected - set(registry.entries())
-    missing = sorted(
-        name
-        for name in expected
-        if hub.loadabilities.get(name) != Loadability(name, False, NOT_ON_NEW_LAYOUT)
-    )
-    assert not missing, f"copied boot left no unavailable verdict for {missing}"
     assert expected <= old_kinds
-    for name in old_kinds:
+    for name in expected:
         assert hub.handler_for(name) is None
         assert hub.loadabilities[name] == Loadability(name, False, NOT_ON_NEW_LAYOUT)
-    # Provenance stores nothing in the old tables: a copied boot serves it.
-    assert "provenance" not in old_kinds
-    assert "provenance" in hub.kinds
+    assert "provenance" not in hub.kinds
+    assert {"handle", "job", "skill", "schema"} <= hub.kinds
     content_free = {
         name for name, spec in specs.items() if not spec.uses_legacy_content
     }
@@ -249,6 +227,48 @@ def test_copied_boot_constructs_only_core_and_content_free_handlers(
     hub.handler_for(kind)
     hub.handler_for(sorted(old_kinds)[0])
     probe.assert_called_once_with(store)
+
+
+@pytest.mark.db
+def test_copied_support_calls_validate_arguments_and_batches(
+    store: Store,
+    content_db: psycopg.Connection[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    subtests: Any,
+) -> None:
+    monkeypatch.setenv("PRECIS_JOB_RUN", "1")
+    prepare_boot(monkeypatch, store, content_db, enabled="memory")
+    copied_ledger(content_db)
+    hub = boot_hub(store)
+    runtime = PrecisRuntime(config=PrecisConfig(), hub=hub)
+    with revision_context(actor=ACTOR):
+        for verb, kind, args, expected in (
+            ("get", "schema", {"id": "refs", "colum": "meta"}, "colum"),
+            ("get", "schema", {"id": []}, "empty"),
+            ("get", "job", {"id": []}, "empty"),
+            ("get", "handle", {"id": []}, "empty"),
+            ("get", "handle", {"id": 13, "__extras__": {"typo": 1}}, "typo"),
+            ("put", "handle", {"text": "on", "reason": "x"}, "reason"),
+            (
+                "get",
+                "skill",
+                {"id": "precis-link-help", "q": "existing", "family": "get"},
+                "family",
+            ),
+            ("get", "skill", {"q": "find", "category": "missing"}, "category"),
+        ):
+            with subtests.test(verb=verb, kind=kind, args=args):
+                body, failed = runtime.dispatch_with_status(
+                    verb, {"kind": kind, **args}
+                )
+                assert failed and "[error:BadInput]" in body and expected in body, body
+
+        batch, failed = runtime.dispatch_with_status(
+            "get", {"kind": "handle", "id": [13, 14]}
+        )
+        assert not failed, batch
+        assert batch == hub.handlers["handle"].get(id=[13, 14]).body
+        assert len(batch.splitlines()) == 2
 
 
 @pytest.mark.db
@@ -265,7 +285,7 @@ def test_empty_core_setting_never_constructs_the_old_handler(
     prepare_boot(monkeypatch, store, content_db, enabled="")
     copied_ledger(content_db)
     old_constructor = Mock(side_effect=AssertionError(f"old {kind} constructed"))
-    monkeypatch.setattr(legacy_handler(kind), "__init__", old_constructor)
+    monkeypatch.setattr(registry.handler_class(kind), "__init__", old_constructor)
     hub = boot_hub(store)
     assert kind not in hub.handlers
     assert hub.handler_for(kind) is None
@@ -326,8 +346,13 @@ def test_unqualified_get_and_search_use_core_and_disclose_unavailable_kinds(
         body, failed = runtime.dispatch_with_status(
             "search", {"q": seed_words(row), "mode": "words"}
         )
-        assert not failed and row.handle in body
         assert NOT_ON_NEW_LAYOUT in body
+        if kind == "seal":
+            assert row.handle not in body
+            body, failed = runtime.dispatch_with_status(
+                "search", {"kind": "seal", "q": seed_words(row), "mode": "words"}
+            )
+        assert not failed and row.handle in body, body
     assert_no_old_tables(recording.statements)
 
 

@@ -47,6 +47,7 @@ def test_memory_declares_only_the_existing_writable_data_keys() -> None:
         "order",
         "rule",
         "warrant",
+        "evidence",
     }
     assert not {"get", "put", "edit", "eye"} & MemoryHandler.__dict__.keys()
     # Each writable key carries its own help text; none lives in a shared file.
@@ -76,6 +77,22 @@ def test_memory_keeps_refusing_comment_put_and_open_listing(id: Any) -> None:
     with pytest.raises(BadInput, match="id not available for this kind yet"):
         handler.get(id="/open")
     pool.connection.assert_not_called()
+
+
+@pytest.mark.db
+@pytest.mark.parametrize(
+    ("hook", "suffix"), [(0, " — 0"), (False, " — False"), (None, ""), ("", "")]
+)
+def test_index_keeps_false_and_zero_hooks(
+    handler: MemoryHandler, content: Content, hook: Any, suffix: str
+) -> None:
+    """The index shows explicit JSON values and omits empty hooks."""
+    created = handler.put(text="Entry", title="Entry", meta={"hook": hook})
+    assert created.ref_id is not None
+    record = content.get(created.ref_id)[0]
+    assert handler.render_listing(record) == (
+        f"- Entry ({record.handle}) [SPACE:research]{suffix}"
+    )
 
 
 @pytest.mark.db
@@ -140,7 +157,8 @@ def test_get_by_number_and_coded_handle_agree_and_batch_keeps_absences_in_order(
         < batch.body.index("[NotFound]")
         < batch.body.index("First body")
     )
-    assert batch.result_ids == [second.id, first.id, second.id]
+    assert batch.result_ids == [second.id, first.id]
+    assert batch.body.count("Second body") == 1
 
 
 @pytest.mark.db
@@ -217,7 +235,7 @@ def test_fisheye_uses_distance_hooks_groups_by_via_and_counts_omitted_neighbours
     # The walk itself, two steps asked for explicitly.
     result = handler.get(id=focus.id, view="fisheye", depth=2).body
     assert "Focus full body" in result
-    assert "Near summary" in result and "Near full body" not in result
+    assert "Near full body" in result and "Near summary" not in result
     assert (
         "far-term" in result
         and "Far summary" not in result
@@ -233,7 +251,7 @@ def test_fisheye_uses_distance_hooks_groups_by_via_and_counts_omitted_neighbours
     )
     # The default is one step (gr8887968): no step-2 row.
     default = handler.get(id=focus.id, view="fisheye").body
-    assert "Near summary" in default and "far-term" not in default
+    assert "Near full body" in default and "far-term" not in default
     assert "Step 2" not in default
     assert default == handler.get(id=focus.id, view="fisheye", depth=1).body
     assert handler.eye(id=focus.id) == handler.get(id=focus.id, view="fisheye")

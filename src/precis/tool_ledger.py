@@ -134,6 +134,10 @@ from precis.errors import ResultBudgetExceeded
 from precis.mcpd.calls import extract
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
+    from psycopg import Connection
+
     from precis.store import Store
 
 log = logging.getLogger(__name__)
@@ -825,6 +829,59 @@ _CALL_COLS = (
 )
 
 
+def record_calls(
+    conn: Connection, subjects: dict[int, str]
+) -> list[tuple[int, datetime, str, str]]:
+    """Newest 100 record/call pairs among the last 10,000 calls by call_id.
+
+    The caller authorizes every subject in this read snapshot. Match only
+    the exact kind and numeric ID or handle, or a successful returned ID.
+    A direct match takes precedence when the same call also returned it.
+    """
+    from precis.utils.callform import LEGACY_VERBS
+    from precis.utils.secret_scan import mask_secrets
+
+    prefixes = {"todo": "td", "gripe": "gr"}
+    wanted = {i: k for i, k in subjects.items() if k in prefixes}
+    if not wanted:
+        return []
+    rows = conn.execute(
+        """
+        WITH recent AS MATERIALIZED (
+            SELECT call_id, ts, client, source, kind, verb, outcome,
+                   arg_sample->>'id' AS target, result_ids
+              FROM tool_calls ORDER BY call_id DESC LIMIT 10000
+        ), matches AS (
+            SELECT id, call_id, ts, client, source, kind, verb, outcome,
+                   target IN (id::text, handle) AS direct,
+                   outcome = 'ok' AND id = ANY(result_ids) AS returned
+              FROM recent
+              JOIN unnest(%s::bigint[], %s::text[], %s::text[])
+                   AS subject(id, kind, handle) USING (kind)
+             WHERE verb = ANY(%s::text[]) AND outcome IN ('ok', 'error')
+        )
+        SELECT id, ts, client, source, kind, verb, outcome, direct
+          FROM matches WHERE direct OR returned
+         ORDER BY ts DESC, call_id DESC, id LIMIT 100
+        """,
+        (
+            list(wanted),
+            list(wanted.values()),
+            [f"{prefixes[k]}{i}" for i, k in wanted.items()],
+            list(LEGACY_VERBS),
+        ),
+    ).fetchall()
+    calls = []
+    for i, at, client, source, kind, verb, outcome, direct in rows:
+        label = (client or "").strip() or (source or "").strip() or "MCP"
+        actor = mask_secrets(" ".join(label.split()), warn=False)[:_CLIENT_CHARS]
+        action = (
+            f"{kind}/{verb} · {outcome}" if direct else f"Returned by {kind}/{verb}"
+        )
+        calls.append((i, at, actor, action))
+    return calls
+
+
 def calls_for_agentlog(
     store: Store, agentlog_id: int, *, limit: int = CALLS_DEFAULT_LIMIT
 ) -> tuple[int, list[dict[str, Any]]]:
@@ -1112,5 +1169,6 @@ __all__ = [
     "memory_route",
     "next_call_summary",
     "record_call",
+    "record_calls",
     "sessions_rollup",
 ]

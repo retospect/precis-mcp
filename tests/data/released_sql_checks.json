@@ -1,0 +1,60 @@
+{
+  "src/precis/migrations/0352_web_user_key_memory.sql": {
+    "sha256": "f112de751010ea4d935f51f649db8920cfc573bba79ef18aba877c0212c3e66f",
+    "warnings": [
+      "53:22: warning: dropping-foreign-key-constraint"
+    ]
+  },
+  "src/precis_jobrun/migrations/0001_tables.sql": {
+    "sha256": "1f0b6bd04d7c0c76da081019d6014d8c64c1c8e24e06b2da787cafa083d169ad",
+    "warnings": [
+      "7:0: warning: prefer-robust-stmts",
+      "20:9: warning: prefer-bigint-over-smallint",
+      "34:13: warning: prefer-bigint-over-smallint",
+      "51:0: warning: prefer-robust-stmts",
+      "60:0: warning: prefer-robust-stmts",
+      "69:0: warning: prefer-robust-stmts",
+      "71:0: warning: prefer-robust-stmts",
+      "72:0: warning: prefer-robust-stmts",
+      "73:0: warning: prefer-robust-stmts",
+      "74:0: warning: prefer-robust-stmts",
+      "75:0: warning: prefer-robust-stmts",
+      "77:0: warning: prefer-robust-stmts",
+      "78:0: warning: prefer-robust-stmts",
+      "79:0: warning: prefer-robust-stmts"
+    ]
+  },
+  "src/precis_jobrun/migrations/0009_event_record.sql": {
+    "sha256": "5f0c7ca4d7ed17fb401b3319ad249cd4405008dd390f82f07fa06082d4ce171c",
+    "warnings": [
+      "1:0: warning: ban-drop-function",
+      "21:0: warning: ban-drop-function"
+    ]
+  },
+  "src/precis_jobrun/migrations/0011_lease_and_hold.sql": {
+    "sha256": "3b8c604a159897c4e803e792d2fc8ee227fa0b465b52b0cc9e34c06764dababd",
+    "warnings": [
+      "15:0: warning: prefer-robust-stmts",
+      "27:0: warning: prefer-robust-stmts",
+      "29:0: warning: prefer-robust-stmts",
+      "38:4: warning: prefer-robust-stmts",
+      "39:4: warning: prefer-robust-stmts",
+      "40:4: warning: prefer-robust-stmts",
+      "41:0: warning: prefer-robust-stmts"
+    ]
+  },
+  "src/precis_jobrun/migrations/0012_claim_generation.sql": {
+    "sha256": "8db2a003353a5347cf88d62f1ff3ac72d34fd8e331533e22a867bdce25d08d98",
+    "warnings": [
+      "5:4: warning: prefer-robust-stmts",
+      "9:0: warning: prefer-robust-stmts",
+      "101:0: warning: ban-drop-function",
+      "114:0: warning: ban-drop-function",
+      "133:0: warning: ban-drop-function",
+      "144:0: warning: ban-drop-function",
+      "178:0: warning: ban-drop-function",
+      "198:0: warning: ban-drop-function",
+      "213:0: warning: ban-drop-function"
+    ]
+  }
+}

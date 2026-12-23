@@ -20,11 +20,13 @@ from precis.runtime._shared import RuntimeShape
 #: the dispatch ``_maybe_add_*`` hooks carry it too. A ``next=`` entry
 #: already pointing at a gripe (:func:`_points_at_gripe`) suppresses it (a
 #: raise site's specific gripe pointer wins over the generic line), and the
-#: create-only ``gripe/put`` call keeps it visible under read scope —
+#: create-only ``todo/put(tags=["gripe"])`` call keeps it visible under read scope —
 #: ``is_write_call``'s carve-out.
 _ARG_SHAPE_GRIPE_HINT = (
     "if a skill or doc showed this call, file a gripe naming it — "
-    + render_verb("put", "gripe", text="<what it showed; what the tool did>")
+    + render_verb(
+        "put", "todo", tags=["gripe"], text="<what it showed; what the tool did>"
+    )
 )
 
 
@@ -41,8 +43,10 @@ def _points_at_gripe(hint: str) -> bool:
     """
     prose = hint
     for (start, end), _tool, path, params in reversed(extract(hint)):
-        if "gripe" in (path or "") or any(
-            isinstance(v, str) and "gripe" in v for v in params.values()
+        if (
+            params.get("tags") == ["gripe"]
+            or "gripe" in (path or "")
+            or any(isinstance(v, str) and "gripe" in v for v in params.values())
         ):
             return True
         prose = prose[:start] + prose[end:]

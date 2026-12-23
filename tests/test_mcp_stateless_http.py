@@ -25,9 +25,8 @@ from mcp.server.fastmcp import FastMCP
 
 from precis import principal, server, slice_tokens
 from precis.runtime.scope import DOMAIN_ENV, current_domain
-from precis.store import ChunkInsert, Store
+from precis.store import Store
 from precis.tools import core
-from precis.utils import handle_registry
 
 
 def test_stateless_setting_reaches_the_session_manager() -> None:
@@ -262,11 +261,10 @@ def test_stateless_requests_authenticate_and_share_owner_receipts(
     tmp_path: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """gr660588 slice 4: with the SDK's ``_session_owners`` map bypassed,
-    per-request bearer authentication is the only identity check — an
-    unknown token 401s, one grant's read licenses its own ``$ref`` on a
-    later standalone request (the durable receipt, keyed ``slice:td42``),
-    and a different grant earns nothing."""
+    """Two standalone calls share only the authenticated slice's durable key."""
+    from tests._request_owner import observe_owners
+
+    observed = observe_owners(runtime_with_store, store, monkeypatch)
     monkeypatch.setenv(server._STATELESS_HTTP_ENV, "1")
     principal._mode_last_good = None  # observe default; no cross-test leak
     monkeypatch.setattr(core, "_get_runtime", lambda: runtime_with_store)
@@ -289,9 +287,6 @@ def test_stateless_requests_authenticate_and_share_owner_receipts(
         app, token="install-secret", store=store, slice_dir=tmp_path
     )
 
-    ref = store.insert_ref(kind="paper", slug="stateless-paper", title="S")
-    block = store.chunks.insert_chunks(ref.id, [ChunkInsert(ord=0, text="t")])[0]
-    handle = handle_registry.format_handle("paper", block.id, chunk=True)
     td42 = slice_tokens.mint(tmp_path, "td42")
     td43 = slice_tokens.mint(tmp_path, "td43")
 
@@ -303,21 +298,19 @@ def test_stateless_requests_authenticate_and_share_owner_receipts(
                 base_url="http://localhost",
             ) as client,
         ):
-            bad = await _call(client, "not-a-token", 1, "get", {"kind": "paper"})
+            bad = await _call(client, "not-a-token", 1, "get", {"kind": "handle"})
             assert bad.status_code == 401
-
-            read = await _call(client, td42, 2, "get", {"kind": "paper", "id": handle})
-            assert read.status_code == 200, read.text
-
-            put_args = {"kind": "memory", "text": {"$ref": handle}}
-            own = await _call(client, td42, 3, "put", put_args)
-            own_result = own.json()["result"]
-            assert not own_result.get("isError"), own_result
-            assert "dereferenced text" in own_result["content"][0]["text"]
-
-            other = await _call(client, td43, 4, "put", put_args)
-            other_result = other.json()["result"]
-            assert other_result.get("isError")
-            assert "[error:Denied]" in other_result["content"][0]["text"]
+            for i, grant in enumerate((td42, td42, td43), 2):
+                result = await _call(
+                    client, grant, i, "get", {"kind": "handle", "id": 13}
+                )
+                assert result.status_code == 200 and not result.json()["result"].get(
+                    "isError"
+                ), result.text
 
     asyncio.run(exercise())
+    assert observed == [
+        ("slice:td42", False),
+        ("slice:td42", True),
+        ("slice:td43", False),
+    ]

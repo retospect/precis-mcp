@@ -12,7 +12,6 @@ import pytest
 
 from precis.load import kimi as kimi_probe
 from precis.load.agy import OutputTooLarge
-from precis.load.collect import VENDORS, collect_probe_readings
 from precis.load.kimi import KimiProbe, parse_status_text, parse_usage_json
 from precis.load.pools import POOL_KEYS
 from precis.utils.llm import kimi as kimi_llm
@@ -49,6 +48,27 @@ SAMPLE_TUI_STATUS = (
     "│                  kimi 1% · code 31%                   │\r\n"
     "╰───────────────────────────────────────────────────────╯\r\n"
 )
+
+
+def test_current_api_uses_total_and_never_substitutes_code_share() -> None:
+    reset = "2026-12-27T13:19:00Z"
+    payload: dict[str, Any] = {
+        "limits": SAMPLE_API_JSON["limits"],
+        "usages": {
+            "limit_5h": {"used_ratio": 0, "reset_time": reset},
+            "limit_month_total": {"used_ratio": 0.3183, "reset_time": reset},
+            "limit_month_code": {"used_ratio": 0.3079, "reset_time": reset},
+        },
+    }
+    short, month = parse_usage_json(payload, NOW)
+    assert short.percent_left == 100
+    assert month.percent_left == pytest.approx(68.17)
+    assert month.resets_at == datetime.fromisoformat(reset)
+    del payload["usages"]["limit_month_total"]
+    assert parse_usage_json(payload, NOW)[1].percent_left is None
+    for bad in (False, "NaN", -1, 1.1):
+        payload["usages"]["limit_month_total"] = {"used_ratio": bad}
+        assert parse_usage_json(payload, NOW)[1].percent_left is None
 
 
 def _fake_exe(tmp_path: Path) -> str:
@@ -144,13 +164,9 @@ def test_kimi_probe_rejects_renamed_executable(tmp_path: Path) -> None:
     assert all(r.reason == kimi_probe.NOT_ALLOWED for r in got)
 
 
-def test_kimi_collect_and_pool_keys_wired() -> None:
-    assert "kimi" in VENDORS
+def test_kimi_pool_keys_wired() -> None:
     assert POOL_KEYS[("kimi", "5h")] == "llm:kimi:5h"
     assert POOL_KEYS[("kimi", "month")] == "llm:kimi:monthly"
-    probe = KimiProbe(api_fetcher=lambda: SAMPLE_API_JSON, which=lambda _: None)
-    rows = collect_probe_readings(["kimi"], now=NOW, probes={"kimi": probe})
-    assert {r["window"]: r["percent_left"] for r in rows} == {"5h": 95.0, "month": 68.0}
 
 
 def test_fetch_usage_refuses_disallowed_host_and_falls_back_to_china(
@@ -161,7 +177,9 @@ def test_fetch_usage_refuses_disallowed_host_and_falls_back_to_china(
     seen_urls: list[str] = []
 
     def _fake_get(client: httpx.Client, url: str, **kwargs: Any) -> httpx.Response:
-        del client
+        from precis.utils.safe_fetch import _assert_pinned_client
+
+        _assert_pinned_client(client)
         seen_urls.append(url)
         assert kwargs["headers"]["Authorization"] == "Bearer sk-test"
         assert "precis-mcp" in kwargs["headers"]["User-Agent"]
@@ -179,3 +197,23 @@ def test_fetch_usage_refuses_disallowed_host_and_falls_back_to_china(
         "https://api.kimi.ai/coding/v1/usages",
         "https://api.kimi.com/coding/v1/usages",
     ]
+
+
+def test_usage_reader_handles_policy_and_provider_refusals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from precis.utils.http import VendorError
+    from precis.utils.safe_fetch import SsrfBlocked
+
+    calls: list[str] = []
+
+    def refused(client: httpx.Client, url: str, **kwargs: Any) -> httpx.Response:
+        calls.append(url)
+        if len(calls) == 1:
+            raise VendorError("kimi", "refused", status=401)
+        raise SsrfBlocked("blocked")
+
+    monkeypatch.setattr("precis.utils.http.polite_safe_get", refused)
+    monkeypatch.setattr(kimi_llm, "_profile_base_url", lambda: None)
+    assert kimi_llm.fetch_usage("fixture") is None
+    assert len(calls) == 2

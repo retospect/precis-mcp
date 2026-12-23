@@ -27,15 +27,34 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult
+from mcp_dispatch_pg import Content
 
 from precis import server
 from precis.mcpd.call import PrecisCall
+from precis.mcpd.host import get_host
 from precis.runtime import PrecisRuntime
-from precis.store import Store
 from precis.tools import TOOL_REGISTRY
 from precis.tools import core as tools_core
-from tests.test_token_budget import profile_server as profile_server
+
+
+@pytest.fixture
+def profile_server(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Register tools after selecting the host's supported Content kinds."""
+    monkeypatch.setenv("PRECIS_CORE_KINDS", "memory,todo")
+    monkeypatch.setattr(server, "mcp", FastMCP("active-wire"))
+    monkeypatch.setattr(
+        server, "_mcp_profile", lambda: getattr(request, "param", "typed")
+    )
+    get_host.cache_clear()
+    try:
+        server._register_tools_from_registry()
+    finally:
+        get_host.cache_clear()
+
 
 pytestmark = pytest.mark.usefixtures("profile_server")
 
@@ -48,17 +67,6 @@ def mounted_runtime(runtime: PrecisRuntime) -> Iterator[PrecisRuntime]:
     tools_core._runtime = runtime
     try:
         yield runtime
-    finally:
-        tools_core._runtime = saved
-
-
-@pytest.fixture
-def wire_runtime(runtime_with_store: PrecisRuntime) -> Iterator[PrecisRuntime]:
-    """Keep refusal rendering and any regressed real write on the test DB."""
-    saved = tools_core._runtime
-    tools_core._runtime = runtime_with_store
-    try:
-        yield runtime_with_store
     finally:
         tools_core._runtime = saved
 
@@ -126,29 +134,33 @@ def test_unknown_kwarg_is_refused_before_the_verb_runs(
     indirect=["profile_server"],
 )
 def test_link_dry_run_over_the_wire_is_refused(
-    wire_runtime: PrecisRuntime, store: Store, tool: str
+    copied_memory: PrecisRuntime,
+    content: Content,
+    tool: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """gr693011: refuse an undeclared dry_run on link before writing an edge."""
-    src = store.insert_ref(kind="todo", slug=None, title="zzq dry-run src")
-    dst = store.insert_ref(kind="todo", slug=None, title="zzq dry-run dst")
+    monkeypatch.setattr(tools_core, "_runtime", copied_memory)
+    src = content.put("memory", text="dry-run src")
+    dst = content.put("memory", text="dry-run dst")
     arguments: dict[str, Any]
     if tool == "precis":
         arguments = {
             "command": _command(
                 "link",
-                kind="todo",
+                kind="memory",
                 id=src.id,
-                target=f"todo:{dst.id}",
-                rel="plan-of",
+                target=f"memory:{dst.id}",
+                rel="cites",
                 dry_run=True,
             )
         }
     else:
         arguments = {
-            "path": "todo/link",
+            "path": "memory/link",
             "id": src.id,
-            "target": f"todo:{dst.id}",
-            "rel": "plan-of",
+            "target": f"memory:{dst.id}",
+            "rel": "cites",
             "dry_run": True,
         }
     out = asyncio.run(server.mcp.call_tool(tool, arguments))
@@ -156,7 +168,7 @@ def test_link_dry_run_over_the_wire_is_refused(
     body = _body(out)
     assert "[error:BadInput]" in body, body
     assert "dry_run" in body
-    assert store.links_for(src.id) == []
+    assert content.links(src.id) == []
 
 
 @pytest.mark.parametrize("profile_server", ["command"], indirect=True)

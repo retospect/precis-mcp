@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import types
 from typing import Any, ClassVar
 
@@ -103,94 +102,33 @@ def test_clean_text_and_other_verbs_pass() -> None:
     _refuse_agent_secrets("search", {"kind": "k", "q": SECRET}, hub)
 
 
-# kind -> (module, class, opaque?) -- the per-kind decision table (pcb and se:
-# decided in their own packages), pinned so a
-# change is a deliberate edit here. Kinds not listed use the default (gated).
-_OPAQUE = {
-    "python": ("precis.handlers.python", "PythonHandler"),
-    "fleet": ("precis.handlers.fleet", "FleetHandler"),
-    "component": ("precis.handlers.component", "ComponentHandler"),
-    "material": ("precis.handlers.material", "MaterialHandler"),
-    "rxn": ("precis.handlers.rxn", "RxnHandler"),
-    "part": ("precis.handlers.part", "PartHandler"),
-    "structure": ("precis.handlers.structure", "StructureHandler"),
-    "paper": ("precis.handlers.paper", "PaperHandler"),
-    "cfp": ("precis.handlers.cfp", "CfpHandler"),
-    "datasheet": ("precis.handlers.datasheet", "DatasheetHandler"),
-    "patent": ("precis.handlers.patent", "PatentHandler"),
-    "edgar": ("precis.handlers.edgar", "EdgarHandler"),
-    "web": ("precis.handlers.web", "WebHandler"),
-    "wikipedia": ("precis.handlers.wikipedia", "WikipediaHandler"),
-    "youtube": ("precis.handlers.youtube", "YouTubeHandler"),
-    "semanticscholar": ("precis.handlers.semanticscholar", "SemanticScholarHandler"),
-    "news": ("precis.handlers.news", "NewsHandler"),
-    "orcid": ("precis.handlers.orcid", "OrcidHandler"),
-    "oracle": ("precis.handlers.oracle", "OracleHandler"),
-    "math": ("precis.handlers.math", "MathHandler"),
-    "random": ("precis.handlers.random", "RandomHandler"),
-    "handle": ("precis.handlers.handle", "HandleHandler"),
-    "provenance": ("precis.handlers.provenance", "ProvenanceHandler"),
-    "estimate": ("precis_estimate.handler", "EstimateHandler"),
-    "protein": ("precis_bio.protein", "ProteinHandler"),
-    "route": ("precis_chem.route", "RouteHandler"),
-}
-_GATED = {
-    "agentlog": ("precis.handlers.agentlog", "AgentLogHandler"),
-    "alert": ("precis.handlers.alert", "AlertHandler"),
-    "anki": ("precis.handlers.anki", "AnkiHandler"),
-    "cad": ("precis.handlers.cad", "CadHandler"),
-    "checklist": ("precis.handlers.checklist", "ChecklistHandler"),
-    "citation": ("precis.handlers.citation", "CitationHandler"),
-    "concept": ("precis.handlers.concept", "ConceptHandler"),
-    "conv": ("precis.handlers.conversation", "ConversationHandler"),
-    "draft": ("precis.handlers.draft", "DraftHandler"),
-    "email": ("precis.handlers.email", "EmailHandler"),
-    "figure": ("precis.handlers.figure", "FigureHandler"),
-    "finding": ("precis.handlers.finding", "FindingHandler"),
-    "folder": ("precis.handlers.folder", "FolderHandler"),
-    "gripe": ("precis.handlers.gripe", "GripeHandler"),
-    "job": ("precis.handlers.job", "JobHandler"),
-    "llm": ("precis.handlers.llm", "LlmHandler"),
-    "make": ("precis.handlers.make", "MakeHandler"),
-    "markdown": ("precis.handlers.markdown", "MarkdownHandler"),
-    "md": ("precis.handlers.md", "MdHandler"),
-    "measure": ("precis.handlers.measure", "MeasureHandler"),
-    "memory": ("precis.handlers.memory", "MemoryHandler"),
-    "mermaid": ("precis.handlers.mermaid", "MermaidHandler"),
-    "message": ("precis.handlers.message", "MessageHandler"),
-    "plaintext": ("precis.handlers.plaintext", "PlaintextHandler"),
-    "plan": ("precis.handlers.plan", "PlanHandler"),
-    "pres": ("precis.handlers.presentation", "PresentationHandler"),
-    "quest": ("precis.handlers.quest", "QuestHandler"),
-    "skill": ("precis.handlers.skill", "SkillHandler"),
-    "tag": ("precis.handlers.tag", "TagHandler"),
-    "taxon": ("precis.handlers.taxon", "TaxonHandler"),
-    "tex": ("precis.handlers.tex", "TexHandler"),
-    "todo": ("precis.handlers.todo", "TodoHandler"),
-    "websearch": ("precis.handlers.perplexity", "WebsearchHandler"),
-    "perplexity-reasoning": ("precis.handlers.perplexity", "ThinkHandler"),
-    "perplexity-research": ("precis.handlers.perplexity", "ResearchHandler"),
-    "pathway": ("precis_pathway.handler", "PathwayHandler"),
-}
-
-
-def _cls(mod: str, name: str) -> Any:
-    return getattr(importlib.import_module(mod), name)
-
-
-@pytest.mark.parametrize("kind", sorted(_OPAQUE))
-def test_opaque_kinds_opt_out(kind: str) -> None:
-    assert _cls(*_OPAQUE[kind]).stores_opaque_text is True
-
-
-@pytest.mark.parametrize("kind", sorted(_GATED))
+@pytest.mark.parametrize(
+    "kind", ["memory", "todo", "seal", "alert", "job", "skill", "schema"]
+)
 def test_agent_authored_kinds_stay_gated(kind: str) -> None:
-    assert _cls(*_GATED[kind]).stores_opaque_text is False
+    from precis.content.registry import handler_class
+    from precis.handlers.job import JobHandler
+    from precis.handlers.schema import SchemaHandler
+    from precis.handlers.skill import SkillHandler
+
+    handlers: dict[str, type[Handler]] = {
+        "job": JobHandler,
+        "schema": SchemaHandler,
+        "skill": SkillHandler,
+    }
+    selected = handlers[kind] if kind in handlers else handler_class(kind)
+    assert selected.stores_opaque_text is False
+
+
+def test_opaque_kinds_opt_out() -> None:
+    from precis.handlers.handle import HandleHandler
+
+    assert HandleHandler.stores_opaque_text is True
 
 
 def test_runtime_dispatch_gates_a_non_memory_kind(runtime_with_store: Any) -> None:
     out = runtime_with_store.dispatch(
-        "put", {"kind": "folder", "title": "f", "text": "x " + SECRET}
+        "put", {"kind": "todo", "title": "f", "text": "x " + SECRET}
     )
     assert "refusing to store what looks like a credential" in out
     assert SECRET not in out

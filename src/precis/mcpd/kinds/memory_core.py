@@ -33,21 +33,24 @@ class Memory(Plugin):
         depth: int | None = None,
         limit: int | None = None,
         mark: Literal["read"] | None = "read",
+        max_fanout: int = 20,
+        working: bool = False,
+        before: str | int | None = None,
     ) -> str:
-        """Read handles; one handle with no view reads its depth-1 fisheye.
+        """Read one or more handles with a shared depth-1 fisheye.
 
-        The plain get of one handle is exactly view=fisheye with depth 1 (a
-        comment piece's own handle reads full). view=full is the record
-        alone. Explicit view, depth or limit win: depth or limit without a
-        view read the fisheye. A list of handles reads full. Declared open
-        listings (id="/open") take search's limit and offset.
+        Full shows only the focus. The default shows the newest visible log
+        entries and unique neighbors. Use before to page through older entries.
 
         Args:
             id: Existing record handle or numeric id; get/tag also accept ordered lists, e.g. "me12".
-            view: Omitted, one handle reads as the depth-1 fisheye; a list reads full. full is title plus exact text alone; meta is Record JSON, links lists edges, history is change JSON; fisheye composes depth/limit, e.g. "full". Accepted: full, summary, keywords, fisheye, meta, links, history.
+            view: Default is a shared depth-1 fisheye. full is title plus exact text alone; meta is Record JSON, links lists edges, history is change JSON; fisheye composes depth/limit, e.g. "full". Accepted: full, summary, keywords, fisheye, meta, links, history.
             depth: Fisheye hop depth, an integer from 1 to 3; default 1. Without a view it reads the fisheye, e.g. 1.
             limit: Positive fisheye neighbourhood cap (default 60; without a view it reads the fisheye); kinds declaring /open also use this as a page size from 1 to 100 (default 10); kinds keeping a body use it as the size of the body window, e.g. 10.
             mark: Read attention marker; null skips attention, e.g. "read". Accepted: read.
+            max_fanout: Show hubs with more than this many links without expanding them, e.g. 20.
+            working: Read your private draft for each focus, e.g. true. Defaults to committed text.
+            before: Show older visible log entries before this piece handle, e.g. "tc12".
 
         Returns:
             Rendered blocks in caller order, with per-handle errors in a batch; one handle without a view is its depth-1 fisheye.
@@ -63,6 +66,8 @@ class Memory(Plugin):
         call: Any,
         *,
         q: str | None = None,
+        sort: str | None = None,
+        sealed: str | None = None,
         mode: str | None = "both",
         tags: list[str] | None = None,
         without: list[str] | None = None,
@@ -81,6 +86,8 @@ class Memory(Plugin):
 
         Args:
             q: Query text; absent, blank or * lists records, e.g. "migration".
+            sort: Sort lexical matches or listings by newest first, e.g. "recency".
+            sealed: Restrict memory revisions by seal state, e.g. "human", "robo", "stale", "unsealed".
             mode: Words/meaning combination; spelling ignores case and surrounding whitespace. Meaning needs an embedder; both discloses lexical fallback, e.g. "both". Accepted: words, lexical, meaning, semantic, both, hybrid.
             tags: Tag names; creation merges kind and session defaults by namespace, e.g. ["SPACE:repo-dev"].
             without: Exclude records carrying these tag names, e.g. ["STATUS:closed"].
@@ -115,6 +122,8 @@ class Memory(Plugin):
         data: dict[str, Any] | None = None,
         link: str | int | None = None,
         rel: str | None = None,
+        links: list[dict[str, Any]] | None = None,
+        evidence: Any = None,
         expires: Any = None,
         hook: Any = None,
         order: Any = None,
@@ -132,6 +141,8 @@ class Memory(Plugin):
             data: Alias for meta; copied historical keys survive edits, e.g. {"hook": "Start here"}.
             link: One existing readable record to link on creation; never lazily creates targets, e.g. "me12".
             rel: Alias for relation on link; initial relation on put defaults to related-to, e.g. "cites".
+            links: Typed links added atomically alongside link, e.g. [{"target":"me12", "rel":"cites"}].
+            evidence: Proof covered by the memory hash, e.g. [{"id":"cp12","quote":"exact passage","hash":"<64 hex>"}].
             expires: Stored expiry value; no duration normalization or expiry policy, e.g. "2027-01-01T00:00:00Z".
             hook: Stored index hook; any JSON value, with no one-line validation, e.g. "Start here".
             order: Stored ordering data; any JSON value, e.g. 1.
@@ -162,6 +173,7 @@ class Memory(Plugin):
         new: str | None = None,
         find: str | None = None,
         expect: str | None = None,
+        evidence: Any = None,
         expires: Any = None,
         hook: Any = None,
         order: Any = None,
@@ -182,6 +194,7 @@ class Memory(Plugin):
             new: Replacement for old; empty text deletes the anchor, e.g. "revised claim".
             find: Exact unique anchor for mode=find-replace, replaced by text; cannot combine with old/new, e.g. "old claim".
             expect: Current SHA-256 hex hash from meta; stale edits refuse atomically, e.g. "<64 hex digits>".
+            evidence: Proof covered by the memory hash, e.g. [{"id":"cp12","quote":"exact passage","hash":"<64 hex>"}].
             expires: Stored expiry value; no duration normalization or expiry policy, e.g. "2027-01-01T00:00:00Z".
             hook: Stored index hook; any JSON value, with no one-line validation, e.g. "Start here".
             order: Stored ordering data; any JSON value, e.g. 1.
