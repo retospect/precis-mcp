@@ -419,9 +419,14 @@ def test_the_banner_names_each_unavailable_kind_once(
     hub = boot_hub(store)
     banner = format_unavailable(hub.loadabilities)
     assert banner.startswith("Kinds unavailable:")
+    by_reason: dict[str | None, list[str]] = {}
     for name, verdict in hub.loadabilities.items():
         if not verdict.loaded:
-            assert banner.count(f"{name} ({verdict.reason})") == 1
+            by_reason.setdefault(verdict.reason, []).append(name)
+    assert by_reason
+    for reason, names in by_reason.items():
+        # One group per reason: each of its kinds once, then the reason once.
+        assert banner.count(f"{', '.join(sorted(names))} ({reason})") == 1
 
 
 def test_undeclared_handler_storage_is_closed_after_a_copy(

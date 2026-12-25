@@ -143,8 +143,10 @@ freezes the old content tables: the gate refuses a handler whose
 `KindSpec.uses_legacy_content` is true unless `core_kind_for` selects it.
 The flag defaults to true, including for plugins; only handlers verified
 to avoid the old content tables declare false. The verdict is
-`Loadability(kind, False, "not on the new layout yet")`, shown once per
-kind in `Kinds unavailable:`. Lazy construction uses the same boot verdict.
+`Loadability(kind, False, "not on the new layout yet")`. `Kinds unavailable:`
+names each such kind once and their shared reason once
+(`precis.kind_gate.format_unavailable` groups kinds by reason). Lazy
+construction uses the same boot verdict.
 Untyped reads and searches use selected core handlers and refuse unavailable
 kinds before legacy address, facet or search resolution.
 

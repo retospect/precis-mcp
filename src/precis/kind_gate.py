@@ -269,18 +269,23 @@ def format_unavailable(verdicts: dict[str, Loadability]) -> str:
     """Render the ``Kinds unavailable:`` banner line.
 
     Returns the empty string when every recorded verdict is
-    ``loaded=True`` (i.e. nothing went wrong). When at least one
-    kind was skipped, renders a sorted ``kind (reason)`` list:
+    ``loaded=True`` (i.e. nothing went wrong). Kinds skipped for the
+    same reason are named together and the reason is written once:
+    every connecting agent reads this line, and after a copy one reason
+    darks most kinds (55 kinds: 2,026 characters as ``kind (reason)``
+    pairs, 514 grouped). Kinds are sorted inside a group, groups by
+    their first kind, and ``;`` separates the groups:
 
     ::
 
-        Kinds unavailable: math (missing WOLFRAM_APP_ID), patent (prohibited).
+        Kinds unavailable: math (missing WOLFRAM_APP_ID); paper, patent (prohibited).
     """
-    absent = sorted(
-        (v for v in verdicts.values() if not v.loaded),
-        key=lambda v: v.kind,
-    )
-    if not absent:
+    by_reason: dict[str | None, list[str]] = {}
+    for verdict in verdicts.values():
+        if not verdict.loaded:
+            by_reason.setdefault(verdict.reason, []).append(verdict.kind)
+    if not by_reason:
         return ""
-    entries = [f"{v.kind} ({v.reason})" for v in absent]
-    return "Kinds unavailable: " + ", ".join(entries) + "."
+    groups = sorted(by_reason.items(), key=lambda group: min(group[1]))
+    entries = [f"{', '.join(sorted(kinds))} ({reason})" for reason, kinds in groups]
+    return "Kinds unavailable: " + "; ".join(entries) + "."

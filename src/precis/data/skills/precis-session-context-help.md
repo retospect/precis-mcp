@@ -29,10 +29,11 @@ gated out at boot, `Kinds unavailable:`:
 
 ```text
 Kinds: memory, todo, alert, seal, ...
-Kinds unavailable: math (missing WOLFRAM_APP_ID), patent (prohibited).
+Kinds unavailable: math (missing WOLFRAM_APP_ID); paper, patent (prohibited).
 ```
 
-An unavailable kind raises `Unsupported` on every verb (see
+Kinds listed together share the reason after the last of them. An
+unavailable kind raises `Unsupported` on every verb (see
 [[precis-kinds-disabled-help]]) — don't retry, and don't suggest it to
 the user without flagging that it is off here. `Kinds unavailable:` is
 absent on a clean boot; a kind that was never configured does not appear

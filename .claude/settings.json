@@ -1,10 +1,29 @@
 {
   "disableWorkflows": true,
   "skillOverrides": {
-    "land": "name-only",
-    "go": "name-only",
-    "rebase": "name-only",
-    "next": "name-only"
+    "backup-restore-drill": "user-invocable-only",
+    "boss-design": "user-invocable-only",
+    "bug": "user-invocable-only",
+    "coder-chain": "user-invocable-only",
+    "differentiation": "user-invocable-only",
+    "docs-triage": "user-invocable-only",
+    "flow": "user-invocable-only",
+    "gripe-fleet": "user-invocable-only",
+    "quiet-output": "user-invocable-only",
+    "reconsolidate": "user-invocable-only",
+    "remember": "user-invocable-only",
+    "fleet": "user-invocable-only",
+    "go": "user-invocable-only",
+    "land": "user-invocable-only",
+    "next": "user-invocable-only",
+    "pillar-review": "user-invocable-only",
+    "qgo": "user-invocable-only",
+    "qland": "user-invocable-only",
+    "rebase": "user-invocable-only",
+    "round": "user-invocable-only",
+    "surface-review": "user-invocable-only",
+    "whatneedsdoing": "user-invocable-only",
+    "workspace-cleanup": "user-invocable-only"
   },
   "env": {
     "ENABLE_TOOL_SEARCH": "auto:20"

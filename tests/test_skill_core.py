@@ -286,8 +286,11 @@ def test_instructions_drop_skill_pointers_when_the_kind_is_gated(
         text = server._build_instructions(runtime)
         assert "skill/get" not in text, text
         assert "kind='skill'" not in text and '"t": "skill"' not in text, text
-        # The ``Kinds unavailable:`` line names the reason, once.
-        assert text.count(f"skill ({verdict.reason})") == 1, text
+        # The ``Kinds unavailable:`` line names the reason once, after the
+        # kinds that share it; the skill kind is one of them.
+        reason = re.escape(f"({verdict.reason})")
+        assert len(re.findall(reason, text)) == 1, text
+        assert re.search(rf"\bskill\b[^;(]*{reason}", text), text
 
 
 # ------------------------------------------------- review-1: the batch door
