@@ -6,12 +6,11 @@ from datetime import datetime
 from typing import Any
 
 import psycopg
-
-from precis.load.readings import WindowReading, reading, to_utc, unknown
+from precis_load.readings import WindowReading, reading, to_utc, unknown
 
 SOURCE = "claude_quota_snapshot"
 #: Snapshot window key -> the window name this view prints.
-WINDOWS = (("five_hour", "5h"), ("seven_day", "7d"))
+WINDOWS = (("five_hour", "5h"), ("seven_day", "7d"), ("seven_day_fable", "fable"))
 
 
 class ClaudeProbe:

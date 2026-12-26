@@ -17,9 +17,10 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from precis_load import availability
+from precis_load.overlay import DisplayOverlay, OfferingOverlay
+
 from precis.budget.work_class import resolve as resolve_work_class
-from precis.load import availability
-from precis.load.overlay import DisplayOverlay, OfferingOverlay
 
 # ``router`` stays a module reference (call-time ``resolve_model`` lookup):
 # ``decide`` is first imported inside a ``route()`` call, so a from-import
@@ -146,7 +147,7 @@ class Ledger:
     rates: Mapping[tuple[str, str | None], float] = field(default_factory=dict)
     #: ``pool key -> Pool`` — the raw ``external_rate_limits`` rows behind
     #: :attr:`pools` (reset rule, source, ``reported_at``, ``stale`` kept),
-    #: so :func:`precis.load.availability.evaluate_pools` can judge
+    #: so :func:`precis_load.availability.evaluate_pools` can judge
     #: freshness and urgency (me8892398). Empty = no urgency: ranking is
     #: what it was before the availability evaluator existed.
     raw_pools: Mapping[str, Pool] = field(default_factory=dict)

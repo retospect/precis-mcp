@@ -240,13 +240,15 @@ def test_absent_schemas_are_ignored(copy_database: str) -> None:
 
 
 @pytest.fixture
-def legacy_migrations_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Installed optional plugins must not change this legacy fixture's ledger.
+def legacy_migrations_only(old_database: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Copy tests start at 9.0.1. Grant tests need a current, fully applied
+    # legacy ledger so only the module migrations can be pending.
     directory = Path(str(files("precis").joinpath("migrations")))
 
     def migrator(dsn: str, *, use_baseline: bool = True) -> Migrator:
         return Migrator(dsn, directory)
 
+    migrator(old_database).apply_all()
     monkeypatch.setattr("precis.store.migrate.packaged_migrator", migrator)
 
 

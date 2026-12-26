@@ -104,7 +104,6 @@ def test_null_benchmarks_and_context_are_kept_null_never_zero() -> None:
         (_entry(pools=["llm:a:b", "llm:a:b"]), "repeats"),
         (_entry(context_window=0), "context_window"),
         (_entry(model="claude-sonnet-5-5"), "key's model"),
-        (_entry(colour="red"), "unknown keys"),
         (
             _entry(benchmarks={"coding": {"score": True, "bench": "x"}}),
             "score",
@@ -118,6 +117,17 @@ def test_null_benchmarks_and_context_are_kept_null_never_zero() -> None:
 def test_invalid_entries_are_refused(entry: dict[str, Any], needle: str) -> None:
     with pytest.raises(ValueError, match=needle.replace("(", r"\(")):
         parse_overlay_json(_doc({KEY: entry}))
+
+
+def test_additive_display_metadata_does_not_change_the_report() -> None:
+    score = {"bench": "x", "score": 17}
+    original = _entry(benchmarks={"coding": score})
+    extended = _entry(
+        colour="red",
+        benchmarks={"coding": {**score, "url": "example"}, "future": {"score": 80}},
+    )
+    raw = _doc({KEY: extended}, metadata={"revision": 2})
+    assert parse_overlay_json(raw) == parse_overlay_json(_doc({KEY: original}))
 
 
 def test_non_finite_benchmark_is_refused() -> None:
@@ -144,6 +154,19 @@ def test_authority_keys_are_refused_at_root_and_entry(key: str) -> None:
         parse_overlay_json(_doc({}, **{key: 1}))
     with pytest.raises(ValueError, match=key):
         parse_overlay_json(_doc({KEY: _entry(**{key: 1})}))
+
+
+@pytest.mark.parametrize("key", sorted(FORBIDDEN_AUTHORITY_KEYS))
+def test_authority_keys_in_nested_metadata_fail_closed(key: str) -> None:
+    policy = {key: 1}
+    for raw in (
+        _doc({}, metadata=[policy]),
+        _doc({KEY: _entry(metadata={"extra": policy})}),
+        _doc({KEY: _entry(benchmarks=policy)}),
+        _doc({KEY: _entry(benchmarks={"coding": {"bench": "x", **policy}})}),
+    ):
+        result = load_overlay_safe(raw)
+        assert not result.offerings and result.error and key in result.error
 
 
 # --- fail-closed wrapper ---------------------------------------------------

@@ -92,8 +92,6 @@ scripts/wt_mcp.py::_seed_state 1
 scripts/wt_mcp.py::cmd_claude 2
 scripts/wt_mcp.py::run_ensure 1
 src/precis/flow/host.py::run_process 1
-src/precis/load/agy.py::run_capped 1
-src/precis/load/kimi.py::_run_pty_status 1
 src/precis/mcp_supervisor.py::Supervisor._run_prepare 1
 src/precis/mcp_supervisor.py::Supervisor.run 1
 src/precis/mcp_supervisor.py::relaunch_as_supervisor 1

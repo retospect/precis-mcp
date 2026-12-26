@@ -47,6 +47,12 @@ inspecting local inference and host heartbeats.
 
 ## When quota readings are old or missing
 
+Each hosted report uses a single snapshot. The saved
+`config:model-availability` overlay controls which offerings appear.
+Updating the packaged defaults leaves that record alone. The separate
+`precis-load show` command uses only the local machine and packaged
+catalogue. Use the hosted `precis load` command for the cluster ledger.
+
 The page and `load/get` read the shared ledger. The worker's `quota_probe`
 pass records Kimi usage and Codex rollout events. An idle Codex session
 keeps its last measurement time until a new event arrives. The separate

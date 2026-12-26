@@ -465,6 +465,7 @@ which suppresses low-signal `tag:` and `link:` tokens and excludes private
 |---|---|---|
 | **Ingest** | `src/precis/ingest/` | input → refs + chunks |
 | **Calculator** | `precis-static` (a separate wheel) | The `calc` and `time` actions are mcp-dispatch plugins of the precis-static package; precis has no calc handler and no calc worker. |
+| **Oracle** | `precis-oracle` (a separate wheel) | `oracle/get` is the one action of the precis-oracle plugin: the catalogue, a tradition's index, a uniform draw and a read by address (`stoic~3`). It reads twelve tradition files out of its own wheel; precis has no oracle handler, table or job. The host finds it in the `precis.mcpd_kinds` entry-point group and installs it from `vendor/` until an index serves it. |
 | **Storage / model** | `Store`, handlers, `migrations/` | refs + chunks + derived cascade |
 | **Named documents** | `src/precis/docstore/` | [Core record stores and design descriptions](reference/document-store.md), using the document contract and memory/directory stores from `mcp-dispatch-store`. |
 | **Supplier stock / sources** | `src/precis/supply/`, `component` handler | identity-only supplier links; single-component MCP reads live, bulk/stored reads offline; manufacturer datasheet evidence acquired by guarded worker |
@@ -538,6 +539,13 @@ The public browser server owns the Précis frame and the `precis.web`
 plugin registry. The host supplies the LLMs projection in `precis.web.load`
 and the read-only, account-checked content projection in
 `precis.content.reader`. A login valid for LLMs alone cannot open records.
+`precis.web.common` provides the portal's scope policy, secret reader and
+store factory. The LLMs routes, CLI and MCP actions use one snapshot from
+`precis.load.view.PgLoadSource` per request. The `precis-load` wheel owns the
+evaluator and renderers. It never opens a database. The host chooses its
+own load kind and keeps the worker module path for existing sudoers rules.
+`config:model-availability` remains the live overlay. A catalogue change
+needs an explicit seed or merge.
 `precis.content.activity` combines visible todo and gripe events, tool
 actions and job attempts. The browser renders model text only on a
 specific record's log. It renders Markdown on record pages and preserves

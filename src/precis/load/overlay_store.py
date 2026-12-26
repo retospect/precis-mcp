@@ -4,7 +4,7 @@ The overlay body is the ``text`` of one ``memory`` record in core content,
 found by its ``core.alias`` name (no hardcoded record id). Reads follow
 ``replaced_by``, so retiring the record in favour of a successor keeps the
 name working. :func:`read_overlay` never raises: a missing schema, name or
-broken body comes back as an empty :class:`~precis.load.overlay.DisplayOverlay`
+broken body comes back as an empty :class:`~precis_load.overlay.DisplayOverlay`
 with ``error`` set, so callers render raw pools plus a banner.
 
 Both functions take a :class:`~precis.store.Store` (one pooled connection
@@ -19,7 +19,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
-from precis.load.overlay import (
+from precis_load.overlay import (
     OVERLAY_ALIAS,
     OVERLAY_ALIAS_SCHEME,
     OVERLAY_ALIAS_VALUE,

@@ -6,9 +6,9 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import precis_load.availability as pick_mod
 import pytest
 
-import precis.load.availability as pick_mod
 from precis.load.overlay import DisplayOverlay, OfferingOverlay
 from precis.load.pick import Pick, Wait, pick_offering
 from precis.utils.llm.accounts import Pool

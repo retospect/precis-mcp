@@ -179,6 +179,9 @@ class Hub:
     #: Kinds whose spec passed the copied-database layout gate at boot; a
     #: construction refusal of one of them keeps its own reason.
     layout_admitted: set[str] = field(default_factory=set)
+    #: Successfully mounted MCP wrappers without Hub abilities. Only skill
+    #: discovery uses this set. Dispatch and permissions use their own tables.
+    dispatch_plugins: frozenset[str] = frozenset()
 
     def copied(self) -> bool:
         """The copy verdict, read from the ledger once for a hand-built hub.

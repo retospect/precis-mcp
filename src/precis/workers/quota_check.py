@@ -3,8 +3,8 @@
 Selected per host via ``PRECIS_WORKER_SERVICES`` (with ``service_config`` as
 the live off switch). Reads ``CLAUDE_CODE_OAUTH_TOKEN`` from the secrets vault
 via :mod:`precis.utils.claude_oauth` and persists both ``claude_quota_snapshot``
-and the ``llm:claude-sub:5h`` / ``llm:claude-sub:7d`` pool rows using
-``reported_at = snapshot.ts``.
+and the ``llm:claude-sub:5h`` / ``llm:claude-sub:7d`` / ``llm:claude-sub:fable``
+pool rows using ``reported_at = snapshot.ts``.
 """
 
 from __future__ import annotations
@@ -89,6 +89,7 @@ def run_quota_check_pass(
         for window, key in (
             ("five_hour", "llm:claude-sub:5h"),
             ("seven_day", "llm:claude-sub:7d"),
+            ("seven_day_fable", "llm:claude-sub:fable"),
         ):
             bucket = snapshot.windows.get(window, {})
             used = bucket.get("used_percentage")
@@ -99,7 +100,7 @@ def run_quota_check_pass(
                 store,
                 key,
                 used=used,
-                remaining=100 - used,
+                remaining=max(0.0, 100 - used),
                 limit=100,
                 source="provider",
                 reported_at=snapshot.ts,

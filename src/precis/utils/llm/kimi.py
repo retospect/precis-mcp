@@ -588,7 +588,7 @@ def fetch_usage(
 
 
 def make_usage_fetcher(*, timeout: float = 10.0) -> Any:
-    """Return a zero-arg callable for :class:`precis.load.kimi.KimiProbe` when
+    """Return a zero-arg callable for :class:`precis_load.probes.kimi.KimiProbe` when
     :data:`API_KEY_REF` is configured, else ``None`` (triggers CLI fallback)."""
     from precis import secrets
 

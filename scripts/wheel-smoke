@@ -36,7 +36,9 @@ fi
 VENV_PY="${TMPDIR_SMOKE}/venv/bin/python"
 
 echo "wheel-smoke: installing $(basename "$WHEEL")"
-uv pip install --python "$VENV_PY" "$WHEEL" "$SRC_ROOT"/vendor/mcp_dispatch*.whl
+# Every wheel in vendor/ is a dependency no index serves; install them all
+# beside the host wheel so the resolve finds each one.
+uv pip install --python "$VENV_PY" "$WHEEL" "$SRC_ROOT"/vendor/*.whl
 uv pip check --python "$VENV_PY"
 echo "wheel-smoke: checking installed wheel"
 (
@@ -56,6 +58,12 @@ from precis.workers.services import selected
 
 for module in (precis.dispatch, precis_jobrun, precis_worker):
     assert Path(module.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()), module
+# Deploy can point this script at a release that predates Load extraction.
+if importlib.util.find_spec("precis_load") is not None:
+    import precis_load.collect
+    from precis.load.collect import main
+
+    assert main is precis_load.collect.main
 for kind in ("memory", "todo", "seal", "alert"):
     assert handler_class(kind).spec.kind == kind
 assert JobHandler.spec.kind == "job"
@@ -63,6 +71,15 @@ assert selected().passes == {"heartbeat", "derive", "wake_runner"}
 assert importlib.util.find_spec("precis_web") is None
 assert importlib.util.find_spec("asa_bot") is None
 print("wheel-smoke: Memory, intake, job and worker imports ok")
+
+# The oracle plugin ships as a wheel of its own: the installed host finds it
+# and reads the traditions out of that wheel.
+from precis.mcpd.host import Host, build_dispatch
+
+catalogue = Host(build_dispatch()).execute("get", {"path": "oracle/get"})
+assert isinstance(catalogue, str), catalogue
+assert catalogue.startswith("traditions: 12, entries: 345"), catalogue[:200]
+print("wheel-smoke: oracle plugin served from its wheel")
 PY
 PRECIS_JOB_RUN=1 PRECIS_AUTO_MIGRATE=0 PRECIS_WORKER_SERVICES=derive,wake_runner \
     "${TMPDIR_SMOKE}/venv/bin/precis" worker --show-services

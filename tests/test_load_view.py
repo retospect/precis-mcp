@@ -7,6 +7,7 @@ import ast
 import json
 import os
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -15,9 +16,10 @@ from typing import Any
 
 import psycopg
 import pytest
+from precis_load.probes import agy, codex
 
 from precis.cli import load as load_cli
-from precis.load import agy, codex, hosts, serving, view
+from precis.load import hosts, serving, view
 from precis.load.agy import AgyProbe
 from precis.load.availability import evaluate_availability
 from precis.load.claude import ClaudeProbe
@@ -91,6 +93,20 @@ def test_codex_reads_the_last_token_count_of_the_newest_rollout(tmp_path: Path) 
     assert r.resets_at == reset.replace(microsecond=0)
     assert r.measured_at == datetime(2026, 12, 9, 11, 55, tzinfo=UTC)
     assert r.source == "codex rollout" and r.reason is None
+
+
+def test_collector_module_keeps_the_worker_wire_format(tmp_path: Path) -> None:
+    """Run the exact cross-account module against a synthetic rollout."""
+    reset = datetime.now(UTC) + timedelta(days=1)
+    _rollout(tmp_path, _token_count(_week(12.0, reset)))
+    args = [sys.executable, "-m", "precis.load.collect", "--vendor", "codex"]
+    env = {"HOME": str(tmp_path), "CODEX_HOME": str(tmp_path)}
+    legacy = subprocess.check_output(args, env=env, timeout=15)
+    wrapped = subprocess.check_output([*args, "--envelope"], env=env, timeout=15)
+    rows = json.loads(legacy)
+    assert isinstance(rows, list) and len(rows) == 1
+    assert rows[0]["percent_left"] == 88.0
+    assert json.loads(wrapped) == {"schema": 1, "readings": rows}
 
 
 def test_codex_secondary_window_is_a_second_reading(tmp_path: Path) -> None:
@@ -349,14 +365,19 @@ def test_claude_reads_the_stored_snapshot() -> None:
                 "resets_at": "2026-12-09T14:18:00+00:00",
             },
             "seven_day": {"used_percentage": 60.5},
+            "seven_day_fable": {
+                "used_percentage": 32.0,
+                "resets_at": "2026-12-12T00:00:00+00:00",
+            },
         }
     }
     store = _Snapshot(SimpleNamespace(ts=ts, data=data))
-    five, seven = ClaudeProbe(store).read(NOW)
+    five, seven, fable = ClaudeProbe(store).read(NOW)
     assert (five.window, five.percent_left) == ("5h", 59.0)
     assert five.resets_at == datetime(2026, 12, 9, 14, 18, tzinfo=UTC)
     assert five.measured_at == ts and five.source == "claude_quota_snapshot"
     assert (seven.window, seven.percent_left, seven.resets_at) == ("7d", 39.5, None)
+    assert (fable.window, fable.percent_left) == ("fable", 68.0)
 
 
 @pytest.mark.parametrize(
@@ -373,7 +394,7 @@ def test_claude_reads_the_stored_snapshot() -> None:
 )
 def test_claude_fails_closed(store: Any) -> None:
     got = ClaudeProbe(store).read(NOW)
-    assert [r.window for r in got] == ["5h", "7d"]
+    assert [r.window for r in got] == ["5h", "7d", "fable"]
     assert all(r.percent_left is None and r.reason for r in got)
 
 
@@ -831,11 +852,12 @@ def test_a_malformed_percentage_is_one_unknown_window_beside_its_sibling(
         "seven_day": {"used_percentage": 60.5, "resets_at": "2026-12-12T00:00:00Z"},
     }
     store = _Snapshot(SimpleNamespace(ts=ts, data={"windows": windows}))
-    five, seven = ClaudeProbe(store).read(NOW)
+    five, seven, fable = ClaudeProbe(store).read(NOW)
     assert five.percent_left is None and five.reason
     assert seven.percent_left == 39.5
+    assert fable.percent_left is None and fable.reason
     data = view.collect(None, now=NOW, probes=[ClaudeProbe(store)])
-    assert [r.percent_left for r in data.readings] == [None, 39.5]
+    assert [r.percent_left for r in data.readings] == [None, 39.5, None]
 
 
 def test_codex_reads_only_the_newest_rollout(tmp_path: Path) -> None:
@@ -1344,7 +1366,7 @@ _HTTP = {"requests", "httpx", "urllib", "urllib3", "aiohttp", "socket", "http"}
 def _sources() -> list[Path]:
     files = sorted((_LOAD / "load").glob("*.py")) + [_LOAD / "cli" / "load.py"]
     assert len(files) > 8
-    return files
+    return [*files, *sorted(Path(codex.__file__).parent.glob("*.py"))]
 
 
 def _code_strings(tree: ast.AST) -> list[str]:

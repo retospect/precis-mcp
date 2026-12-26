@@ -131,6 +131,14 @@ via the local `_gated` helper. The gate returns
 the set, regardless of resource availability — operator intent
 wins over incidental env presence.
 
+A wrapper found in the `precis.mcpd_kinds` entry-point group has no
+handler at boot, so that gate never sees it.
+`precis.mcpd.kinds.all_kinds` applies the same list to these wrappers, as
+it does to `load`: a disabled one is not mounted, and a call to it is
+refused as a kind the host does not have, whatever its arguments. The
+list is read when the host is built, so a change takes effect at the
+next start. `PRECIS_CORE_KINDS` has no effect on these wrappers.
+
 See `precis-kinds-disabled-help` (agent-facing skill) for the
 operator workflow.
 

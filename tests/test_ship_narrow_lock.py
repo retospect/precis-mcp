@@ -17,6 +17,7 @@ needed (no ``--remote``).
 from __future__ import annotations
 
 import ast
+import hashlib
 import os
 import re
 import shlex
@@ -1575,6 +1576,24 @@ def test_gate_sync_resolves_runtime_and_test_packages() -> None:
     for package in ("mcp_dispatch", "mcp_dispatch_pg"):
         (wheel,) = (REPO / "vendor").glob(f"{package}-*.whl")
         assert f"./vendor/{wheel.name}" in r.stdout.splitlines()
+    # A wheel in vendor/ that the lock does not install is a stale copy or a
+    # dependency the images and the gate would miss.
+    for wheel in sorted((REPO / "vendor").glob("*.whl")):
+        assert f"./vendor/{wheel.name}" in r.stdout.splitlines(), wheel.name
+
+
+def test_vendored_wheels_have_the_bytes_the_lock_records() -> None:
+    """``uv lock --check`` and a plain ``uv lock`` both pass over a vendored
+    wheel that was rebuilt under the same file name; the stale hash then
+    fails the next ``uv sync --frozen``, in an image build. After replacing
+    one, run ``uv lock --upgrade-package <name>``."""
+    lock = (REPO / "uv.lock").read_text(encoding="utf-8")
+    wheels = sorted((REPO / "vendor").glob("*.whl"))
+    assert wheels, "vendor/ holds the wheels no index serves"
+    for wheel in wheels:
+        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        entry = f'{{ filename = "{wheel.name}", hash = "sha256:{digest}" }}'
+        assert entry in lock, f"uv.lock records other bytes for {wheel.name}"
 
 
 def _quick_guard_command() -> str:

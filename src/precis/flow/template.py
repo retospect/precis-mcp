@@ -8,7 +8,7 @@ from itertools import pairwise
 from types import MappingProxyType
 from typing import Any
 
-from precis.load.overlay import OFFERING_GROUPS
+from precis_load.overlay import OFFERING_GROUPS
 
 END_DONE = "END_DONE"
 END_BLOCKED = "END_BLOCKED"

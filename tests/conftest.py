@@ -1097,6 +1097,21 @@ def _reset_bg_share_ticks() -> Iterator[None]:
     yield
 
 
+@pytest.fixture(scope="session")
+def port_source_migrations(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Replay the 9.0.1 source schema, even as the host adds migrations."""
+    from importlib.resources import files
+    from shutil import copyfile
+
+    from precis.port.runner import OLD_MIGRATION
+
+    target = tmp_path_factory.mktemp("port-source")
+    for path in Path(str(files("precis").joinpath("migrations"))).glob("*.sql"):
+        if path.stem <= OLD_MIGRATION:
+            copyfile(path, target / path.name)
+    return target
+
+
 @pytest.fixture
 def hints() -> HintBus:
     """Standalone HintBus for tests that exercise it directly."""

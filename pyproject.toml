@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "precis-mcp"
-version = "10.5.3"
+version = "10.7.0"
 description = "Memory and Factory MCP host with a configurable cluster worker."
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -23,7 +23,9 @@ dependencies = [
     "mcp-dispatch>=1.3.0,<2",
     "mcp-dispatch-pg>=0.3.0,<0.4",
     "mcp-dispatch-store>=0.1.0,<0.2",
+    "precis-oracle>=0.2,<0.3",
     "precis-static>=0.2,<0.3",
+    "precis-load>=1.0.1,<2",
     "psycopg[binary,pool]>=3.3.6",
     "pgvector>=0.3.0",
     "numpy>=1.24",
@@ -85,8 +87,10 @@ dev = [
 ]
 
 [tool.uv.sources]
+precis-load = { path = "vendor/precis_load-1.0.1-py3-none-any.whl" }
 mcp-dispatch = { path = "vendor/mcp_dispatch-1.3.0-py3-none-any.whl" }
 mcp-dispatch-pg = { path = "vendor/mcp_dispatch_pg-0.3.0-py3-none-any.whl" }
+precis-oracle = { path = "vendor/precis_oracle-0.2.0-py3-none-any.whl" }
 
 [tool.uv]
 override-dependencies = ["pillow>=12.3.0","filelock>=4.2.1"]
@@ -144,17 +148,22 @@ forbidden_modules = ["precis_pcb","precis_se"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
-name = "the quota probe core is DB-free (me8892397)"
+name = "the 10.x load re-exports stay free of store and secret access (me8893822)"
 type = "forbidden"
-source_modules = ["precis.load.pools","precis.load.overlay"]
-forbidden_modules = ["precis.store","psycopg","precis_web","precis.utils.llm"]
-
-[[tool.importlinter.contracts]]
-name = "the availability evaluator never reaches for the database (me8892398)"
-type = "forbidden"
-source_modules = ["precis.load.availability"]
-forbidden_modules = ["precis.store","psycopg","precis_web","precis.load.overlay_store"]
-allow_indirect_imports = true
+source_modules = [
+    "precis.load.actions", "precis.load.agy", "precis.load.availability",
+    "precis.load.catalog", "precis.load.claude_cli", "precis.load.cli",
+    "precis.load.codex", "precis.load.collect", "precis.load.devin",
+    "precis.load.kimi", "precis.load.overlay", "precis.load.pick",
+    "precis.load.policy", "precis.load.pools", "precis.load.readings",
+    "precis.load.report", "precis.load.web",
+]
+forbidden_modules = [
+    "precis.store", "precis.secrets", "precis.config", "precis.utils",
+    "precis.web", "precis.load.view", "precis.load.plugin", "precis.load.claude",
+    "precis.load.hosts", "precis.load.serving", "precis.load.overlay_store",
+    "psycopg", "psycopg_pool", "mcp_dispatch_pg", "precis_web",
+]
 
 [[tool.importlinter.contracts]]
 name = "ingest below workers: the embedding/summary cascade is worker-owned"

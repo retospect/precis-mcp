@@ -15,8 +15,9 @@ from precis.workers.task_log import Exchange, Message
 if TYPE_CHECKING:
     from datetime import datetime
 
+    from precis_load.availability import Pick
+
     from precis.flow.host import Ran
-    from precis.load.availability import Pick
     from precis.workers.executors._context import DispatchContext
 
 QUOTA = re.compile(r"\b429\b|quota|rate.?limit|usage limit", re.I)

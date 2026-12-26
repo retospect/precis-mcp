@@ -10,12 +10,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from mcp_dispatch_pg import Content
+from precis_load.availability import Pick, Wait, pick_offering
 
 from precis.errors import Upstream
 from precis.flow import steps, transcript, vendors
 from precis.flow.host import Host
 from precis.load import overlay_store
-from precis.load.availability import Pick, Wait, pick_offering
 from precis.utils.llm.accounts import list_pools
 from precis_jobrun.slots import active_accounts
 

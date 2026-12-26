@@ -47,8 +47,9 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
-from precis.load.collect import VENDORS, collect_probe_readings
-from precis.load.pools import pool_key
+from precis_load.collect import HOP_VENDORS, VENDORS, collect_probe_readings
+from precis_load.pools import pool_key
+
 from precis.store import Store
 from precis.utils.hostname import host_name
 from precis.utils.llm.accounts import record_pool_report
@@ -118,7 +119,7 @@ def parse_host_grant(raw: str | None, host: str) -> HostGrant | None:
         return None
     run_as: dict[str, str] = {}
     for vendor, account in raw_run_as.items():
-        if vendor != "codex" or vendor not in vendors:
+        if vendor not in HOP_VENDORS or vendor not in vendors:
             return None
         acct = _valid_account(account)
         if acct is None:
@@ -133,10 +134,11 @@ def parse_host_grant(raw: str | None, host: str) -> HostGrant | None:
 def hop_command(
     account: str,
     *,
+    vendor: str = "codex",
     python_executable: str | None = None,
     sudo_bin: str | None = None,
 ) -> list[str]:
-    """Build the fixed read-only command to read Codex rollouts as *account*.
+    """Build the fixed read-only command to read host-local quotas as *account*.
 
     Uses ``sudo -n -H -u <account> --`` with no ``-D`` flag so host sudoers
     rules that omit working-directory permission keep working.
@@ -144,6 +146,8 @@ def hop_command(
     acct = _valid_account(account)
     if acct is None:
         raise ValueError(f"invalid run_as account: {account!r}")
+    if vendor not in HOP_VENDORS:
+        raise ValueError(f"invalid hop vendor: {vendor!r}")
     sudo = sudo_bin or shutil.which("sudo") or "/usr/bin/sudo"
     py = python_executable or sys.executable
     return [
@@ -157,21 +161,21 @@ def hop_command(
         "-m",
         "precis.load.collect",
         "--vendor",
-        "codex",
+        vendor,
     ]
 
 
 def _scrubbed_hop_env() -> dict[str, str]:
     env = {k: v for k in _HOP_ENV_KEEP if (v := os.environ.get(k))}
-    env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+    env.setdefault("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
     return env
 
 
-def _run_codex_hop(store: Store, account: str) -> list[dict[str, Any]]:
-    """Run the fixed Codex rollout collector as *account* and decode its JSON."""
-    cmd = hop_command(account)
+def _run_vendor_hop(store: Store, account: str, *, vendor: str) -> list[dict[str, Any]]:
+    """Run the fixed quota collector for *vendor* as *account* and decode JSON."""
+    cmd = hop_command(account, vendor=vendor)
     host = admission.local_host()
-    # One Python process scanning up to 32 MiB of the latest rollout.
+    # One Python process scanning up to 32 MiB of the latest rollout or agy JSON.
     footprint = admission.Footprint(cpu_milli=1000, mem_mb=256, wall_s=HOP_TIMEOUT_S)
     try:
         with admission.hold(store, host, footprint, f"{host}:{os.getpid()}"):
@@ -185,21 +189,21 @@ def _run_codex_hop(store: Store, account: str) -> list[dict[str, Any]]:
                 check=False,
             )
     except admission.Refused:
-        log.info("quota_probe: insufficient capacity for Codex reader")
+        log.info("quota_probe: insufficient capacity for %s reader", vendor)
         return []
     except (OSError, subprocess.TimeoutExpired) as exc:
-        log.warning("quota_probe: codex hop failed (%s)", type(exc).__name__)
+        log.warning("quota_probe: %s hop failed (%s)", vendor, type(exc).__name__)
         return []
     if proc.returncode != 0:
-        log.warning("quota_probe: codex hop exited %d", proc.returncode)
+        log.warning("quota_probe: %s hop exited %d", vendor, proc.returncode)
         return []
     if len(proc.stdout) > MAX_HOP_STDOUT_BYTES:
-        log.warning("quota_probe: codex hop output exceeded byte cap")
+        log.warning("quota_probe: %s hop output exceeded byte cap", vendor)
         return []
     try:
         parsed = json.loads(proc.stdout.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
-        log.warning("quota_probe: codex hop returned invalid JSON")
+        log.warning("quota_probe: %s hop returned invalid JSON", vendor)
         return []
     if not isinstance(parsed, list):
         return []
@@ -234,6 +238,7 @@ def _probe_vendors(
     now: datetime,
     kimi_fetcher_factory: Callable[[], Any] | None = None,
     codex_hop_runner: Callable[[str], list[dict[str, Any]]] | None = None,
+    agy_hop_runner: Callable[[str], list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
     readings: list[dict[str, Any]] = []
     if "kimi" in grant.vendors:
@@ -258,13 +263,18 @@ def _probe_vendors(
                 disable_kimi_cli=True,
             )
         )
-    if "codex" in grant.vendors:
-        target = grant.run_as.get("codex")
+    for vendor, custom_runner in (
+        ("codex", codex_hop_runner),
+        ("agy", agy_hop_runner),
+    ):
+        if vendor not in grant.vendors:
+            continue
+        target = grant.run_as.get(vendor)
         if target and target != _current_user():
-            runner = codex_hop_runner or partial(_run_codex_hop, store)
-            readings.extend(r for r in runner(target) if r.get("vendor") == "codex")
+            runner = custom_runner or partial(_run_vendor_hop, store, vendor=vendor)
+            readings.extend(r for r in runner(target) if r.get("vendor") == vendor)
         else:
-            readings.extend(collect_probe_readings(("codex",), now=now))
+            readings.extend(collect_probe_readings((vendor,), now=now))
     return readings
 
 
@@ -326,6 +336,7 @@ def run_quota_probe_pass(
     interval_s: float = REFRESH_INTERVAL_S,
     kimi_fetcher_factory: Callable[[], Any] | None = None,
     codex_hop_runner: Callable[[str], list[dict[str, Any]]] | None = None,
+    agy_hop_runner: Callable[[str], list[dict[str, Any]]] | None = None,
 ) -> BatchResult:
     """Run one host-scoped quota probe cycle and persist strictly-newer readings."""
     this_host = host or host_name()
@@ -346,6 +357,7 @@ def run_quota_probe_pass(
         now=ts,
         kimi_fetcher_factory=kimi_fetcher_factory,
         codex_hop_runner=codex_hop_runner,
+        agy_hop_runner=agy_hop_runner,
     )
 
     # Re-check the grant row before persisting so a withdrawal stops the write.

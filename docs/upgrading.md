@@ -5,6 +5,22 @@ record of the installed versions before changing packages. Stop your
 `precis serve`, workers and web processes before upgrading; restart them
 after the checks below. Keep your existing database and file configuration.
 
+## 10.5.4
+
+Install the `precis-oracle` 0.2.0 wheel with the host, as you do the
+dispatch wheels: the host requires it and no index serves it yet. The
+checkout and the image take it from `vendor/`; a wheelhouse for
+`scripts/stage-worker` needs the wheel and its hash in `requirements.txt`.
+
+* The host serves `oracle` from that wheel. The catalogue of its twelve
+  traditions is `get {"path": "oracle/get"}`; a slug as `id` draws an
+  entry and an address such as `stoic~3` reads one. It needs no database
+  and no migration.
+* `PRECIS_KINDS_DISABLED` now also applies to a kind that a plugin
+  package brings through the `precis.mcpd_kinds` entry-point group. Such
+  a kind used to stay mounted when listed. Check your list before the
+  upgrade: `oracle` in it keeps the new plugin off.
+
 ## 10.4.0
 
 Install the matching dispatch 1.3.0 and dispatch-pg 0.3.0 wheels with

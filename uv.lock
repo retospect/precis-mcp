@@ -1661,8 +1661,30 @@ wheels = [
 ]
 
 [[package]]
+name = "precis-load"
+version = "1.0.1"
+source = { path = "vendor/precis_load-1.0.1-py3-none-any.whl" }
+dependencies = [
+    { name = "mcp-dispatch" },
+]
+wheels = [
+    { filename = "precis_load-1.0.1-py3-none-any.whl", hash = "sha256:badd4499e69d598aafd497d08a97dac0dca4778c277db4cab675ddc645b969e6" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "anyio", marker = "extra == 'web'", specifier = ">=4" },
+    { name = "mcp-dispatch", specifier = ">=1.3,<2" },
+    { name = "mcp-dispatch", extras = ["mcp"], marker = "extra == 'mcp'", specifier = ">=1.3,<2" },
+    { name = "mcp-dispatch-web", marker = "extra == 'web'", specifier = ">=0.3,<0.4" },
+    { name = "starlette", marker = "extra == 'web'", specifier = ">=1,<2" },
+    { name = "uvicorn", marker = "extra == 'web'", specifier = ">=0.32" },
+]
+provides-extras = ["mcp", "web"]
+
+[[package]]
 name = "precis-mcp"
-version = "10.5.3"
+version = "10.7.0"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
@@ -1675,6 +1697,8 @@ dependencies = [
     { name = "numpy" },
     { name = "packaging" },
     { name = "pgvector" },
+    { name = "precis-load" },
+    { name = "precis-oracle" },
     { name = "precis-static" },
     { name = "psycopg", extra = ["binary", "pool"] },
     { name = "pydantic" },
@@ -1723,6 +1747,8 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.24" },
     { name = "packaging", specifier = ">=24" },
     { name = "pgvector", specifier = ">=0.3.0" },
+    { name = "precis-load", path = "vendor/precis_load-1.0.1-py3-none-any.whl" },
+    { name = "precis-oracle", path = "vendor/precis_oracle-0.2.0-py3-none-any.whl" },
     { name = "precis-static", specifier = ">=0.2,<0.3" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.3.6" },
     { name = "pydantic", specifier = ">=2.0" },
@@ -1754,6 +1780,24 @@ dev = [
     { name = "ruff", specifier = "==0.17.3" },
     { name = "shellcheck-py", specifier = "==0.11.0.1" },
     { name = "types-pyyaml", specifier = ">=6.0.12.20260906" },
+]
+
+[[package]]
+name = "precis-oracle"
+version = "0.2.0"
+source = { path = "vendor/precis_oracle-0.2.0-py3-none-any.whl" }
+dependencies = [
+    { name = "mcp-dispatch" },
+    { name = "pyyaml" },
+]
+wheels = [
+    { filename = "precis_oracle-0.2.0-py3-none-any.whl", hash = "sha256:8483c23eff63d7ff8802c8f528d9d9bea7c53c0eb2cd03c48fd706c3222ecef8" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "mcp-dispatch", specifier = ">=1.3,<2" },
+    { name = "pyyaml", specifier = ">=6,<7" },
 ]
 
 [[package]]

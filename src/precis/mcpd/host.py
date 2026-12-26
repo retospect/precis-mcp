@@ -134,15 +134,20 @@ def get_host() -> Host:
 
 def runtime_unavailable() -> dict[str, str]:
     """``{kind: reason}`` of the kinds the runtime gated out (missing key or
-    service); kinds that merely need a store are not listed."""
+    service); kinds that merely need a store are not listed, nor is a kind
+    this host mounts from a plugin that no runtime handler serves."""
+    from precis.mcpd.kinds import served_without_runtime
     from precis.tools import core
 
     verdicts = getattr(core._get_runtime().hub, "loadabilities", None) or {}
-    return {
+    absent = {
         kind: str(v.reason)
         for kind, v in verdicts.items()
         if not v.loaded and v.reason != "store required"
     }
+    for kind in served_without_runtime(absent):
+        del absent[kind]
+    return absent
 
 
 def _copied_cross_kind_kinds(runtime: Any) -> tuple[str, ...] | None:

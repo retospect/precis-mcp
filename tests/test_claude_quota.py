@@ -493,3 +493,58 @@ def test_looks_like_logged_out_is_narrower_than_auth_failure() -> None:
     assert _looks_like_logged_out(
         'Not logged in · Please run /login\n{"type":"result","result":""}\n'
     )
+
+
+def test_parse_stream_extracts_fable_from_unified_and_usage_scopes() -> None:
+    """Fable's separate 7d scope parses from unifiedWindows on Fable calls and
+    from usageScopes.others on Haiku/Opus calls."""
+    # Shape 1: Haiku/Opus probe emits Fable scope inside usageScopes.others.
+    haiku_stream = json.dumps(
+        {
+            "type": "rate_limit_event",
+            "rate_limit_info": {
+                "status": "allowed",
+                "rateLimitType": "seven_day",
+                "resetsAt": 1_798_174_800,
+                "unifiedWindows": {
+                    "seven_day": {"utilization": 0.34, "resetsAt": 1_798_174_800}
+                },
+                "usageScopes": {
+                    "others": {
+                        "264d05e766ec": {
+                            "utilization": 0.32,
+                            "resets_at": 1_798_174_800,
+                        }
+                    }
+                },
+            },
+        }
+    )
+    snap_h = parse_rate_limits(haiku_stream)
+    assert snap_h is not None
+    assert snap_h.windows["seven_day"]["used_percentage"] == 34.0
+    assert snap_h.windows["seven_day_fable"]["used_percentage"] == 32.0
+    assert snap_h.windows["seven_day_fable"]["resets_at"].endswith("+00:00")
+
+    # Shape 2: Fable call emits unifiedWindows.seven_day_overage_included.
+    fable_stream = json.dumps(
+        {
+            "type": "rate_limit_event",
+            "rate_limit_info": {
+                "unifiedWindows": {
+                    "seven_day": {"utilization": 0.34, "resetsAt": 1_798_174_800},
+                    "seven_day_overage_included": {
+                        "utilization": 0.45,
+                        "resetsAt": 1_798_174_800,
+                    },
+                },
+                "usageScopes": {
+                    "claimed": {"utilization": 0.45, "resets_at": 1_798_174_800}
+                },
+            },
+        }
+    )
+    snap_f = parse_rate_limits(fable_stream)
+    assert snap_f is not None
+    assert snap_f.windows["seven_day_fable"]["used_percentage"] == 45.0
+    assert snap_f.windows["seven_day_fable"]["resets_at"].endswith("+00:00")

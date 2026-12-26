@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import ast
 import html
 import json
 import re
+import sys
+import threading
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
@@ -15,14 +20,19 @@ import pytest
 
 pytest.importorskip("mcp_dispatch_web")
 
+from mcp_dispatch import Dispatch
 from mcp_dispatch_web import (
     SESSION_COOKIE,
+    AppConfig,
     PasswordAuth,
     PasswordUser,
     Principal,
     StaticBearerAuth,
+    WebApp,
     hash_password,
+    render_page,
 )
+from precis_load import web as pure_web
 from starlette.testclient import TestClient
 
 from precis.load import hosts as load_hosts
@@ -34,12 +44,15 @@ from precis.load.overlay import (
     OfferingOverlay,
 )
 from precis.utils.llm.accounts import Pool
+from precis.web import common as web_common
+from precis.web import load as web_load
 from precis.web.load import (
     LOAD_SCOPE,
     build_prod_web_app,
     build_web_app,
     create_prod_app,
     default_scope_policy,
+    make_service,
 )
 from precis.web.load import (
     main as load_web_main,
@@ -88,12 +101,26 @@ def _sample_overlay() -> DisplayOverlay:
                 run="kimi -p",
             ),
             OfferingOverlay(
+                key="qwen3.5-122b-a10b@local/local",
+                label="Qwen3.5 122B-A10B",
+                provider="local",
+                model="qwen3.5-122b-a10b",
+                effort=None,
+                cleverness_rank=3,
+                billing="local",
+                pools=(),
+                group="code",
+                vendor_class="local",
+                host="host-a",
+                run="sglang-ask --model qwen3.5-122b-a10b",
+            ),
+            OfferingOverlay(
                 key="claude-opus@api/metered",
                 label="Claude Opus Metered",
                 provider="anthropic",
                 model="claude-opus",
                 effort=None,
-                cleverness_rank=3,
+                cleverness_rank=4,
                 billing="metered",
                 pools=(),
                 group="plan",
@@ -255,7 +282,9 @@ def test_authenticated_load_page_filters_formats_and_zero_writes(
     store = _patch_load_sources(monkeypatch)
     # Compare independently requested representations at the same instant.
     monkeypatch.setattr(
-        load_view, "collect", partial(load_view.collect, now=datetime.now(UTC))
+        load_view,
+        "PgLoadSource",
+        partial(load_view.PgLoadSource, now=datetime.now(UTC)),
     )
     pw_auth = PasswordAuth(
         {"reto": PasswordUser(hash_password("pw123"), frozenset({LOAD_SCOPE}))},
@@ -277,19 +306,31 @@ def test_authenticated_load_page_filters_formats_and_zero_writes(
 
         _sign_in(client, "reto", "pw123", _ORIGIN)
 
-        # Authenticated HTML renders unified headroom bullet bar, multi-window details, footer
+        # Authenticated HTML renders unified headroom bullet bar on every row and
+        # uses compact status badges instead of verbose "open, use quickly" text
         r_html = client.get("/load")
         assert r_html.status_code == 200
         assert r_html.headers.get("cache-control") == "no-store"
         assert "<h1>LLMs</h1>" in r_html.text
-        assert "hr-bar" in r_html.text
+        assert r_html.text.count('class="hr-bar') == 3
+        assert "ld-badge ld-b-quick" in r_html.text
+        assert ">use more<" in r_html.text
+        assert "<strong>open, use quickly</strong>" not in r_html.text
+        assert "class='ld-local'" in r_html.text
+        assert "hr-unlimited" in r_html.text
         assert "GPT-6.3 Astra" in r_html.text
         assert "Kimi K3.1 Pro" in r_html.text
+        assert "Qwen3.5 122B-A10B" in r_html.text
         assert "llm:kimi:5h" in r_html.text and "llm:kimi:monthly" in r_html.text
         assert "Claude Opus Metered" not in r_html.text  # owned billing default
         assert "host-a" in r_html.text and "host-b" in r_html.text
         assert "1 stale host(s)" in r_html.text
         assert "<script" not in r_html.text and "onclick=" not in r_html.text
+
+        # Unprobed / free / metered rows also render aligned bars when billing=all
+        r_all_bars = client.get("/load?billing=all")
+        assert r_all_bars.text.count('class="hr-bar') == 4
+        assert "hr-empty" in r_all_bars.text
 
         # Natural-language q, group, exclude_vendor, and billing filters
         r_coder = client.get("/load?q=need+coder")
@@ -529,6 +570,102 @@ def test_missing_overlay_falls_back_to_raw_pools_banner(
         assert "overlay missing" in r.text
         assert "llm:kimi:5h" in r.text
         assert "llm:codex:weekly" in r.text
+
+
+def test_default_store_and_source_are_resolved_on_the_worker_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without get_store the service opens the default store off the event loop."""
+    store = _patch_load_sources(monkeypatch)
+    opened: list[int] = []
+    rendered: list[int] = []
+
+    def _open(_dsn: str | None = None) -> _ReadOnlyStore:
+        opened.append(threading.get_ident())
+        return store
+
+    def _render(request: Any, title: str, body: str) -> Any:
+        rendered.append(threading.get_ident())
+        return render_page(request, title, body)
+
+    monkeypatch.setattr("precis.web.load._open_default_store", _open)
+    app = WebApp(
+        Dispatch(builtin_skills=False),
+        (make_service(renderer=_render),),
+        auth=StaticBearerAuth({"token": Principal("reader", frozenset({LOAD_SCOPE}))}),
+        policy=default_scope_policy(),
+        config=AppConfig(
+            site_title="Load",
+            public_origin=_ORIGIN,
+            trusted_proxies=frozenset(),
+            make_call=lambda _principal: nullcontext(SimpleNamespace(store=None)),
+            mount_mcp=False,
+        ),
+    )
+    with TestClient(app.asgi, base_url=_ORIGIN, headers=_bearer_hdr("token")) as client:
+        page = client.get("/load")
+        assert page.status_code == 200 and "GPT-6.3 Astra" in page.text
+        assert "Kimi K3.1 Pro" in client.get("/load/json").text
+    assert len(opened) == 2 and len(rendered) == 1
+    assert rendered[0] not in opened
+    assert store.writes == 0
+
+
+def test_public_common_helpers_back_the_old_private_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """precis.web.common is the public home; precis.web.load keeps the old names."""
+    assert web_common.LOAD_SCOPE == pure_web.LOAD_SCOPE == LOAD_SCOPE == "load:read"
+    assert web_common.MIN_SECRET_BYTES == web_load.MIN_SECRET_BYTES == 32
+    assert web_load.default_scope_policy is web_common.default_scope_policy
+    assert web_load.render_load_html is pure_web.render_load_html
+    assert web_load._read_secret is web_common.read_secret
+    assert web_common.read_secret({"K": " v "}, "K", "K_FILE", required=True) == "v"
+    assert web_common.read_secret({}, "K", "K_FILE", required=False) is None
+    monkeypatch.setattr(
+        web_common, "open_default_store", lambda dsn=None: ("store", dsn)
+    )
+    assert web_load._open_default_store("dsn") == ("store", "dsn")
+
+
+_PURE_WEB_IMPORTS = (
+    "precis_load.actions",
+    "precis_load.availability",
+    "precis_load.overlay",
+    "precis_load.view",
+    "precis_load.source",
+    "precis_load.web",
+)
+
+
+def test_pure_web_package_imports_only_the_store_free_contract() -> None:
+    """Only the optional local entry point may construct a standalone server."""
+    files = sorted(Path(pure_web.__file__).parent.glob("*.py"))
+    assert {"__init__.py", "render.py", "service.py"} <= {p.name for p in files}
+    for path in files:
+        third_party = {"anyio", "mcp_dispatch_web", "starlette"}
+        permitted: tuple[str, ...] = _PURE_WEB_IMPORTS
+        if path.name == "local.py":
+            third_party.update({"mcp_dispatch", "uvicorn"})
+            permitted = (*permitted, "precis_load.local")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                assert node.level == 0 and node.module, path.name
+                names = [f"{node.module}.{alias.name}" for alias in node.names]
+            else:
+                continue
+            for name in names:
+                top = name.split(".")[0]
+                if top == "precis_load":
+                    ok = any(
+                        name == allowed or name.startswith(f"{allowed}.")
+                        for allowed in permitted
+                    )
+                else:
+                    ok = top in third_party or top in sys.stdlib_module_names
+                assert ok, f"{path.name} imports {name}"
 
 
 def test_create_prod_app_fails_loud_and_serves_https_dual_auth(

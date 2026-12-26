@@ -7106,7 +7106,7 @@ def _hub_has_kind(hub: Any, kind: str) -> bool:
             kinds = kinds()
     except (AttributeError, KeyError):
         return False
-    return kind in kinds
+    return kind in kinds or kind in getattr(hub, "dispatch_plugins", ())
 
 
 def _skill_synopsis(slug: str) -> str:

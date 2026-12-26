@@ -11,11 +11,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from precis_load.pick import Pick, Wait, pick_offering
+
 from precis import jobapi
 from precis.flow import checks, engine, rules, transcript, tree, vendors
 from precis.flow.brief import Todo, brief
 from precis.flow.template import BLOCK, Step
-from precis.load.pick import Pick, Wait, pick_offering
 
 if TYPE_CHECKING:
     from psycopg import Connection

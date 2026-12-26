@@ -701,3 +701,64 @@ def test_sort_modes_group_filter_and_exclude_vendor() -> None:
         evaluate_availability(ov, pools, NOW, sort="bogus")
     with pytest.raises(ValueError, match="unknown group"):
         evaluate_availability(ov, pools, NOW, groups=("bogus",))
+
+
+def test_never_reported_shorter_or_equal_sibling_defers_to_fresh_primary() -> None:
+    """Plans that never emit 5h (Codex Pro, Claude Max) still score on their
+    fresh weekly window, while never-reported longer windows and stale shorter
+    windows continue to suppress optimistic advice."""
+    unprobed_5h = _pool(
+        "llm:codex:5h", left=None, window_left=None, seconds=H5, stale=True
+    )
+    fresh_wk = _pool("llm:codex:weekly", left=83, window_left=40, seconds=WEEK)
+    codex_o = _offering("astra@codex/codex", ("llm:codex:5h", "llm:codex:weekly"))
+    (codex_row,) = evaluate_availability(
+        _overlay(codex_o), [unprobed_5h, fresh_wk], NOW
+    ).rows
+    assert codex_row.admission == "open"
+    assert codex_row.binding_pool == "llm:codex:weekly"
+    assert codex_row.binding_credits_pct == pytest.approx(83.0)
+    assert codex_row.binding_urgency is not None and codex_row.binding_urgency > 0
+    assert codex_row.advice == av.USE_QUICKLY
+
+    # Reverse: fresh 5h beside a NEVER-REPORTED longer weekly window still blocks
+    # optimistic advice because the longer budget is unknown.
+    fresh_5h = _pool("llm:x:5h", left=90, window_left=40, seconds=H5)
+    unprobed_wk = _pool(
+        "llm:x:7d", left=None, window_left=None, seconds=WEEK, stale=True
+    )
+    x_o = _offering("m@a/x", ("llm:x:5h", "llm:x:7d"))
+    (x_row,) = evaluate_availability(_overlay(x_o), [fresh_5h, unprobed_wk], NOW).rows
+    assert x_row.binding_pool == "llm:x:7d"
+    assert x_row.binding_urgency is None and x_row.advice is None
+
+
+def test_equal_cadence_tie_breaker_picks_tighter_fable_over_general_7d() -> None:
+    """When both llm:claude-sub:fable (7d) and llm:claude-sub:7d (7d) are fresh,
+    the tighter (lower-urgency) sibling binds Fable."""
+    unprobed_5h = _pool(
+        "llm:claude-sub:5h", left=None, window_left=None, seconds=H5, stale=True
+    )
+    gen_7d = _pool("llm:claude-sub:7d", left=66, window_left=30, seconds=WEEK)
+    tight_fable = _pool("llm:claude-sub:fable", left=10, window_left=30, seconds=WEEK)
+    loose_fable = _pool("llm:claude-sub:fable", left=80, window_left=30, seconds=WEEK)
+    fable_o = _offering(
+        "fable@claude/claude-sub",
+        ("llm:claude-sub:fable", "llm:claude-sub:5h", "llm:claude-sub:7d"),
+    )
+
+    # Tighter Fable (10% left) binds over general 7d (66% left).
+    (row_tight,) = evaluate_availability(
+        _overlay(fable_o), [tight_fable, unprobed_5h, gen_7d], NOW
+    ).rows
+    assert row_tight.binding_pool == "llm:claude-sub:fable"
+    assert row_tight.binding_credits_pct == pytest.approx(10.0)
+    assert row_tight.advice == av.USE_SPARINGLY
+
+    # When general 7d (66% left) is tighter than Fable (80% left), general 7d binds.
+    (row_loose,) = evaluate_availability(
+        _overlay(fable_o), [loose_fable, unprobed_5h, gen_7d], NOW
+    ).rows
+    assert row_loose.binding_pool == "llm:claude-sub:7d"
+    assert row_loose.binding_credits_pct == pytest.approx(66.0)
+    assert row_loose.advice == av.USE_QUICKLY

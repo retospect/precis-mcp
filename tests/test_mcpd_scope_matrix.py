@@ -941,12 +941,15 @@ def test_every_real_action_runs_the_verb_and_kind_its_path_names() -> None:
     that forwarded to another kind, or a ``get`` action to a write verb, would
     run what no request gate looked at (the core backstops would still see it,
     but the ``--read-only`` serve has only the kind gate)."""
-    from precis.mcpd.kinds import NATIVE_KINDS
+    from precis.mcpd.kinds import NATIVE_KINDS, plugin_kinds
 
     every = _real_actions()
     native = {(a.package, a.name) for a in every if a.package in NATIVE_KINDS}
     assert native == {("load", "get"), ("load", "search")}, "a native kind reads only"
-    actions = [a for a in every if a.package not in NATIVE_KINDS]
+    # A wrapper another distribution installs is not one of the host's own:
+    # it need not forward to core, and its package's tests say what it runs.
+    apart = NATIVE_KINDS | plugin_kinds().keys()
+    actions = [a for a in every if a.package not in apart]
     writable = {"get", "search", "put", "edit", "delete", "tag", "link"}
     expected = {
         "memory": writable,

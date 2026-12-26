@@ -28,9 +28,8 @@ while ANY of its account's pools is parked past ``now`` (until the latest
 such park — the lane serves again only once every closed window opened).
 No sweeper un-parks a pool: the fact reads ``parked_until > now``.
 
-Stdlib only: :mod:`precis.plans.lanes` imports it at module top and
-:mod:`precis.utils.llm.accounts` calls it from ``pacing``; the account and
-pool rows are read duck-typed so neither import is needed here.
+The pool timestamp check lives with the shared pacing policy. Lane and
+account health decisions stay with the host.
 """
 
 from __future__ import annotations
@@ -39,6 +38,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+
+from precis_load.policy import pool_out_until as pool_out_until
 
 #: The end of a lane park that names none (an auth or health park): the
 #: probe's green result lifts it, the clock never does.
@@ -84,16 +85,6 @@ def _aware(t: datetime) -> datetime:
 
 def _now(now: datetime | None) -> datetime:
     return _aware(now) if now is not None else datetime.now(UTC)
-
-
-def pool_out_until(pool: Any, now: datetime | None = None) -> datetime | None:
-    """The end of ``pool``'s park while it is still ahead of ``now``, else
-    ``None`` — the only read of a pool's ``parked_until`` column value."""
-    until = getattr(pool, "parked_until", None)
-    if not isinstance(until, datetime):
-        return None
-    until = _aware(until)
-    return until if until > _now(now) else None
 
 
 def health_reason(subject: Any) -> str | None:

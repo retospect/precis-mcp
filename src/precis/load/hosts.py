@@ -2,30 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 import psycopg
+from precis_load.source import HostRow, HostsBlock
 
 from precis.load.serving import STALE_S, num
 
-
-@dataclass(frozen=True, slots=True)
-class HostRow:
-    host: str
-    load1: float | None
-    load5: float | None
-    mem_used_pct: float | None
-    slices_running: float | None
-    age_s: float
-    stale: bool
-
-
-@dataclass(frozen=True, slots=True)
-class HostsBlock:
-    rows: tuple[HostRow, ...]
-    note: str | None = None
+__all__ = ["HostRow", "HostsBlock", "read"]
 
 
 def read(store: Any | None, now: datetime) -> HostsBlock:

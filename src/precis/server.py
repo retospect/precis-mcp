@@ -1213,17 +1213,29 @@ def _kinds_unavailable_line(runtime: PrecisRuntime) -> str:
     Sourced from ``runtime.hub.loadabilities``. Omit missing-store
     verdicts to keep the banner compact on stateless boots. Dispatch
     still uses those verdicts for calls to the affected kinds.
+
+    Under the ``dispatch`` profile a kind the host mounts from a plugin that
+    no runtime handler serves (``oracle``) is left out: the verdict belongs
+    to another handler of that name, and the kind answers here.
     """
     from precis.kind_gate import format_unavailable
 
     verdicts = getattr(runtime.hub, "loadabilities", None) or {}
+    own: frozenset[str] = frozenset()
+    if _dispatch_profile():
+        from precis.mcpd.kinds import served_without_runtime
+
+        own = served_without_runtime(
+            kind for kind, verdict in verdicts.items() if not verdict.loaded
+        )
     return format_unavailable(
         {
             kind: verdict
             for kind, verdict in verdicts.items()
             # The skill verdict stays whatever its reason: the instructions
             # drop their skill pointers on it, and this line names why.
-            if verdict.reason != "store required" or kind == "skill"
+            if kind not in own
+            and (verdict.reason != "store required" or kind == "skill")
         }
     )
 
@@ -1463,6 +1475,19 @@ def _wire_modalities(runtime: PrecisRuntime) -> None:
     from precis.mcp_modalities import register_resources, register_skill_prompts
 
     try:
+        if _dispatch_profile():
+            from precis.kind_gate import parse_disabled
+            from precis.mcpd.host import get_host
+            from precis.mcpd.kinds import reserved_names
+
+            # Only the serving registry knows which optional wrappers started.
+            # Built-ins and boot verdicts remain the Hub's responsibility.
+            mounted = frozenset(get_host().registry.names())
+            runtime.hub.dispatch_plugins = mounted.difference(
+                reserved_names(),
+                runtime.hub.loadabilities,
+                parse_disabled(runtime.config.kinds_disabled),
+            )
         register_skill_prompts(mcp, runtime)
     except Exception:
         log.exception("failed to register skill prompts")

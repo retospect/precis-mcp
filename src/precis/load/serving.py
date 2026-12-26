@@ -8,12 +8,12 @@ requests and KV-cache fill. Rate and queue wait are not stored yet.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
 import psycopg
+from precis_load.source import ServingBlock, ServingRow
 
 #: A beat older than this is not live (heartbeats run about once a minute).
 STALE_S = 300
@@ -23,22 +23,6 @@ _SQL = (
     "serving_kv_usage FROM host_heartbeat_log "
     "WHERE serving_running IS NOT NULL ORDER BY host, ts DESC"
 )
-
-
-@dataclass(frozen=True, slots=True)
-class ServingRow:
-    host: str
-    running: float | None
-    queued: float | None
-    kv_usage: float | None
-    age_s: float
-    stale: bool
-
-
-@dataclass(frozen=True, slots=True)
-class ServingBlock:
-    rows: tuple[ServingRow, ...]
-    note: str | None = None
 
 
 def read(store: Any | None, now: datetime) -> ServingBlock:
@@ -79,3 +63,6 @@ def num(value: object) -> float | None:
     except OverflowError:
         return None
     return number if math.isfinite(number) else None
+
+
+__all__ = ["STALE_S", "ServingBlock", "ServingRow", "num", "read"]

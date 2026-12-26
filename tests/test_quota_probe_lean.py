@@ -152,7 +152,7 @@ def test_kimi_probe_uses_vault_api_fetcher_and_never_falls_back_to_cli(
         pty_called = True
         return b""
 
-    monkeypatch.setattr("precis.load.kimi._run_pty_status", _forbid_pty)
+    monkeypatch.setattr("precis_load.probes.kimi._run_pty_status", _forbid_pty)
     store2 = _StubStore(grant)
     monkeypatch.setattr(quota_probe, "record_pool_report", _make_recorder(store2))
     res2 = quota_probe.run_quota_probe_pass(
@@ -183,6 +183,10 @@ def test_quota_check_pass_records_claude_pools_and_respects_throttle(
                 "used_percentage": 25.0,
                 "resets_at": (NOW + timedelta(days=5)).isoformat(),
             },
+            "seven_day_fable": {
+                "used_percentage": 32.0,
+                "resets_at": (NOW + timedelta(days=5)).isoformat(),
+            },
         },
     )
     monkeypatch.setattr(
@@ -201,6 +205,8 @@ def test_quota_check_pass_records_claude_pools_and_respects_throttle(
     assert store.reports["llm:claude-sub:5h"][0] == snap.ts
     assert store.reports["llm:claude-sub:5h"][1] == pytest.approx(88.0)
     assert store.reports["llm:claude-sub:7d"][1] == pytest.approx(75.0)
+    assert store.reports["llm:claude-sub:fable"][0] == snap.ts
+    assert store.reports["llm:claude-sub:fable"][1] == pytest.approx(68.0)
 
     # Fresh snapshot throttles in continuous mode (once=False)
     store.claude_snapshot = SimpleNamespace(ts=datetime.now(UTC))
@@ -273,9 +279,10 @@ def test_claude_quota_worker_passes_only_vault_auth(
 # ── (c) Fixed Codex hop command & strictly-newer-wins rollout timestamp ──────
 
 
+@pytest.mark.parametrize("vendor", ["codex", "agy"])
 @pytest.mark.parametrize("refuse", [False, True])
-def test_codex_reader_respects_capacity(
-    monkeypatch: pytest.MonkeyPatch, refuse: bool
+def test_vendor_reader_respects_capacity(
+    monkeypatch: pytest.MonkeyPatch, vendor: str, refuse: bool
 ) -> None:
     from precis.workers import admission
 
@@ -299,17 +306,19 @@ def test_codex_reader_respects_capacity(
 
     def launch(cmd: list[str], **kwargs: Any) -> Any:
         events.append("launch")
-        assert cmd == quota_probe.hop_command("reader")
+        assert cmd == quota_probe.hop_command("reader", vendor=vendor)
         assert kwargs["timeout"] == quota_probe.HOP_TIMEOUT_S
         assert kwargs["cwd"] == "/" and kwargs["stdin"] == subprocess.DEVNULL
         assert "PRECIS_DATABASE_URL" not in kwargs["env"]
-        return SimpleNamespace(returncode=0, stdout=b'[{"vendor":"codex"}]')
+        return SimpleNamespace(
+            returncode=0, stdout=json.dumps([{"vendor": vendor}]).encode()
+        )
 
     monkeypatch.setattr(admission, "hold", hold)
     monkeypatch.setattr(subprocess, "run", launch)
-    result = quota_probe._run_codex_hop(store, "reader")  # type: ignore[arg-type]
+    result = quota_probe._run_vendor_hop(store, "reader", vendor=vendor)  # type: ignore[arg-type]
     assert events == (["request"] if refuse else ["request", "launch", "release"])
-    assert result == ([] if refuse else [{"vendor": "codex"}])
+    assert result == ([] if refuse else [{"vendor": vendor}])
 
 
 def test_codex_hop_command_shape_and_strictly_newer_wins_across_hosts(
@@ -440,9 +449,16 @@ def test_grant_validation_withdrawal_and_collect_cli(
         assert quota_probe.parse_host_grant(raw, "host-a") is None
     assert (
         quota_probe.parse_host_grant(
-            json.dumps({"host-a": {"vendors": ["agy"]}}), "host-a"
+            json.dumps({"host-a": {"vendors": ["bogus"]}}), "host-a"
         )
         is None
+    )
+    assert (
+        quota_probe.parse_host_grant(
+            json.dumps({"host-a": {"vendors": ["agy"], "run_as": {"agy": "alice"}}}),
+            "host-a",
+        )
+        is not None
     )
     assert (
         quota_probe.parse_host_grant(
@@ -483,17 +499,108 @@ def test_grant_validation_withdrawal_and_collect_cli(
     assert res.claimed == 1 and res.ok == 0
     assert store.reports == {}
 
-    # collect.main --vendor codex emits JSON list
-    assert VENDORS == ("codex", "kimi")
+    # collect.main --vendor codex and --vendor agy emit JSON list
+    assert VENDORS == ("agy", "codex", "kimi")
     monkeypatch.setattr(
-        "precis.load.collect.collect_probe_readings",
-        lambda _v: [{"vendor": "codex", "window": "week", "percent_left": 91.0}],
+        "precis_load.collect.collect_probe_readings",
+        lambda vs: [{"vendor": vs[0], "window": "week", "percent_left": 91.0}],
     )
     assert collect_main(["--vendor", "codex"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out == [{"vendor": "codex", "window": "week", "percent_left": 91.0}]
+    assert collect_main(["--vendor", "agy"]) == 0
+    out_agy = json.loads(capsys.readouterr().out)
+    assert out_agy == [{"vendor": "agy", "window": "week", "percent_left": 91.0}]
     with pytest.raises(ValueError, match="unknown vendor"):
-        collect_probe_readings(("agy",), now=NOW)
+        collect_probe_readings(("bogus",), now=NOW)
+
+
+def test_agy_hop_command_and_pass_records_all_four_pools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AGY hop builds the fixed --vendor agy command and records all four pools."""
+    cmd = quota_probe.hop_command(
+        "alice",
+        vendor="agy",
+        python_executable="/opt/venv/bin/python",
+        sudo_bin="/usr/bin/sudo",
+    )
+    assert cmd == [
+        "/usr/bin/sudo",
+        "-n",
+        "-H",
+        "-u",
+        "alice",
+        "--",
+        "/opt/venv/bin/python",
+        "-m",
+        "precis.load.collect",
+        "--vendor",
+        "agy",
+    ]
+    with pytest.raises(ValueError, match="invalid hop vendor"):
+        quota_probe.hop_command("alice", vendor="kimi")
+
+    quota_probe._LAST_RUN.clear()
+    grant = json.dumps({"host-a": {"vendors": ["agy"], "run_as": {"agy": "alice"}}})
+    store = _StubStore(grant)
+    monkeypatch.setattr(quota_probe, "record_pool_report", _make_recorder(store))
+    reset_5h = (NOW + timedelta(hours=3)).isoformat()
+    reset_wk = (NOW + timedelta(days=5)).isoformat()
+
+    def _agy_hop(acct: str) -> list[dict[str, Any]]:
+        assert acct == "alice"
+        return [
+            {
+                "vendor": "agy",
+                "window": "gemini-weekly",
+                "percent_left": 97.0,
+                "resets_at": reset_wk,
+                "measured_at": NOW.isoformat(),
+                "source": "agy usage --json",
+                "reason": None,
+            },
+            {
+                "vendor": "agy",
+                "window": "gemini-5h",
+                "percent_left": 99.0,
+                "resets_at": reset_5h,
+                "measured_at": NOW.isoformat(),
+                "source": "agy usage --json",
+                "reason": None,
+            },
+            {
+                "vendor": "agy",
+                "window": "3p-weekly",
+                "percent_left": 86.0,
+                "resets_at": reset_wk,
+                "measured_at": NOW.isoformat(),
+                "source": "agy usage --json",
+                "reason": None,
+            },
+            {
+                "vendor": "agy",
+                "window": "3p-5h",
+                "percent_left": 100.0,
+                "resets_at": None,
+                "measured_at": NOW.isoformat(),
+                "source": "agy usage --json",
+                "reason": None,
+            },
+        ]
+
+    res = quota_probe.run_quota_probe_pass(
+        store,  # type: ignore[arg-type]
+        once=True,
+        now=NOW,
+        host="host-a",
+        agy_hop_runner=_agy_hop,
+    )
+    assert res.ok == 1
+    assert store.reports["llm:agy:geminiweekly"][1] == pytest.approx(97.0)
+    assert store.reports["llm:agy:gemini5h"][1] == pytest.approx(99.0)
+    assert store.reports["llm:agy:3pweekly"][1] == pytest.approx(86.0)
+    assert store.reports["llm:agy:3p5h"][1] == pytest.approx(100.0)
 
 
 def test_python_m_precis_web_load_has_no_runpy_warning() -> None:

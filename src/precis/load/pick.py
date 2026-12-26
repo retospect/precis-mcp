@@ -1,5 +1,3 @@
-"""Compatibility imports for the isolated coding pilot."""
+"""Compatibility import for 10.x. Use precis_load.pick for new code."""
 
-from precis.load.availability import Pick, Wait, pick_offering
-
-__all__ = ["Pick", "Wait", "pick_offering"]
+from precis_load.pick import *  # noqa: F403

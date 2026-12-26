@@ -105,12 +105,11 @@ def copy_database(request: pytest.FixtureRequest) -> Iterator[str]:
 
 
 @pytest.fixture
-def old_database(copy_database: str) -> Iterator[str]:
+def old_database(copy_database: str, port_source_migrations: Path) -> Iterator[str]:
     address = copy_database
     from precis.store import Migrator
 
-    migration_directory = Path(str(files("precis").joinpath("migrations")))
-    Migrator(address, migration_directory).apply_all()
+    Migrator(address, port_source_migrations).apply_all()
     with _connect(address) as connection, connection.transaction():
         connection.execute(
             "INSERT INTO kinds (slug, title) VALUES "

@@ -167,7 +167,7 @@ def _wire_stub_view(monkeypatch: pytest.MonkeyPatch) -> None:
     }
     # Compute remaining time at the same instant as the sample pool resets.
     monkeypatch.setattr(
-        "precis.load.plugin.collect", partial(load_view.collect, now=NOW)
+        "precis.load.plugin.PgLoadSource", partial(load_view.PgLoadSource, now=NOW)
     )
     monkeypatch.setattr(load_view, "_overlay", lambda _store: overlay)
     monkeypatch.setattr(load_view, "_pools", lambda _store: load_view.PoolBook(pools))

@@ -49,10 +49,27 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
-from zoneinfo import ZoneInfo
+
+from precis_load.policy import (
+    DEFAULT_STALE_AFTER_S,
+    DRAIN_WINDOW,
+    PACE_BAND,
+    PACE_TARGET,
+    CalendarReset,
+    ExpiresReset,
+    Pacing,
+    Pool,
+    ResetRule,
+    RollingReset,
+    format_reset_rule,
+    next_reset,
+    pacing,
+    parse_reset_rule,
+    report_is_stale,
+    window_left_pct,
+)
 
 from precis import settings
-from precis.utils.llm import lane_out
 
 if TYPE_CHECKING:
     from psycopg import Connection
@@ -75,23 +92,6 @@ CAP_AXES: tuple[str, ...] = ("calls", "tokens")
 #: The Claude subscription's two pools, the ones the breaker paces
 #: background claude-OAuth work on.
 CLAUDE_SUB_POOLS: tuple[str, ...] = ("llm:claude-sub:5h", "llm:claude-sub:7d")
-
-#: Pacing (memory me568188): the used fraction a pool may reach before its
-#: last :data:`DRAIN_WINDOW`; inside that window the target is 1.0.
-PACE_TARGET = 0.95
-DRAIN_WINDOW = timedelta(hours=6)
-#: Width of the ``on-pace`` band just under the target.
-PACE_BAND = 0.01
-
-#: Calendar weekday tokens, Monday-first (``datetime.weekday()`` order) —
-#: the grammar's ``<mon|tue|...>`` anchor vocabulary.
-_WEEKDAYS: tuple[str, ...] = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-
-_CALENDAR_PERIODS: frozenset[str] = frozenset({"daily", "weekly", "monthly"})
-
-#: Monthly anchor day is capped here (not 1-31) so every month has a
-#: day-of-month to reset on — no "day 31 doesn't exist in February" case.
-_MONTHLY_DAY_MAX = 28
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,36 +127,6 @@ class Account:
     parked_at: datetime | None = None
     health_checked_at: datetime | None = None
     health_outcome: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class Pool:
-    """One ``llm:``-prefixed row of ``external_rate_limits`` — a rate bucket
-    with a reset rule and explicit scope. Includes the token-bucket carrier
-    columns (0121/0233) alongside the reporting columns this migration adds;
-    the carrier columns keep ``rate_limit.acquire``/``park`` working and are
-    not surfaced on the ``/pools`` view except for ``parked_until`` as
-    ``retry_at``. Freshness derives from the last usage report, so a pause
-    alone cannot make unknown utilisation look current."""
-
-    provider: str
-    capacity: int
-    refill_per_sec: float
-    tokens: float
-    daily_cap: int | None
-    cls: str | None
-    unit: str | None
-    limit_reported: float | None
-    used_reported: float | None
-    remaining_reported: float | None
-    reported_at: datetime | None
-    source: str | None
-    confidence: str | None
-    reset_rule: str | None
-    resets_at: datetime | None
-    expires_at: datetime | None
-    parked_until: datetime | None
-    stale: bool
 
 
 _ACCOUNT_COLS = (
@@ -218,22 +188,10 @@ _POOL_COLS = (
 )
 
 
-#: Fallback for the ``llm.pool_stale_after_s`` setting.
-DEFAULT_STALE_AFTER_S = 7200
-
-
 def pool_stale_after_s(store: Store) -> int:
     """The configured age past which a pool's usage report is stale."""
     value = settings.get_int("llm.pool_stale_after_s", store=store)
     return DEFAULT_STALE_AFTER_S if value is None else value
-
-
-def report_is_stale(
-    reported_at: datetime | None, *, now: datetime, stale_after_s: int
-) -> bool:
-    """Whether a usage report from ``reported_at`` is stale at ``now``: the one
-    freshness rule :func:`pacing` reads, shared by every reader of a report."""
-    return reported_at is None or now - reported_at > timedelta(seconds=stale_after_s)
 
 
 def _pool_from_row(row: tuple[Any, ...], *, now: datetime, stale_after_s: int) -> Pool:
@@ -558,305 +516,6 @@ def consume_cap(
             (key, axis, limit, rule, amount, resets_at, now, now, now),
         ).fetchone()
     return row is not None
-
-
-# ── pacing ──────────────────────────────────────────────────────────────
-
-
-@dataclass(frozen=True, slots=True)
-class Pacing:
-    """A pool's read-time pacing state (:func:`pacing`).
-
-    ``state`` is ``behind``, ``on-pace``, ``ahead``, ``exhausted`` or
-    ``unknown``. ``fraction`` is the used share of the limit (``None``
-    unreported), ``target`` the share the pool may reach now, ``horizon``
-    the next reset or expiry, and ``retry_at`` when an ``ahead`` or
-    ``exhausted`` pool opens again (``None`` for every other state).
-    """
-
-    state: str
-    fraction: float | None
-    target: float
-    horizon: datetime | None
-    retry_at: datetime | None
-
-
-def _used_fraction(pool: Pool) -> float | None:
-    """``used / limit``, else ``1 - remaining / limit``; a ``percent``
-    pool with no reported limit reads 100. ``None`` when unknowable."""
-    limit = pool.limit_reported
-    if limit is None and pool.unit == "percent":
-        limit = 100.0
-    if limit is None or limit <= 0:
-        return None
-    if pool.used_reported is not None:
-        return pool.used_reported / limit
-    if pool.remaining_reported is not None:
-        return 1 - pool.remaining_reported / limit
-    return None
-
-
-def pacing(pool: Pool, now: datetime) -> Pacing:
-    """The pacing state of ``pool`` at ``now`` (tz-aware).
-
-    Rules, in order: a park still running (``parked_until`` after ``now``)
-    is ``exhausted`` until it ends. The horizon is the earlier of
-    ``resets_at`` and ``expires_at`` still ahead of ``now``; with no
-    horizon or no used fraction the state is ``unknown``. The target is
-    :data:`PACE_TARGET` until :data:`DRAIN_WINDOW` before the horizon, then
-    1.0. A fraction at 1 or more is ``exhausted`` until the horizon; at or
-    over the target ``ahead`` until the drain window opens; within
-    :data:`PACE_BAND` under it ``on-pace``; below that ``behind``.
-    A stale provider report is a lower bound — externally-measured usage
-    only grows inside a window — so an ``ahead`` reading stays true, and a
-    *stale* provider reading at or over :data:`PACE_TARGET` reads
-    ``exhausted`` until the horizon: a pool that stops reporting near its
-    limit is usually the one that can no longer serve (a quota-exhausted
-    subscription emits no fresh usage signals, gr645188), and reading it
-    on-pace kept it admissible. Caller-metered (``estimate``) pools are
-    exempt: their staleness means the meter did not run, so the reading
-    is exact, not a lower bound.
-    """
-    upcoming = [
-        t for t in (pool.resets_at, pool.expires_at) if t is not None and t > now
-    ]
-    horizon = min(upcoming) if upcoming else None
-    fraction = _used_fraction(pool)
-    target = PACE_TARGET
-    if horizon is not None and now >= horizon - DRAIN_WINDOW:
-        target = 1.0
-    parked = lane_out.pool_out_until(pool, now)
-    if parked is not None:
-        return Pacing("exhausted", fraction, target, horizon, parked)
-    if horizon is None or fraction is None:
-        return Pacing("unknown", fraction, target, horizon, None)
-    if fraction >= 1 or (
-        pool.stale and pool.source == "provider" and fraction >= PACE_TARGET
-    ):
-        return Pacing("exhausted", fraction, target, horizon, horizon)
-    if fraction >= target:
-        return Pacing("ahead", fraction, target, horizon, horizon - DRAIN_WINDOW)
-    if fraction >= target - PACE_BAND:
-        return Pacing("on-pace", fraction, target, horizon, None)
-    return Pacing("behind", fraction, target, horizon, None)
-
-
-# ── reset-rule grammar ──────────────────────────────────────────────────
-
-
-@dataclass(frozen=True, slots=True)
-class RollingReset:
-    """``rolling:<seconds>`` — a window ``seconds`` long.
-
-    The rule stores no window start: a pool row's ``resets_at`` is where
-    the current window ends (:func:`consume_cap` stamps it when a cap
-    window opens; provider reports carry their own), so :func:`next_reset`
-    answers "a full window from now" — when a window opened now would end.
-    """
-
-    seconds: int
-
-
-@dataclass(frozen=True, slots=True)
-class CalendarReset:
-    """``calendar:<daily|weekly|monthly>:<anchor>@<IANA tz>``.
-
-    ``weekday`` (0=mon .. 6=sun) is set for ``period='weekly'`` only;
-    ``day_of_month`` (1-28) for ``period='monthly'`` only.
-    """
-
-    period: str
-    hour: int
-    minute: int
-    tz: str
-    weekday: int | None = None
-    day_of_month: int | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class ExpiresReset:
-    """``expires:<ISO UTC>`` — a one-shot promo/entitlement expiry, not a
-    recurring reset. ``at`` is always normalized to UTC."""
-
-    at: datetime
-
-
-ResetRule = RollingReset | CalendarReset | ExpiresReset
-
-
-def _bad_rule(text: str, why: str) -> ValueError:
-    return ValueError(
-        f"bad reset_rule {text!r}: {why}; grammar is rolling:<seconds>, "
-        "calendar:<daily|weekly|monthly>:<anchor>@<IANA tz>, or "
-        "expires:<ISO UTC>"
-    )
-
-
-def parse_reset_rule(text: str) -> ResetRule:
-    """Parse the reset-rule grammar into a typed :data:`ResetRule`.
-
-    Raises ``ValueError`` on anything outside the three grammars — never
-    returns a partially-understood rule."""
-    s = (text or "").strip()
-    if s.startswith("rolling:"):
-        raw = s[len("rolling:") :]
-        try:
-            seconds = int(raw)
-        except ValueError:
-            raise _bad_rule(text, "rolling:<seconds> needs an integer") from None
-        if seconds <= 0:
-            raise _bad_rule(text, "rolling seconds must be positive")
-        return RollingReset(seconds)
-    if s.startswith("calendar:"):
-        rest = s[len("calendar:") :]
-        period, _, anchor_tz = rest.partition(":")
-        if not anchor_tz:
-            raise _bad_rule(text, "missing <anchor>@<tz>")
-        if period not in _CALENDAR_PERIODS:
-            raise _bad_rule(text, f"unknown calendar period {period!r}")
-        if "@" not in anchor_tz:
-            raise _bad_rule(text, "calendar rule needs @<IANA tz>")
-        anchor, _, tz_name = anchor_tz.rpartition("@")
-        try:
-            ZoneInfo(tz_name)
-        except Exception:
-            raise _bad_rule(text, f"unknown IANA tz {tz_name!r}") from None
-        parts = anchor.split(":")
-        weekday: int | None = None
-        day_of_month: int | None = None
-        if period == "daily":
-            if len(parts) != 2:
-                raise _bad_rule(text, "daily anchor is HH:MM")
-            hh, mm = parts
-        elif period == "weekly":
-            if len(parts) != 3:
-                raise _bad_rule(text, "weekly anchor is <mon|tue|...>:HH:MM")
-            wkd, hh, mm = parts
-            if wkd not in _WEEKDAYS:
-                raise _bad_rule(text, f"unknown weekday {wkd!r}")
-            weekday = _WEEKDAYS.index(wkd)
-        else:
-            if len(parts) != 3:
-                raise _bad_rule(text, "monthly anchor is <1-28>:HH:MM")
-            day_s, hh, mm = parts
-            try:
-                day_of_month = int(day_s)
-            except ValueError:
-                raise _bad_rule(text, "monthly day must be an integer") from None
-            if not 1 <= day_of_month <= _MONTHLY_DAY_MAX:
-                raise _bad_rule(text, f"monthly day must be 1-{_MONTHLY_DAY_MAX}")
-        try:
-            hour, minute = int(hh), int(mm)
-        except ValueError:
-            raise _bad_rule(text, "HH:MM must be integers") from None
-        if not (0 <= hour <= 23 and 0 <= minute <= 59):
-            raise _bad_rule(text, "HH:MM out of range")
-        return CalendarReset(period, hour, minute, tz_name, weekday, day_of_month)
-    if s.startswith("expires:"):
-        raw = s[len("expires:") :]
-        try:
-            at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        except ValueError:
-            raise _bad_rule(
-                text, "expires:<ISO UTC> is not a valid timestamp"
-            ) from None
-        if at.tzinfo is None:
-            raise _bad_rule(text, "expires timestamp must be UTC/tz-aware")
-        return ExpiresReset(at.astimezone(UTC))
-    raise _bad_rule(text, "unrecognized grammar")
-
-
-def window_left_pct(pool: Pool, now: datetime) -> float | None:
-    """Percent of a rolling pool's current window still to run at ``now``,
-    clamped to ``0.0..100.0``.
-
-    ``None`` when the answer is not a fraction of a known window: no rule,
-    an unparsable or non-rolling rule (a calendar or expiry has no fixed
-    length here), no ``resets_at``, or a window already ended.
-    """
-    if pool.reset_rule is None or pool.resets_at is None or pool.resets_at <= now:
-        return None
-    try:
-        rule = parse_reset_rule(pool.reset_rule)
-    except ValueError:
-        return None
-    if not isinstance(rule, RollingReset) or rule.seconds <= 0:
-        return None
-    left = (pool.resets_at - now).total_seconds() / rule.seconds * 100.0
-    return min(max(left, 0.0), 100.0)
-
-
-def format_reset_rule(rule: ResetRule) -> str:
-    """Render a typed :data:`ResetRule` back to its canonical text form —
-    the inverse of :func:`parse_reset_rule` for a canonically-formed rule."""
-    if isinstance(rule, RollingReset):
-        return f"rolling:{rule.seconds}"
-    if isinstance(rule, CalendarReset):
-        if rule.period == "daily":
-            anchor = f"{rule.hour:02d}:{rule.minute:02d}"
-        elif rule.period == "weekly":
-            if rule.weekday is None:
-                raise ValueError("weekly CalendarReset needs weekday")
-            anchor = f"{_WEEKDAYS[rule.weekday]}:{rule.hour:02d}:{rule.minute:02d}"
-        elif rule.period == "monthly":
-            if rule.day_of_month is None:
-                raise ValueError("monthly CalendarReset needs day_of_month")
-            anchor = f"{rule.day_of_month}:{rule.hour:02d}:{rule.minute:02d}"
-        else:
-            raise ValueError(f"unknown calendar period {rule.period!r}")
-        return f"calendar:{rule.period}:{anchor}@{rule.tz}"
-    if isinstance(rule, ExpiresReset):
-        return f"expires:{rule.at.astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')}"
-    raise TypeError(f"unknown reset rule: {rule!r}")  # pragma: no cover
-
-
-def next_reset(rule: ResetRule, now: datetime) -> datetime:
-    """The next reset instant at or after ``now``, in UTC.
-
-    ``rolling`` has no stored window-start, so this answers "a full window
-    from ``now``"; an in-progress window's end is the pool row's
-    ``resets_at``, not this. ``expires`` is a fixed one-shot instant.
-    ``calendar`` walks ``now`` into the rule's ``tz`` via :mod:`zoneinfo`,
-    finds the next occurrence of the anchor strictly after ``now``, and
-    converts back to UTC — correct across a tz/UTC day boundary (e.g. a
-    daily reset anchored past midnight UTC in a tz still on the previous
-    UTC day).
-    """
-    if now.tzinfo is None:
-        raise ValueError("next_reset: now must be tz-aware")
-    now_utc = now.astimezone(UTC)
-    if isinstance(rule, RollingReset):
-        return now_utc + timedelta(seconds=rule.seconds)
-    if isinstance(rule, ExpiresReset):
-        return rule.at
-    if isinstance(rule, CalendarReset):
-        tz = ZoneInfo(rule.tz)
-        local_now = now_utc.astimezone(tz)
-        candidate = local_now.replace(
-            hour=rule.hour, minute=rule.minute, second=0, microsecond=0
-        )
-        if rule.period == "daily":
-            if candidate <= local_now:
-                candidate += timedelta(days=1)
-        elif rule.period == "weekly":
-            if rule.weekday is None:
-                raise ValueError("weekly CalendarReset needs weekday")
-            days_ahead = (rule.weekday - candidate.weekday()) % 7
-            candidate += timedelta(days=days_ahead)
-            if candidate <= local_now:
-                candidate += timedelta(days=7)
-        elif rule.period == "monthly":
-            if rule.day_of_month is None:
-                raise ValueError("monthly CalendarReset needs day_of_month")
-            candidate = candidate.replace(day=rule.day_of_month)
-            if candidate <= local_now:
-                year = candidate.year + (1 if candidate.month == 12 else 0)
-                month = 1 if candidate.month == 12 else candidate.month + 1
-                candidate = candidate.replace(year=year, month=month)
-        else:
-            raise ValueError(f"unknown calendar period {rule.period!r}")
-        return candidate.astimezone(UTC)
-    raise TypeError(f"unknown reset rule: {rule!r}")  # pragma: no cover
 
 
 __all__ = [

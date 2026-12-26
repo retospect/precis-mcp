@@ -7,6 +7,9 @@ from dataclasses import dataclass
 from importlib.resources import files
 from types import MappingProxyType
 
+from precis_load.availability import WORK_CLASSES
+from precis_load.overlay import OFFERING_GROUPS
+
 from precis.flow.runners import (
     CodeReviewStep,
     ComputeStep,
@@ -17,8 +20,6 @@ from precis.flow.runners import (
 )
 from precis.flow.template import END_BLOCKED as B
 from precis.flow.template import END_DONE as D
-from precis.load.availability import WORK_CLASSES
-from precis.load.overlay import OFFERING_GROUPS
 
 
 class Triage(LlmReadOnlyStep):

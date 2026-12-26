@@ -12,12 +12,12 @@ from pathlib import Path
 from typing import Any
 
 from mcp_dispatch_pg import Content
+from precis_load.availability import Pick
 
 from precis.flow import checks, steps, tree, verification
 from precis.flow.archetypes import Step, role
 from precis.flow.host import Host
 from precis.flow.runners import Facts, Inputs, Json
-from precis.load.availability import Pick
 from precis.todocore import comments
 
 

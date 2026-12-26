@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
 from precis.config import PrecisConfig
 from precis.port.runner import Runner
 from precis.runtime import PrecisRuntime
-from precis.store import Store
-from precis.store.migrate import packaged_migrator
+from precis.store import Migrator, Store
 from precis.store.revision_context import revision_context
 from precis.testing.content import boot_hub
 from precis.tools import core
@@ -21,10 +21,14 @@ Account = tuple[Store, WebUser, PrecisRuntime]
 
 @pytest.fixture
 def copied_account(
-    copy_database: str, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+    copy_database: str,
+    port_source_migrations: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> Iterator[Account]:
     """Close all clients for the copy, then start a single Memory host."""
-    packaged_migrator(copy_database, use_baseline=False).apply_all()
+    sources = Migrator.discover_sources(port_source_migrations)
+    Migrator(copy_database, sources).apply_all()
     original = Store.connect(copy_database, min_size=1, max_size=3)
     try:
         alice = original.create_web_user(
