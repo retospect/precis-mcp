@@ -13,11 +13,12 @@ from mcp_dispatch_pg import Content, Record
 from mcp_dispatch_pg.content import Link
 
 import precis.content as api
+from precis._result_budget import fit_result_body
 from precis.content import registry
 from precis.content._relations import render_links
 from precis.content.handler import ConnectionSource, ContentHandler
 from precis.content.kinds.memory import MemoryHandler
-from precis.errors import BadInput, Gone, NotFound
+from precis.errors import BadInput, Gone, NotFound, ResultBudgetExceeded
 from precis.protocol import KindSpec
 from precis.testing.content import ACTOR, data_counts, register_type
 
@@ -258,6 +259,68 @@ def test_a_link_and_its_note_are_read_from_both_sides_under_the_true_names(
     assert content.links(first.id, types="cites")[0].note == "Evidence"
     repeated = handler.link(id=first.id, relation="cites", target=second.id)
     assert forward in repeated.body and backward in repeated.body
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"id": "me1", "view": "links", "offset": value}
+        for value in (True, -1, 0.5, "1", None)
+    ]
+    + [
+        {"id": ["me1", "me2"], "view": "links", "offset": 1},
+        {"id": "me1", "view": "full", "offset": 1},
+    ],
+)
+def test_link_offset_needs_one_memory_and_a_nonnegative_integer(
+    args: dict[str, Any],
+) -> None:
+    pool = Mock()
+    with pytest.raises(BadInput, match="offset"):
+        MemoryHandler(pool, actor=ACTOR).get(**args)
+    pool.connection.assert_not_called()
+
+
+@pytest.mark.db
+def test_link_page_reserves_redirect_and_does_not_skip_an_oversized_edge(
+    handler: MemoryHandler, content: Content, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = content.put("memory", text="Old")
+    focus = content.put("memory", text="New")
+    content.retire(old.id, replaced_by=focus.id)
+    for title in ("First", "界" * 150):
+        target = content.put("memory", title=title, text="Target")
+        content.link(focus.id, "cites", target.id)
+    response = handler.get(id=old.handle, view="links", mark=None)
+    assert response.budget_fit is not None
+    page = response.budget_fit(250)
+    assert page.startswith(f"{old.handle} was replaced by {focus.handle}.\n\n")
+    assert "First" in page and f'"id": "{focus.handle}"' in page
+    assert '"offset": 1' in page
+    size = len(page.encode())
+    assert response.budget_fit(size) == page
+    assert response.budget_fit(len(response.body.encode())) == response.body
+    suffix = "\n[hint] résumé"
+    monkeypatch.setenv(
+        "PRECIS_TOOL_RESULT_CONTEXT_BYTES", str(size + len(suffix.encode()))
+    )
+    fitted = fit_result_body(
+        response.body + suffix,
+        verb="get",
+        kind="memory",
+        context_limited=True,
+        targeted_hint=None,
+        structured_fit=response.budget_fit,
+        suffix=suffix,
+    )
+    assert fitted == page + suffix
+    with pytest.raises(ResultBudgetExceeded):
+        response.budget_fit(size - 1)
+    rest = handler.get(id=focus.handle, view="links", offset=1, mark=None)
+    assert "界" * 150 in rest.body
+    assert rest.budget_fit is not None
+    with pytest.raises(ResultBudgetExceeded):
+        rest.budget_fit(250)
 
 
 @pytest.mark.db

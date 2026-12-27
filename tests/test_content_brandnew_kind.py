@@ -221,7 +221,7 @@ def _additions(cls: type[ContentHandler], verb: str) -> set[str]:
         added.add("parent_id")
     if verb == "tag" and cls.comment_type is not None and cls.tag is ContentHandler.tag:
         added.add("reason")
-    if verb == "get" and cls.terminal_statuses:
+    if verb == "get" and (cls.terminal_statuses or cls.page_links):
         added.add("offset")
     return added
 

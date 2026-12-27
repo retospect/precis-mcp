@@ -12,6 +12,7 @@ Release namespaces and statuses let tag changes drop leases in that transaction.
 Rendering hooks consume one Record; the base composes batches and fisheyes.
 Door signatures declare shared arguments; data_keys extends put/edit, and the
 comment/list declarations enable put's id and the open listing's offset;
+page_links enables offset for a single focus with view=links;
 placeable enables put's parent_id (placement.py).
 Search's _Query table owns its accepted names and types. The
 typed tool inventory reads these same declarations, without legacy runtime
@@ -254,6 +255,7 @@ class ContentHandler(Handler):
     #: Every kind with a comment_type says so in its own class body.
     comments_are_evidence: ClassVar[bool] = False
     has_witnesses: ClassVar[bool] = False
+    page_links: ClassVar[bool] = False
     log_puts: ClassVar[bool] = False
     terminal_statuses: ClassVar[tuple[str, ...]] = ()
     release_namespaces: ClassVar[tuple[str, ...]] = ()
@@ -1014,6 +1016,10 @@ class ContentHandler(Handler):
                 offset=offset,
                 view=view,
             )
+        link_page = self.page_links and view == "links" and not isinstance(id, list)
+        link_offset = unsupported.pop("offset", 0) if link_page else 0
+        if type(link_offset) is not int or link_offset < 0:
+            raise BadInput("offset must be a nonnegative integer", next="pass offset=0")
         self._refuse(unsupported)
         if view is None:
             view = "fisheye"
@@ -1110,6 +1116,10 @@ class ContentHandler(Handler):
                     level = view if view in ("summary", "keywords") else "full"
                     rows = self._read(row.id, view=level, mark=mark, working=working)
                     if view == "links":
+                        if link_page:
+                            return _relations.link_page(
+                                self, content, row, notice, link_offset
+                            )
                         body = _relations.render_links(self, content, row)
                     elif view == "history":
                         changes = [asdict(change) for change in content.history(row.id)]

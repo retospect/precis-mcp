@@ -36,6 +36,7 @@ class Memory(Plugin):
         max_fanout: int = 20,
         working: bool = False,
         before: str | int | None = None,
+        offset: int = 0,
     ) -> str:
         """Read one or more handles with a shared depth-1 fisheye.
 
@@ -51,6 +52,7 @@ class Memory(Plugin):
             max_fanout: Show hubs with more than this many links without expanding them, e.g. 20.
             working: Read your private draft for each focus, e.g. true. Defaults to committed text.
             before: Show older visible log entries before this piece handle, e.g. "tc12".
+            offset: For one handle with view="links", skip this many visible links. Start at 0 and follow the returned next call, e.g. 10.
 
         Returns:
             Rendered blocks in caller order, with per-handle errors in a batch; one handle without a view is its depth-1 fisheye.

@@ -20,6 +20,7 @@ before = 'Show older visible log entries before this piece handle, e.g. "tc12".'
 depth = 'Fisheye hop depth, an integer from 1 to 3; default 1. Without a view it reads the fisheye, e.g. 1.'
 limit = 'Positive fisheye neighbourhood cap (default 60; without a view it reads the fisheye); kinds declaring /open also use this as a page size from 1 to 100 (default 10); kinds keeping a body use it as the size of the body window, e.g. 10.'
 offset = 'Nonnegative page offset for id="/open"; kinds keeping a body also use it as the first piece (0-based) of the body window; default 0, e.g. 10.'
+link_offset = 'For one handle with view="links", skip this many visible links. Start at 0 and follow the returned next call, e.g. 10.'
 mark = 'Read attention marker; null skips attention, e.g. "read".'
 view = 'Default is a shared depth-1 fisheye. full is title plus exact text alone; meta is Record JSON, links lists edges, history is change JSON; fisheye composes depth/limit, e.g. "full".'
 

@@ -346,6 +346,8 @@ def render_content_module(kind: str, cls: type[ContentHandler]) -> str:
             # A kind documents its own data keys; the glossary holds the doors.
             own = verb in ("put", "edit") and name in cls.data_keys
             help_text = cls.data_docs.get(name) if own else None
+            if verb == "get" and name == "offset" and cls.page_links:
+                help_text = glossary[verb]["link_offset"]
             if help_text is None:
                 help_text = glossary.get(verb, {}).get(
                     name, glossary["common"].get(name)

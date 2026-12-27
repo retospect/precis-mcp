@@ -7,6 +7,7 @@ Every test that is generic about a core kind is parametrized over the registry
 from __future__ import annotations
 
 import itertools
+import json
 import logging
 import runpy
 from pathlib import Path
@@ -394,6 +395,44 @@ def test_typed_doors_reach_real_content_handler(
     answer = execute(host, "memory", verb, args)
     assert isinstance(answer, str), answer
     observed.assert_called_once_with(**args)
+
+
+@pytest.mark.db
+def test_memory_link_pages_replay_through_the_host(
+    runtime: PrecisRuntime, content: Content, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from precis.tools import core
+
+    monkeypatch.setattr(core, "_get_runtime", lambda: runtime)
+    host = Host(build_dispatch({"memory": core_wrapper("memory").WRAPPER}))
+    focus = content.put("memory", text="Focus")
+    for i in range(10):
+        target = content.put(
+            "memory", title=f"Target {i} " + "界" * 24, text="Evidence"
+        )
+        src, dst = (focus, target) if i % 2 else (target, focus)
+        content.link(src.id, "cites", dst.id, note="two\nlines")
+    first = {"path": "memory/get", "id": focus.handle, "view": "links", "mark": None}
+    answer = host.execute("get", first)
+    assert isinstance(answer, str), answer
+    assert host.execute("get", {**first, "offset": 0}) == answer
+    complete = answer.splitlines()
+    assert len(complete) == 10
+    monkeypatch.setenv("PRECIS_MAX_BODY_BYTES", "400")
+    rows: list[str] = []
+    request = first
+    for _ in complete:
+        page = host.execute("get", request)
+        assert isinstance(page, str), page
+        assert len(page.encode()) <= 400
+        edges, more, call = page.partition("\nnext: get ")
+        rows.extend(edges.splitlines())
+        if not more:
+            break
+        request = json.loads(call)
+        assert request == {**first, "offset": len(rows)}
+    assert not more
+    assert rows == complete
 
 
 @pytest.mark.parametrize("kind", CORE_KINDS)

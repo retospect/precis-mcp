@@ -1112,8 +1112,8 @@ def declared_arguments(handler: type[ContentHandler], verb: str) -> set[str]:
     Without the hook the additions are the data keys on put and edit, ``id``
     on put where the kind has comments, ``parent_id`` on put where it is
     placeable, ``reason`` on the shared tag door where it has comments
-    (``precis.content._reason``), and ``offset`` on get where it has an
-    open listing.
+    (``precis.content._reason``), and ``offset`` on get for an open listing
+    or a paged links view.
     """
     declared = {
         name
@@ -1143,7 +1143,7 @@ def declared_arguments(handler: type[ContentHandler], verb: str) -> set[str]:
 
     if verb == "tag" and handler.comment_type is not None and handler.tag is Shared.tag:
         declared.add("reason")
-    if verb == "get" and handler.terminal_statuses:
+    if verb == "get" and (handler.terminal_statuses or handler.page_links):
         declared.add("offset")
     return declared
 

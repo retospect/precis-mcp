@@ -23,6 +23,7 @@ class MemoryHandler(ContentHandler):
     derive_policy = ACTION
     code = "me"
     has_witnesses = True
+    page_links = True
     default_listing_view = "index"
     owns_under = True
     default_tags = ("SPACE:research",)

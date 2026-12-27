@@ -710,6 +710,25 @@ def test_gr8888563_get_fisheye_edges_and_links_agree_on_a_neighbour(
     assert failed and HIDDEN not in direct, direct
 
 
+def test_link_offsets_count_masked_duplicates_once_and_skip_retired_targets(
+    core: SimpleNamespace,
+) -> None:
+    hub = core.content.put("memory", text="Hub")
+    old = core.content.put("memory", title=HIDDEN, text="Removed")
+    live = core.content.put("memory", title="Visible", text="Live")
+    core.content.link(hub.id, "fixes", old.id)
+    core.content.retire(old.id)
+    for _ in range(2):
+        core.content.link(hub.id, "fixes", _hidden_anki(core), note=HIDDEN)
+    core.content.link(hub.id, "fixes", live.id)
+    args = {"kind": "memory", "id": hub.id, "view": "links", "mark": None}
+    complete, failed = _call(core, "get", args)
+    assert not failed
+    expected = f"{hub.handle} fixes {live.handle} — Visible"
+    assert complete == f"{hub.handle} fixes {gate.HIDDEN}\n{expected}"
+    assert _call(core, "get", {**args, "offset": 1}) == (expected, False)
+
+
 def test_gr8888563_links_judge_every_neighbour_in_one_keywords_read(
     core: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

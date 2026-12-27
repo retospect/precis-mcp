@@ -12,6 +12,7 @@ kind's own comments to _comment_delete before the record path.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -20,7 +21,7 @@ from mcp_dispatch_pg import Content, Link, Record
 
 import precis.content as api
 from precis.content import _comment_delete, _reason, gate
-from precis.errors import BadInput, Gone, NotFound
+from precis.errors import BadInput, Gone, NotFound, ResultBudgetExceeded
 from precis.mcpd.verbcall import render_verb
 from precis.protocol import Response
 from precis.utils import handle_registry
@@ -345,6 +346,10 @@ def destinations(
 
 
 def render_links(handler: ContentHandler, content: Content, row: Record) -> str:
+    return "\n".join(_link_lines(handler, content, row)) or f"{row.handle}: no links"
+
+
+def _link_lines(handler: ContentHandler, content: Content, row: Record) -> list[str]:
     """Orient each stored edge once, naming the readable opposite endpoint.
 
     The far ends are judged once, as edges() and the fisheye judge them
@@ -382,7 +387,48 @@ def render_links(handler: ContentHandler, content: Content, row: Record) -> str:
                     edge.note,
                 )
             )
-    return "\n".join(lines) or f"{row.handle}: no links"
+    return lines
+
+
+def link_page(
+    handler: ContentHandler, content: Content, row: Record, notice: str, offset: int
+) -> Response:
+    """Count only visible rows, after masking and deduplication in link order."""
+    lines = _link_lines(handler, content, row)[offset:]
+    empty = f"{row.handle}: no links" + (f" at offset {offset}" if offset else "")
+    body = notice + ("\n".join(lines) or empty)
+
+    def fit(cap: int) -> str:
+        # Runtime has reserved its own suffix. Keep the redirect notice and
+        # the next call inside the remaining budget without another read.
+        if len(body.encode()) <= cap:
+            return body
+        used = len(notice.encode())
+        tail = ""
+        count = 0
+        for i, line in enumerate(lines, start=1):
+            used += len(line.encode()) + (i > 1)
+            call = {
+                "path": f"{handler.type}/get",
+                "id": row.handle,
+                "view": "links",
+                "mark": None,
+                "offset": offset + i,
+            }
+            trailer = "\nnext: get " + json.dumps(call)
+            if used + len(trailer.encode()) > cap:
+                break
+            count, tail = i, trailer
+        if not count:
+            raise ResultBudgetExceeded(
+                f"{row.handle}: no complete link page fits in {cap} bytes",
+                next=f"raise the result byte budget and retry offset {offset}",
+            )
+        return notice + "\n".join(lines[:count]) + tail
+
+    return Response(
+        body=body, budget_fit=fit, ref_id=row.id, result_ids=[row.id], result_count=1
+    )
 
 
 def _writable_relation(relation: str) -> None:
